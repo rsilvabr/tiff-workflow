@@ -354,9 +354,12 @@ def test_a_failed_metadata_restore_never_replaces_the_original(tmp_path, lane, k
     r, out = run(lane, COMPRESS, ["--input-dir", cam, "--workers", 2, *MODE_ARGS[key]],
                  tmp_path, env=env)
     if key == "mode9":
-        # the original is kept in OLD_TIFFs, so this stays a warning (and exit 0)
-        assert r.returncode == 0 and "WARN (exiftool failed, ZIP ok)" in out, out[-3000:]
-        assert (cam / "OLD_TIFFs" / src.name).read_bytes() == orig
+        # Until audit round 36 a WARN (exit 0) with the file without its metadata in the
+        # original's place and the original in OLD_TIFFs. The metadata gate refuses it in every
+        # mode now (owner's decision 45): an ERROR, and nothing archived.
+        assert r.returncode == 1, out[-3000:]
+        assert "ERROR (metadata restore failed - metadata not carried" in out, out[-3000:]
+        assert src.read_bytes() == orig and not (cam / "OLD_TIFFs").exists()
         return
     assert r.returncode == 1, out[-3000:]
     assert "metadata restore failed" in out, out[-3000:]

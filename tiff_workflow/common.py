@@ -42,7 +42,8 @@ from datetime import datetime
 from enum import Enum
 from typing import NamedTuple, Optional
 
-from . import TOOLKIT_URL, TOOLKIT_VERSION  # noqa: F401  (the backends read them here)
+from . import TOOLKIT_NAME, TOOLKIT_URL, TOOLKIT_VERSION  # noqa: F401  (the backends read them here)
+from . import tiffraw
 
 #: The folder of an installation: convert_tiff.py and this package. The settings file
 #: ".tiff_workflow_settings.json" is looked for here ("next to the scripts").
@@ -1118,6 +1119,25 @@ def one_line(text):
     return " ".join(part.strip() for part in str(text).splitlines() if part.strip())
 
 
+def without_paths(text, paths):
+    """`text` with every one of `paths` taken out, spelled with '\\' and with '/', whatever
+    the case: a tool's message is judged by what it SAYS, never by a name in it. A folder
+    called "Error opening file [x]" made every copy-exif TIFF an ERROR with its EXIF already
+    written (audit round 36, F2-2-07): exiftool's ordinary warning carries the path."""
+    out = str(text)
+    variants = set()
+    for p in paths:
+        if not p:
+            continue
+        p = str(p)
+        for v in (p, full_path(p)):
+            variants.add(v.replace("/", "\\"))
+            variants.add(v.replace("\\", "/"))
+    for v in sorted(variants, key=len, reverse=True):
+        out = re.sub(re.escape(v), "", out, flags=re.I)
+    return out
+
+
 class MagickResult(NamedTuple):
     timed_out: bool
     exit_code: int
@@ -1461,9 +1481,18 @@ def backup_tiff_metadata(src, write_dst):
     if not same_path(write_dst, src) and "%" not in str(src):
         return None
     meta = metadata_container_path(write_dst, src)
+    # Audit round 36 (F2-1-08): ONE -q (the second hid every warning of the dump), the
+    # values copied as numbers (`#`, as the copy itself: MaxApertureValue 2.8284 was dumped
+    # as 2.8) and -unsafe (CompressedBitsPerPixel was left out of the container, so the '%'
+    # route wrote less than the direct one). A warning of the dump is a failure: the
+    # container may lack what it warned about -- but not exiftool's "[minor]" ones, which
+    # name what it repaired ("Fixed incorrect URI for xmlns:MicrosoftPhoto": 3 of the 91 real
+    # TIFFs measured), the same rule as jxl-photo's _EXIFTOOL_MINOR. The comparator
+    # (tiff_metadata_diff) reads the result either way.
     try:
-        out = exiftool(["-q", "-q", "-all:all",
-                        "-IPTC:CodedCharacterSet<IPTC:CodedCharacterSet", "-o", meta, src])
+        out = exiftool(["-q", "-all:all#", "-unsafe", "-ExifIFD:Padding",
+                        "-IPTC:CodedCharacterSet<IPTC:CodedCharacterSet", "-o", meta, src],
+                       merge_stderr=True)
     except ToolError:
         # a failed dump can leave a PARTIAL container behind
         remove_quietly(meta)
@@ -1471,6 +1500,12 @@ def backup_tiff_metadata(src, write_dst):
     except Exception as e:
         remove_quietly(meta)
         raise ToolError(f"no metadata container for {src}: {e}") from e
+    warning = [ln for ln in without_paths(out, [src, meta]).split("\n")
+               if re.match(r"\s*(Warning|Error)\b", ln)
+               and not re.match(r"\s*Warning:\s*\[minor\]", ln, re.I)]
+    if warning:
+        remove_quietly(meta)
+        raise ToolError(f"the metadata container of {src} warned: {warning[0].strip()}", out, 0)
     if not os.path.exists(meta):
         raise ToolError(f"exiftool wrote no metadata container for {src}", out, 0)
     return meta
@@ -1515,24 +1550,355 @@ def iptc_times_kept_args(src_times, dst_times):
     return []
 
 
-def _restore_metadata_args(tag_source, dst, keep=()):
-    """The exiftool command that copies every tag of `tag_source` (the source TIFF, or the
+#: The blocks ImageMagick carries byte for byte (measured on 91 real TIFFs, audit round 36:
+#: the XMP packet, every page's ICC profile and the Photoshop resources always; the IPTC
+#: datasets unless the source is big-endian with the block typed LONG, which magick
+#: byte-swaps). The metadata copy leaves a block OUT when the written file already holds the
+#: source's -- rewritten by exiftool, the XMP lost crs:HealVersion from every Lightroom retouch
+#: area, the Photoshop block an empty URL_List (F2-1-02, F2-1-12). Group name -> exclusion.
+CARRIED_GROUPS = {"XMP": "--XMP:all", "ICC_Profile": "--ICC_Profile:all",
+                  "IPTC": "--IPTC:all", "Photoshop": "--Photoshop:all"}
+
+
+def _restore_metadata_args(tag_source, dst, keep=(), carried=(), main_pages=0):
+    """The exiftool command that copies the tags of `tag_source` (the source TIFF, or the
     container backup_tiff_metadata made) onto `dst`, a TIFF magick just wrote. `keep`: the
     exclusions of the tags `dst` already holds as they must stay (iptc_times_kept_args).
+    `carried`: the groups of CARRIED_GROUPS `dst` already holds exactly as the source
+    (carried_groups): left out of the copy. `main_pages`: the written file's page count --
+    the tags of its IFD0..IFDn are left out of the copy too (audit round 36): exiftool
+    rewrites a value it reads (trailing spaces trimmed: VueScan's Model "PFXA      ",
+    SilverFast's Software), so those tags are carried byte for byte by carry_missing_tags
+    instead; exiftool writes only what lives outside the page directories (the EXIF, GPS and
+    Interoperability directories, the blocks magick did not carry).
+
+    BY VALUE (`-all:all#`, audit round 36, F2-1-05): copied through its printed form,
+    MaxApertureValue 2.8284 came back 2.8, FocalLength 6.62 6.6, and an enumerated value
+    exiftool does not know vanished (jxl-photo #684).
 
     ONE -q, not two: the second suppresses WARNINGS, and a warning is the only signal
     exiftool gives when the -tagsfromfile source could not be opened -- it still exits 0.
     IPTC:CodedCharacterSet is not part of -all:all: without it UTF-8 IPTC text was written
-    back as Latin, every Japanese keyword a '?' (audit round 28)."""
-    return (["-q", "-overwrite_original", "-tagsfromfile", tag_source, "-all:all"] + list(keep)
-            + ["-IPTC:CodedCharacterSet<IPTC:CodedCharacterSet", "-unsafe", dst])
+    back as Latin, every Japanese keyword a '?' (audit round 28). Not asked when the IPTC is
+    left out: it would rewrite the block."""
+    out = ["-q", "-overwrite_original", "-tagsfromfile", tag_source, "-all:all#"]
+    out += [f"--IFD{i}:all" for i in range(main_pages)]
+    out += [CARRIED_GROUPS[g] for g in CARRIED_GROUPS if g in carried]
+    if "IPTC" not in carried:
+        out += list(keep) + ["-IPTC:CodedCharacterSet<IPTC:CodedCharacterSet"]
+    # Windows Photos' ExifIFD:Padding is a protected tag: copied only when named (the IFD0 one
+    # is carried byte for byte with the page tags). Without it the comparator refused every
+    # file Windows Photos had edited (audit round 36).
+    return out + ["-unsafe", "-ExifIFD:Padding", dst]
 
 
-def _metadata_restored(r):
+def _metadata_restored(r, paths=()):
     """Whether the restore command (an ExifResult) wrote the tags. Only 'Error opening file'
     is a failure besides the exit status: the SOURCE was never opened. A tag-less source
-    legitimately reports "No writable tags set"."""
-    return r.status == 0 and not re.search("Error opening file", r.output, re.I)
+    legitimately reports "No writable tags set". The phrase is looked for in what exiftool
+    SAID, without the command's `paths` (without_paths)."""
+    return r.status == 0 and not re.search("Error opening file", without_paths(r.output, paths),
+                                           re.I)
+
+
+def carried_groups(src, dst):
+    """The groups of CARRIED_GROUPS that `dst` (a TIFF magick wrote from `src`) already holds
+    exactly as `src`, read with tiffraw: the XMP packet (tag 700 of page 0) byte for byte;
+    every page's ICC profile (34675) byte for byte, page by page; the IPTC datasets (33723 of
+    page 0) as a list of (record, dataset, bytes), the padding after them ignored; the
+    Photoshop resources (34377 of page 0) byte for byte. A group the source does not have is
+    not in the answer (nothing to leave out). Anything that cannot be read: not carried --
+    copied as before, never lost."""
+    try:
+        s = tiffraw.read_structure(src)
+        d = tiffraw.read_structure(dst)
+    except tiffraw.TiffRawError:
+        return frozenset()
+    out = set()
+
+    def raw(struct_, page, code):
+        if page >= len(struct_.pages):
+            return None
+        t = struct_.pages[page].tags.get(code)
+        return None if t is None else t.value
+
+    for group, code in (("XMP", 700), ("Photoshop", 34377)):
+        a = raw(s, 0, code)
+        if a is not None and a == raw(d, 0, code):
+            out.add(group)
+    a = raw(s, 0, 33723)
+    b = raw(d, 0, 33723)
+    if a is not None and b is not None:
+        try:
+            if tiffraw.iptc_datasets(a) == tiffraw.iptc_datasets(b):
+                out.add("IPTC")
+        except tiffraw.TiffRawError:
+            pass
+    icc = [(i, raw(s, i, 34675)) for i in range(len(s.pages))]
+    icc = [(i, v) for i, v in icc if v is not None]
+    if icc and all(raw(d, i, 34675) == v for i, v in icc):
+        out.add("ICC_Profile")
+    return frozenset(out)
+
+
+#: The tags the writers ADD to a file that did not have them (audit round 36, F2-1-06,
+#: F2-1-08; measured on 91 real TIFFs): ImageMagick's TIFF writer stamps sRGB's
+#: PrimaryChromaticities and WhitePoint on every RGB page -- false on a ProPhoto or Adobe RGB
+#: master --, and exiftool, rebuilding the EXIF directory, adds ColorSpace (65535) and
+#: ComponentsConfiguration, and YCbCrPositioning through the metadata container of the '%'
+#: route. Each is deleted in the copy's own command, after the copy, on every page where the
+#: SOURCE does not have it ("IFDn" = each page). What the source has is copied as it is.
+WRITER_INVENTED_TAGS = ("IFDn:WhitePoint", "IFDn:PrimaryChromaticities", "ExifIFD:ColorSpace",
+                        "ExifIFD:ComponentsConfiguration", "IFD0:YCbCrPositioning")
+
+
+def invented_tag_deletions(present, pages):
+    """The deletions (`-GROUP:Tag=`) of the WRITER_INVENTED_TAGS the source does not have.
+    `present`: the "Group:Tag" names the source has (tiff_facts); None = the source could not
+    be read: nothing is deleted. `pages`: the written file's page count."""
+    if present is None:
+        return []
+    out = []
+    for name in WRITER_INVENTED_TAGS:
+        group, tag = name.split(":")
+        groups = [f"IFD{i}" for i in range(max(pages, 1))] if group == "IFDn" else [group]
+        out += [f"-{g}:{tag}=" for g in groups if f"{g}:{tag}" not in present]
+    return out
+
+
+#: The tags of a page that describe how its pixels are STORED: a ZIP rewrite changes them on
+#: purpose, so they are neither carried over (carry_missing_tags) nor compared
+#: (tiff_metadata_diff). What the pixels ARE (layout, bits) is tiff_sample_layout_kept's.
+STRUCTURAL_TAGS = frozenset({256, 257, 258, 259, 262, 273, 277, 278, 279, 284, 317, 322, 323,
+                             324, 325})
+
+#: What a rewrite may change in a page's tags -- the comparator (tiff_metadata_diff) does not
+#: hold the written file to the source's value for these. A tag added to this list is the
+#: owner's decision (audit round 36, decision 45): every other tag must come back with the
+#: same value, or the rewrite is refused.
+REWRITE_MAY_CHANGE = STRUCTURAL_TAGS | frozenset({
+    266,            # FillOrder: ImageMagick writes 1 (the default when absent)
+    286, 287,       # XPosition / YPosition: ImageMagick writes 0
+    297,            # PageNumber: ImageMagick writes it on every page
+    700,            # XMP: compared field by field from exiftool's reading (part c)
+    33723,          # IPTC: compared dataset by dataset from exiftool's reading (part c)
+    34377,          # Photoshop resources: compared from exiftool's reading (part c)
+    34665, 34853,   # the EXIF and GPS directories: compared from exiftool's reading (part c)
+    40965,          # the Interoperability directory: likewise
+})
+#: On a thumbnail page (a page the source marks REDUCEDIMAGE): ImageMagick adds 72 dpi and
+#: Orientation 1 to a page that had none, and a camera's thumbnail page never had them.
+THUMBNAIL_PAGE_MAY_CHANGE = frozenset({274, 282, 283, 296})
+
+
+def _page_pairs(s, d, thumb_page):
+    """(source page, written page) pairs: page 0 with page 0; with a thumbnail this run made
+    (`thumb_page`, the --generate-thumbnail path) nothing else -- the source's other pages were
+    thumbnails it replaced (thumbnail_safe_source) --; otherwise every page in order."""
+    if thumb_page:
+        return [(0, 0)]
+    return [(i, i) for i in range(min(len(s.pages), len(d.pages)))]
+
+
+def carry_missing_tags(src, dst, thumb_page=False):
+    """Append to `dst` (a TIFF this run wrote; NEVER an original) every tag a page of `src`
+    has and the matching page of `dst` lacks -- the private tags of a scanner (SilverFast's
+    35243/35244), PrintIM, Rating, a Software tag of an IR mask page, the explicit 0 of a
+    one-page file's SubfileType -- byte for byte, with tiffraw.append_tags (audit round 36,
+    F2-1-01, decision 46). The STRUCTURAL_TAGS and the pointers are not carried.
+
+    Returns the codes that could not be carried (a pointer such as 34665 the copy did not
+    write, a type-13 tag, a value too large to load, a BigTIFF output): the caller refuses the
+    rewrite or warns. A source or output tiffraw cannot read returns () -- the comparator,
+    which reads them again, then refuses the file (fail closed)."""
+    try:
+        s = tiffraw.read_structure(src)
+        d = tiffraw.read_structure(dst)
+    except tiffraw.TiffRawError:
+        return ()
+    lost = set()
+    for si, di in _page_pairs(s, d, thumb_page):
+        if di >= len(d.pages):
+            continue
+        missing = {c: t for c, t in s.pages[si].tags.items()
+                   if c not in d.pages[di].tags and c not in STRUCTURAL_TAGS}
+        if not missing:
+            continue
+        add = {}
+        for code, t in missing.items():
+            if code in tiffraw.POINTER_TAGS or t.type in (13, 16, 17, 18) or t.value is None:
+                lost.add(code)
+            else:
+                add[code] = (t.type, t.count, t.value)
+        if not add:
+            continue
+        if d.bigtiff:
+            lost.update(add)
+            continue
+        try:
+            tiffraw.append_tags(dst, di, add, s.byteorder)
+        except tiffraw.TiffRawError:
+            lost.update(add)
+    return tuple(sorted(lost))
+
+
+#: Relative tolerance of a number the comparator reads back: exiftool writes a RATIONAL from
+#: its value (an APEX ApertureValue 6.30000074841941 comes back 6.30000002134263, jxl-photo
+#: #684) and libtiff keeps a resolution as a float (105.0910813 -> 105.0910816).
+_NUMBER_TOLERANCE = 1e-6
+#: The groups of exiftool's reading the comparator holds the written file to (part c).
+_DIFF_GROUPS = ("XMP-", "IPTC:", "ExifIFD:", "GPS:", "InteropIFD:", "Photoshop:")
+#: Inside them, what a rewrite writes on purpose: its own History entry (checked apart: the
+#: source's entries, then entries of this toolkit) and the XMP toolkit's name.
+_DIFF_OWN = ("XMP-xmpMM:History", "XMP-x:XMPToolkit")
+
+
+#: A whole number as exiftool prints it, and the TIFF types that hold a real number
+#: (RATIONAL, SRATIONAL, FLOAT, DOUBLE): the tolerance is for those alone.
+_WHOLE = re.compile(r"[+-]?\d+$")
+_REAL_TYPES = frozenset({5, 10, 11, 12})
+
+
+def _close(a, b):
+    return a == b or abs(a - b) <= _NUMBER_TOLERANCE * max(abs(a), abs(b))
+
+
+def _same_value(a, b):
+    """exiftool's reading of a value in the source (`a`) and the written file (`b`): the
+    same text, the same numbers (to _NUMBER_TOLERANCE, also inside a space-separated list),
+    and a struct or list with every field of `a` and the same value in each -- a field whose
+    value is empty ("", an empty list) carries nothing and may be missing. Two WHOLE numbers
+    are the same only when equal: the tolerance is for a rational or a float read back, and
+    a serial number or a counter of seven digits is not "close" to the next one."""
+    if isinstance(a, dict):
+        return isinstance(b, dict) and all(
+            _same_value(v, b[k]) if k in b else v in ("", [], {}) for k, v in a.items())
+    if isinstance(a, list):
+        return isinstance(b, list) and len(a) == len(b) and all(map(_same_value, a, b))
+    if a == b:
+        return True
+    num = (int, float)
+    if isinstance(a, num) and isinstance(b, num) and not isinstance(a, bool):
+        if isinstance(a, int) and isinstance(b, int):
+            return False
+        return _close(float(a), float(b))
+    ta, tb = str(a).split(), str(b).split()
+    if len(ta) != len(tb) or not ta:
+        return False
+    try:        # numbers only: a text that differs, also in its spaces, is another text
+        pairs = [(x, y, float(x), float(y)) for x, y in zip(ta, tb)]
+    except ValueError:
+        return False
+    return all(int(x) == int(y) if _WHOLE.match(x) and _WHOLE.match(y) else _close(fx, fy)
+               for x, y, fx, fy in pairs)
+
+
+def _short(value, n=60):
+    text = json.dumps(value, ensure_ascii=False) if not isinstance(value, str) else value
+    return text if len(text) <= n else text[:n - 3] + "..."
+
+
+def _same_tag(a, a_bo, b, b_bo):
+    """Two TIFF tag values (tiffraw.Tag) as stored in files of byte orders `a_bo`, `b_bo`:
+    the same bytes in the same type first (a rational n/0 is no number, and is still the
+    same tag); then numbers by value (a SHORT equals a LONG of the same value, exactly; a
+    rational or a float to _NUMBER_TOLERANCE), text without its trailing NULs, anything else
+    byte for byte."""
+    if a.value is None or b.value is None:
+        return False
+    if a.type == b.type and tiffraw.canonical(a, a_bo) == tiffraw.canonical(b, b_bo):
+        return True
+    na, nb = tiffraw.numbers(a, a_bo), tiffraw.numbers(b, b_bo)
+    if na is not None and nb is not None:
+        if len(na) != len(nb):
+            return False
+        if a.type in _REAL_TYPES or b.type in _REAL_TYPES:
+            return all(_close(float(x), float(y)) for x, y in zip(na, nb))
+        return na == nb
+    if a.type == 2 and b.type == 2:
+        return a.value.rstrip(b"\0") == b.value.rstrip(b"\0")
+    return a.type == b.type and tiffraw.canonical(a, a_bo) == tiffraw.canonical(b, b_bo)
+
+
+def _is_reduced(page, bo):
+    t = page.tags.get(254)
+    vals = tiffraw.numbers(t, bo) if t is not None else None
+    return bool(vals) and int(vals[0]) & 1 == 1
+
+
+def tiff_metadata_diff(src, dst, lost_ok=(), thumb_page=False):
+    """The metadata gate of a rewrite (audit round 36, F2-1-01, F2-1-12; decisions 2, 45): what
+    `src` has and `dst`, the TIFF this run wrote from it, does not -- [] when the written file
+    carries it all. Read by an independent reader, never by the tools that wrote the file:
+
+    a. pages: page 0 with page 0; the others in order -- with `thumb_page` (a thumbnail page
+       this run made) page 0 alone (_page_pairs);
+    b. per page, with tiffraw: every tag of the source but the STRUCTURAL_TAGS is on the
+       written page (`lost_ok`: the codes the caller already reported lost), with the same
+       value (_same_tag) unless REWRITE_MAY_CHANGE (and, on a page the source marks as a
+       thumbnail, THUMBNAIL_PAGE_MAY_CHANGE) says otherwise;
+    c. ONE exiftool reading of both files (-j -n -G1 -a -struct): every XMP field (structs
+       field by field), IPTC dataset, EXIF, GPS, Interoperability and Photoshop tag of the
+       source is in the written file with the same value (text exact, numbers to
+       _NUMBER_TOLERANCE); the History is the source's entries, then entries of this toolkit.
+
+    A sentence per difference, the first one first. A file either reader cannot read is a
+    sentence too (fail CLOSED): never "the same". Reads only, writes nothing."""
+    out = []
+    try:
+        s = tiffraw.read_structure(src)
+        d = tiffraw.read_structure(dst)
+    except tiffraw.TiffRawError as e:
+        return [f"the tags cannot be read ({e})"]
+    if not thumb_page and len(s.pages) != len(d.pages):
+        out.append(f"{len(s.pages)} page(s) -> {len(d.pages)}")
+    lost_ok = set(lost_ok)
+    for si, di in _page_pairs(s, d, thumb_page):
+        sp, dp = s.pages[si], d.pages[di]
+        may = REWRITE_MAY_CHANGE | (THUMBNAIL_PAGE_MAY_CHANGE if _is_reduced(sp, s.byteorder)
+                                    else frozenset())
+        for code in sorted(sp.tags):
+            if code in STRUCTURAL_TAGS or code in lost_ok:
+                continue
+            if code not in dp.tags:
+                out.append(f"page {si}: tag {code} lost")
+            elif code not in may and not _same_tag(sp.tags[code], s.byteorder, dp.tags[code],
+                                                     d.byteorder):
+                a = tiffraw.numbers(sp.tags[code], s.byteorder)
+                b = tiffraw.numbers(dp.tags[code], d.byteorder)
+                out.append(f"page {si}: tag {code} " + (f"{_short(a)} -> {_short(b)}"
+                                                         if a is not None and b is not None
+                                                         else "changed"))
+    try:
+        data = json.loads(exiftool(["-j", "-n", "-G1", "-a", "-struct", src, dst]))
+        if len(data) != 2:
+            raise ValueError(f"{len(data)} answers for 2 files")
+        a, b = data
+    except (ToolError, ValueError) as e:
+        return out + [f"the metadata cannot be read ({one_line(str(e))[:200]})"]
+    for key, va in a.items():
+        if not key.startswith(_DIFF_GROUPS) or key in _DIFF_OWN:
+            continue
+        if key not in b:
+            # An EMPTY value carries nothing: exiftool drops an empty XMP list when it writes
+            # the packet again for the History entry (Exposure X6's alienexposure:virtualpaths).
+            if va not in ("", [], {}):
+                out.append(f"{key} lost")
+        elif not _same_value(va, b[key]):
+            out.append(f"{key}: {_short(va)} -> {_short(b[key])}")
+    ha, hb = (_as_list(x.get("XMP-xmpMM:History")) for x in (a, b))
+    if len(hb) < len(ha) or not all(map(_same_value, ha, hb[:len(ha)])):
+        out.append("XMP-xmpMM:History: the source's entries are not all kept")
+    elif any(not (isinstance(e, dict) and str(e.get("SoftwareAgent", "")).startswith(
+            TOOLKIT_NAME + " ")) for e in hb[len(ha):]):
+        out.append("XMP-xmpMM:History: an entry that is not this toolkit's was added")
+    return out
+
+
+def _as_list(value):
+    if value is None:
+        return []
+    return value if isinstance(value, list) else [value]
 
 def tiff_has_only_subfile_pages(path, page_count, allowed=("REDUCEDIMAGE", "REDUCED", "MASK", "PAGE"),
                                 timeout=30):
@@ -1644,20 +2010,26 @@ def history_agent():
     return f"tiff-workflow {TOOLKIT_VERSION} ({TOOLKIT_URL})"
 
 
-def _history_assignment(parameters):
+def _history_assignment(parameters, append=False):
     """The exiftool assignment that adds this rewrite to xmpMM:History (Action, When,
     SoftwareAgent, Parameters); earlier entries (Capture One, scanner software) are kept.
+    It goes in the SAME command as the metadata copy (finish_written_tiff), and which
+    operator depends on whether that copy writes the XMP:
 
-    `=`, not `+=`, and in the SAME command as the metadata copy (finish_written_tiff): there
-    the copied list and this entry are queued together and REPLACE the list the file has --
-    the source's entries once, this one after them. `+=` in that command keeps the list
-    magick carried over and adds the copied one to it: every earlier entry doubled
-    (jxl-photo #531; measured again in v3.1.1). The values must stay free of the struct
-    characters , { } [ ] |."""
+    - the XMP is COPIED (`append` False): `=`. The copied list and this entry are queued
+      together and REPLACE the list the file has -- the source's entries once, this one after
+      them. `+=` there keeps the list magick carried over and adds the copied one to it: every
+      earlier entry doubled (jxl-photo #531; measured again in v3.1.1).
+    - the XMP is LEFT OUT of the copy because magick carried it byte for byte (`append` True,
+      audit round 36): `+=`. Nothing is copied into the list, so `=` would REPLACE the
+      source's entries with this one alone (measured); `+=` adds it after them.
+
+    The values must stay free of the struct characters , { } [ ] |."""
     now = datetime.now().astimezone()
     off = now.strftime("%z")
     when = now.strftime("%Y-%m-%dT%H:%M:%S") + (off[:3] + ":" + off[3:5] if off else "")
-    return (f"-XMP-xmpMM:History={{Action=converted,When={when},"
+    op = "+=" if append else "="
+    return (f"-XMP-xmpMM:History{op}{{Action=converted,When={when},"
             f"SoftwareAgent={history_agent()},Parameters={parameters}}}")
 
 
@@ -1665,20 +2037,30 @@ class Finished(NamedTuple):
     metadata: bool      # every tag of the source is on the written file
     markers: bool       # the page markers are back (True when there were none to put back)
     history: bool       # the xmpMM:History entry is written (True when none was asked for)
+    lost: tuple = ()    # tag codes of the source that could not be carried (carry_missing_tags)
 
 
-def finish_written_tiff(dst, tag_source, markers, history=None, src_iptc_times=()):
+def finish_written_tiff(dst, tag_source, markers, history=None, src_iptc_times=(), src=None,
+                        src_present=None, thumb_page=False):
     """The writes onto a TIFF magick just wrote, in ONE exiftool command, so the file is
-    rewritten ONCE: the metadata from `tag_source`, then the page `markers`
-    (subfile_marker_args: [] = none to write, None = could not be read, so failed), then,
-    with `history`, this rewrite in xmpMM:History (`history` is its Parameters text;
-    _history_assignment says why it is `=`). Run before the gates, so they check the final
-    bytes.
+    rewritten ONCE: the metadata from `tag_source`, then the deletions of what the writers
+    invented (invented_tag_deletions), then the page `markers` (subfile_marker_args: [] =
+    none to write, None = could not be read, so failed), then, with `history`, this rewrite
+    in xmpMM:History (`history` is its Parameters text; _history_assignment says when it is
+    `=` and when `+=`). Then the tags neither tool carried are appended (carry_missing_tags).
+    Run before the gates, so they check the final bytes.
+
+    `src`: the ORIGINAL source TIFF (default: `tag_source`, when that is the source itself).
+    The copy leaves out each block magick already carried exactly (carried_groups, read from
+    `src` and `dst`, audit round 36): only what magick does not carry is copied, by value.
+    `src_present`: the WRITER_INVENTED_TAGS names the source has (tiff_facts' `present`);
+    None = unknown, nothing is deleted. `thumb_page`: `dst` carries a thumbnail page this run
+    made (page 1), so only page 0 is matched with the source.
 
     `src_iptc_times`: the IPTC times of the ORIGINAL source (tiff_facts) -- not of
     `tag_source`, which may be the container, where exiftool already added the computer's
-    zone. When `dst` holds them unchanged they are left out of the copy (audit round 32): one
-    exiftool READ of `dst` more, never a write.
+    zone. When the IPTC is copied and `dst` holds them unchanged they are left out of the
+    copy (audit round 32): one exiftool READ of `dst` more, never a write.
 
     Until v3.1.1-rc1 these were three commands, and exiftool writes the WHOLE file for each:
     a 215 MB ZIP of a 45 MP scan was written four times (magick + three), 861 MB on the
@@ -1688,27 +2070,42 @@ def finish_written_tiff(dst, tag_source, markers, history=None, src_iptc_times=(
 
     Verdicts, all from the one command: the metadata as before (status 0 and the source was
     opened), the markers by the status, the History by the status and no "error" in what
-    exiftool printed -- a warning about any part now fails the History too (the safe side).
-    FAIL-CLOSED: exiftool that cannot be started fails all three; never raises for it."""
+    exiftool printed (its paths taken out first, without_paths) -- a warning about any part
+    now fails the History too (the safe side). FAIL-CLOSED: exiftool that cannot be started
+    fails all three; never raises for it."""
+    original = tag_source if src is None else src
+    carried = carried_groups(original, dst)
     keep = []
-    if src_iptc_times:
+    if src_iptc_times and "IPTC" not in carried:
         try:
             keep = iptc_times_kept_args(src_iptc_times, iptc_times(dst))
         except ToolError:
             keep = []       # cannot tell: copied as before, never lost
-    command = _restore_metadata_args(tag_source, dst, keep)
-    extra = list(markers or [])
+    try:
+        pages = len(tiffraw.read_structure(dst).pages)
+    except tiffraw.TiffRawError:
+        pages = 0
+    try:
+        tiffraw.read_structure(original)
+        raw_pages = pages       # the page tags go byte for byte (carry_missing_tags)
+    except tiffraw.TiffRawError:
+        raw_pages = 0           # the original cannot be read raw: copied by exiftool as before
+    command = _restore_metadata_args(tag_source, dst, keep, carried, raw_pages)
+    extra = invented_tag_deletions(src_present, pages) if pages else []
+    extra += list(markers or [])
     if history is not None:
-        extra.append(_history_assignment(history))
+        extra.append(_history_assignment(history, append="XMP" in carried))
     command = command[:-1] + extra + command[-1:]
     try:
         r = exiftool_commands([command])[0]
     except ToolError:
         r = ExifResult(-1, "")
-    metadata = _metadata_restored(r)
+    said = without_paths(r.output, [tag_source, dst, original])
+    metadata = _metadata_restored(r, [tag_source, dst, original])
     done_markers = markers is not None and (not markers or r.status == 0)
-    done_history = history is None or (r.status == 0 and not re.search("error", r.output, re.I))
-    return Finished(metadata, done_markers, done_history)
+    done_history = history is None or (r.status == 0 and not re.search("error", said, re.I))
+    lost = carry_missing_tags(original, dst, thumb_page) if r.status == 0 else ()
+    return Finished(metadata, done_markers, done_history, lost)
 
 class ThumbSafe(NamedTuple):
     ok: bool
@@ -1757,11 +2154,16 @@ def tiff_sample_layout(path):
 #: what tiff_facts and tiff_sample_layout read: the layout tags as numbers (`#`), the
 #: compression as the text the SKIP lines print, the size of page 0 (--zip-predictor's probe),
 #: the IPTC times (the metadata copy leaves them as they are, audit round 32).
-_FACT_TAGS = ["-IFD0:Compression", "-SamplesPerPixel#", "-PhotometricInterpretation#",
-              "-ExtraSamples#", "-BitsPerSample#", "-SubfileType#", "-IFD0:ImageWidth#",
-              "-IFD0:ImageHeight#"] + IPTC_TIME_READ_ARGS
+#: The WRITER_INVENTED_TAGS too, by name on every IFD (audit round 36): the copy deletes the
+#: ones the source does not have.
+_INVENTED_NAMES = tuple(dict.fromkeys(n.split(":")[1] for n in WRITER_INVENTED_TAGS))
+_FACT_TAGS = (["-IFD0:Compression", "-SamplesPerPixel#", "-PhotometricInterpretation#",
+               "-ExtraSamples#", "-BitsPerSample#", "-SubfileType#", "-IFD0:ImageWidth#",
+               "-IFD0:ImageHeight#"] + IPTC_TIME_READ_ARGS
+              + [f"-{n}#" for n in _INVENTED_NAMES])
 _COMPRESSION_LINE = re.compile(r"^\[IFD0\]\s+Compression:\s*(.*?)\s*$")
 _DIMENSION_LINE = re.compile(r"^\[IFD0\]\s+(ImageWidth|ImageHeight):\s*(\d+)\s*$")
+_INVENTED_LINE = re.compile(r"^\[(\w+)\]\s+(" + "|".join(_INVENTED_NAMES) + r"):")
 
 
 def _read_tags(path, what):
@@ -1782,6 +2184,7 @@ class TiffFacts(NamedTuple):
     width: int = 0          # page 0's size in pixels; 0 when it was not read
     height: int = 0
     iptc_times: tuple = ()  # ((tag, value), ...): parse_iptc_times
+    present: Optional[frozenset] = None  # the "Group:Tag" WRITER_INVENTED_TAGS names it has
 
 
 def tiff_facts(path):
@@ -1797,6 +2200,7 @@ def tiff_facts(path):
         pages = None
     comp = ""
     dims = {}
+    present = set()
     for line in out.split("\n"):
         m = _COMPRESSION_LINE.match(line)
         if m and not comp:
@@ -1804,8 +2208,11 @@ def tiff_facts(path):
         d = _DIMENSION_LINE.match(line)
         if d:
             dims.setdefault(d.group(1), int(d.group(2)))
+        v = _INVENTED_LINE.match(line)
+        if v:
+            present.add(f"{v.group(1)}:{v.group(2)}")
     return TiffFacts(comp, pages, _parse_subfile_types(out), dims.get("ImageWidth", 0),
-                     dims.get("ImageHeight", 0), parse_iptc_times(out))
+                     dims.get("ImageHeight", 0), parse_iptc_times(out), frozenset(present))
 
 
 def _parse_layout(out, path):

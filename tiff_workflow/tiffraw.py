@@ -1,0 +1,486 @@
+"""tiffraw -- a TIFF reader of the standard library only: the directories and the bytes of
+their tags, the Deflate check of every strip, and one way to ADD tags to a TIFF this run
+wrote (audit round 36).
+
+Why it exists: the gates of the backends used to judge a rewritten TIFF through the same
+tools that wrote it. ImageMagick and exiftool both drop what they do not know (a scanner's
+private tags: SilverFast's 35244, the film's name, was lost in mode 8 with an OK), and a
+damaged Deflate strip that still inflates passed `magick <file> null:` (8 of 24 in the
+audit). This module reads the file itself: it is the independent witness the comparator
+(common.tiff_metadata_diff) and the copy proof (check_deflate) rest on.
+
+It never follows SubIFDs (tag 330) nor the EXIF/GPS/Interop pointers: only the main chain
+of IFDs, one per page. Anything it does not understand raises TiffRawError -- a caller
+that authorises replacing or deleting a file treats that as a failure (fail CLOSED).
+
+tifffile reads the same files in the tests (tests/test_tiffraw.py); it is never imported
+here: the backends run on the standard library, Python 3.9.
+"""
+
+import os
+import struct
+import zlib
+from typing import NamedTuple, Optional
+
+#: Values larger than this are not loaded: the tag keeps its offset and size.
+MAX_LOADED_VALUE = 64 * 1024 * 1024
+#: More pages than this in one chain is not a photo: refused.
+MAX_PAGES = 65535
+
+#: Bytes per element of each TIFF field type (TIFF 6.0 + BigTIFF).
+TYPE_SIZES = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8,
+              13: 4, 16: 8, 17: 8, 18: 8}
+#: The unit that is byte-swapped inside one element: a RATIONAL is two 4-byte numbers.
+_SWAP_UNIT = {1: 1, 2: 1, 3: 2, 4: 4, 5: 4, 6: 1, 7: 1, 8: 2, 9: 4, 10: 4, 11: 4, 12: 8,
+              13: 4, 16: 8, 17: 8, 18: 8}
+#: Types that hold numbers read as such by the comparator (int or float).
+_STRUCT_CODES = {1: "B", 3: "H", 4: "I", 6: "b", 8: "h", 9: "i", 11: "f", 12: "d",
+                 13: "I", 16: "Q", 17: "q", 18: "Q"}
+#: Tags whose value is an offset into the file (or a sub-IFD): their bytes mean nothing
+#: in another file, and appending one would point at nothing. Never appended. The second
+#: line (review of audit round 36): offsets that are typed LONG, so the type-13 refusal does
+#: not see them -- GlobalParametersIFD, the old-JPEG table offsets, KodakIFD, LeafSubIFD.
+POINTER_TAGS = frozenset({273, 279, 288, 289, 324, 325, 330, 513, 514, 34665, 34853, 40965,
+                          400, 519, 520, 521, 33424, 34954})
+
+COMPRESSION_DEFLATE = (8, 32946)
+
+
+class TiffRawError(Exception):
+    """The file is not a TIFF this module can vouch for (or the write was refused)."""
+
+
+class Tag(NamedTuple):
+    type: int
+    count: int  # type: ignore[assignment]  # a field named like tuple.count
+    value: Optional[bytes]  # the bytes as stored (the file's byte order); None when too big
+    offset: int             # where the value starts in the file (inline: inside the entry)
+    size: int               # count * the type's size
+
+
+class Page(NamedTuple):
+    offset: int             # where the IFD starts
+    pointer_at: int         # where the offset that points at this IFD is stored
+    tags: dict              # {code: Tag}
+    next_offset: int        # the IFD's next pointer (0 at the end of the chain)
+
+
+class Structure(NamedTuple):
+    byteorder: str          # "<" (II) or ">" (MM)
+    bigtiff: bool
+    pages: list             # [Page] in chain order
+    file_size: int
+
+
+class DeflateCheck(NamedTuple):
+    verified: list          # indexes of the pages whose every strip/tile inflated exactly
+    other: list             # [(page index, compression code)] of the pages not checked
+
+
+def _read_at(f, offset, size, file_size):
+    if offset < 0 or size < 0 or offset + size > file_size:
+        raise TiffRawError(f"a value at {offset} (+{size}) lies outside the file ({file_size} bytes)")
+    f.seek(offset)
+    data = f.read(size)
+    if len(data) != size:
+        raise TiffRawError(f"short read at {offset}")
+    return data
+
+
+def read_structure(path):
+    """The main chain of IFDs of a TIFF (classic or BigTIFF): Structure(byteorder, bigtiff,
+    pages, file_size). Raises TiffRawError on anything it does not understand: a bad header,
+    an IFD or a value outside the file, a loop in the chain, more than MAX_PAGES pages."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            file_size = f.tell()
+            head = _read_at(f, 0, 8, file_size) if file_size >= 8 else b""
+            if len(head) < 8 or head[:2] not in (b"II", b"MM"):
+                raise TiffRawError("not a TIFF (no II/MM header)")
+            bo = "<" if head[:2] == b"II" else ">"
+            magic = struct.unpack(bo + "H", head[2:4])[0]
+            if magic == 42:
+                bigtiff = False
+                first = struct.unpack(bo + "I", head[4:8])[0]
+                pointer_at = 4
+            elif magic == 43:
+                bigtiff = True
+                more = _read_at(f, 8, 8, file_size)
+                if struct.unpack(bo + "H", head[4:6])[0] != 8:
+                    raise TiffRawError("BigTIFF with an offset size other than 8")
+                first = struct.unpack(bo + "Q", more)[0]
+                pointer_at = 8
+            else:
+                raise TiffRawError(f"not a TIFF (magic {magic})")
+            pages = []
+            seen = set()
+            offset = first
+            while offset:
+                if offset in seen:
+                    raise TiffRawError(f"the IFD chain loops (IFD at {offset} again)")
+                if len(pages) >= MAX_PAGES:
+                    raise TiffRawError(f"more than {MAX_PAGES} pages")
+                seen.add(offset)
+                page = _read_ifd(f, bo, bigtiff, offset, pointer_at, file_size)
+                pages.append(page)
+                pointer_at = page.offset + (8 + 20 * len(page.tags) if bigtiff
+                                            else 2 + 12 * len(page.tags))
+                offset = page.next_offset
+            if not pages:
+                raise TiffRawError("no IFD")
+            return Structure(bo, bigtiff, pages, file_size)
+    except OSError as e:
+        raise TiffRawError(f"cannot read {path}: {e}") from e
+    except struct.error as e:
+        raise TiffRawError(f"cannot parse {path}: {e}") from e
+
+
+def _read_ifd(f, bo, bigtiff, offset, pointer_at, file_size):
+    if bigtiff:
+        n = struct.unpack(bo + "Q", _read_at(f, offset, 8, file_size))[0]
+        entry_size, head_size, ptr_size = 20, 8, 8
+    else:
+        n = struct.unpack(bo + "H", _read_at(f, offset, 2, file_size))[0]
+        entry_size, head_size, ptr_size = 12, 2, 4
+    if n == 0 or n > 4096:
+        raise TiffRawError(f"an IFD at {offset} with {n} entries")
+    raw = _read_at(f, offset + head_size, n * entry_size + ptr_size, file_size)
+    tags = {}
+    for i in range(n):
+        e = raw[i * entry_size:(i + 1) * entry_size]
+        if bigtiff:
+            code, typ, count = struct.unpack(bo + "HHQ", e[:12])
+            field = e[12:20]
+            inline_max = 8
+        else:
+            code, typ, count = struct.unpack(bo + "HHI", e[:8])
+            field = e[8:12]
+            inline_max = 4
+        if typ not in TYPE_SIZES:
+            raise TiffRawError(f"tag {code} of the IFD at {offset} has an unknown type {typ}")
+        size = count * TYPE_SIZES[typ]
+        entry_at = offset + head_size + i * entry_size
+        if size <= inline_max:
+            value = field[:size]
+            at = entry_at + (12 if bigtiff else 8)
+        else:
+            at = struct.unpack(bo + ("Q" if bigtiff else "I"), field)[0]
+            if at + size > file_size:
+                raise TiffRawError(f"tag {code} points outside the file")
+            value = _read_at(f, at, size, file_size) if size <= MAX_LOADED_VALUE else None
+        if code in tags:
+            raise TiffRawError(f"tag {code} twice in the IFD at {offset}")
+        tags[code] = Tag(typ, count, value, at, size)
+    nxt = struct.unpack(bo + ("Q" if bigtiff else "I"), raw[n * entry_size:])[0]
+    if nxt and nxt + head_size > file_size:
+        raise TiffRawError(f"the IFD at {offset} points at an IFD outside the file")
+    return Page(offset, pointer_at, tags, nxt)
+
+
+def _swapped(data, typ):
+    unit = _SWAP_UNIT[typ]
+    if unit == 1:
+        return data
+    return b"".join(data[i:i + unit][::-1] for i in range(0, len(data), unit))
+
+
+def canonical(tag, byteorder):
+    """The bytes of a tag's value in little-endian order, element by element: a value of an
+    MM file compares with the same value in an II file. TiffRawError when the value was too
+    large to load."""
+    if tag.value is None:
+        raise TiffRawError(f"a value of {tag.size} bytes was not loaded")
+    return tag.value if byteorder == "<" else _swapped(tag.value, tag.type)
+
+
+def numbers(tag, byteorder):
+    """The values of a numeric tag as Python numbers (a RATIONAL as a float); None for a
+    type that is not a number (ASCII, UNDEFINED) or a value not loaded."""
+    if tag.value is None:
+        return None
+    if tag.type in (5, 10):
+        fmt = "I" if tag.type == 5 else "i"
+        vals = struct.unpack(byteorder + fmt * (2 * tag.count), tag.value)
+        out = []
+        for i in range(0, len(vals), 2):
+            num, den = vals[i], vals[i + 1]
+            out.append(num / den if den else float("nan") if num else 0.0)
+        return out
+    code = _STRUCT_CODES.get(tag.type)
+    if code is None:
+        return None
+    return list(struct.unpack(byteorder + code * tag.count, tag.value))
+
+
+def iptc_datasets(data):
+    """The IPTC-IIM datasets of a tag 33723 value as [(record, dataset, bytes)], in file
+    order; the zero padding after the last one is ignored (writers pad the block to 4
+    bytes). The block is a byte stream whatever type the tag declares. TiffRawError on a
+    block that is not IIM."""
+    out = []
+    i = 0
+    n = len(data)
+    while i < n:
+        if data[i] != 0x1C:
+            if any(data[i:]):
+                raise TiffRawError(f"IPTC block: byte {i} is not a dataset marker")
+            break
+        if i + 5 > n:
+            raise TiffRawError("IPTC block cut inside a dataset header")
+        rec, ds = data[i + 1], data[i + 2]
+        length = struct.unpack(">H", data[i + 3:i + 5])[0]
+        i += 5
+        if length & 0x8000:
+            k = length & 0x7FFF
+            if k == 0 or k > 4 or i + k > n:
+                raise TiffRawError("IPTC block: a bad extended length")
+            length = int.from_bytes(data[i:i + k], "big")
+            i += k
+        if i + length > n:
+            raise TiffRawError("IPTC block: a dataset runs past the end")
+        out.append((rec, ds, bytes(data[i:i + length])))
+        i += length
+    return out
+
+
+def _ints(page, code, byteorder, default=None):
+    t = page.tags.get(code)
+    if t is None:
+        return default
+    vals = numbers(t, byteorder)
+    if vals is None:
+        raise TiffRawError(f"tag {code} is not a number")
+    return [int(v) for v in vals]
+
+
+def check_deflate(path, chunk=1 << 20):
+    """Inflate every strip or tile of every page compressed with Deflate (8 or 32946): each
+    stream must reach its end (zlib then checks its Adler-32) and give exactly the bytes
+    the page's size says -- the last strip may hold its remaining rows or a whole strip.
+    Nothing is kept in memory but one chunk. DeflateCheck(verified pages, other pages with
+    their compression code). Raises TiffRawError on the first strip that fails."""
+    s = read_structure(path)
+    bo = s.byteorder
+    verified, other = [], []
+    with open(path, "rb") as f:
+        for idx, page in enumerate(s.pages):
+            comp = (_ints(page, 259, bo, [1]) or [1])[0]
+            if comp not in COMPRESSION_DEFLATE:
+                other.append((idx, comp))
+                continue
+            for at, count, sizes in _chunks(page, bo, idx):
+                if at + count > s.file_size:
+                    raise TiffRawError(f"page {idx}: a strip lies outside the file")
+                got = _inflated_size(f, at, count, chunk, idx)
+                if got not in sizes:
+                    raise TiffRawError(f"page {idx}: a strip inflated to {got} bytes, "
+                                       f"expected {' or '.join(str(x) for x in sorted(sizes))}")
+            verified.append(idx)
+    return DeflateCheck(verified, other)
+
+
+def _chunks(page, bo, idx):
+    """[(offset, byte count, {acceptable inflated sizes})] of a page's strips or tiles."""
+    width = _ints(page, 256, bo)
+    height = _ints(page, 257, bo)
+    if not width or not height:
+        raise TiffRawError(f"page {idx} has no size")
+    w, h = width[0], height[0]
+    spp = (_ints(page, 277, bo, [1]) or [1])[0]
+    bits = _ints(page, 258, bo, [1]) or [1]
+    if len(bits) == 1 and spp > 1:
+        bits = bits * spp
+    if len(bits) != spp:
+        raise TiffRawError(f"page {idx}: {len(bits)} BitsPerSample values for {spp} samples")
+    planar = (_ints(page, 284, bo, [1]) or [1])[0]
+    if 322 in page.tags:
+        tw_ = _ints(page, 322, bo)[0]
+        tl = _ints(page, 323, bo)[0]
+        offsets = _ints(page, 324, bo)
+        counts = _ints(page, 325, bo)
+        across = -(-w // tw_)
+        down = -(-h // tl)
+        planes = spp if planar == 2 else 1
+        if len(offsets) != across * down * planes or len(counts) != len(offsets):
+            raise TiffRawError(f"page {idx}: {len(offsets)} tiles for {across}x{down}x{planes}")
+        out = []
+        for i, (o, c) in enumerate(zip(offsets, counts)):
+            plane_bits = bits[i // (across * down)] if planar == 2 else sum(bits)
+            out.append((o, c, {-(-tw_ * plane_bits // 8) * tl}))
+        return out
+    rps = (_ints(page, 278, bo, [h]) or [h])[0]
+    rps = min(max(rps, 1), h)
+    offsets = _ints(page, 273, bo)
+    counts = _ints(page, 279, bo)
+    if offsets is None or counts is None or len(offsets) != len(counts):
+        raise TiffRawError(f"page {idx}: no strips")
+    per_plane = -(-h // rps)
+    planes = spp if planar == 2 else 1
+    if len(offsets) != per_plane * planes:
+        raise TiffRawError(f"page {idx}: {len(offsets)} strips for {per_plane}x{planes}")
+    out = []
+    for i, (o, c) in enumerate(zip(offsets, counts)):
+        plane_bits = bits[i // per_plane] if planar == 2 else sum(bits)
+        row = -(-w * plane_bits // 8)
+        strip = i % per_plane
+        rows = min(rps, h - strip * rps)
+        out.append((o, c, {row * rows, row * rps}))
+    return out
+
+
+def _inflated_size(f, at, count, chunk, idx):
+    d = zlib.decompressobj()
+    total = 0
+    left = count
+    f.seek(at)
+    try:
+        while left > 0 and not d.eof:
+            data = f.read(min(chunk, left))
+            if not data:
+                raise TiffRawError(f"page {idx}: a strip is cut short")
+            left -= len(data)
+            while data and not d.eof:
+                total += len(d.decompress(data, chunk))
+                data = d.unconsumed_tail
+        while not d.eof:
+            out = d.decompress(d.unconsumed_tail, chunk)
+            if not out:
+                break
+            total += len(out)
+        if not d.eof:
+            total += len(d.flush())
+    except zlib.error as e:
+        raise TiffRawError(f"page {idx}: a strip does not inflate ({e})") from e
+    if not d.eof:
+        raise TiffRawError(f"page {idx}: a strip's Deflate stream has no end")
+    return total
+
+
+def append_tags(path, page_index, tags, src_byteorder):
+    """Add `tags` ({code: (type, count, value bytes in `src_byteorder`)}) to page
+    `page_index` of a CLASSIC TIFF: the values and a new IFD (the old entries + the new
+    ones, by code, each new value byte-swapped element by element when the two byte orders
+    differ, the old IFD's next pointer) are written at the END of the file, flushed to
+    disk, and only then is the one pointer to the page's IFD changed. The strips and the old
+    IFD are never touched; until the last write the file reads as before. The file is then
+    READ BACK (_verify_appended): unless it says exactly what it said plus the new tags, the
+    pointer goes back to the old IFD and TiffRawError is raised -- as is a write that fails.
+
+    Refused (TiffRawError, nothing written): a BigTIFF, a code the page already has, type 13
+    (IFD) and the 64-bit types, a pointer tag (POINTER_TAGS), a file that would pass 4 GiB.
+    Only for a file this run wrote -- never an original."""
+    s = read_structure(path)
+    if s.bigtiff:
+        raise TiffRawError("BigTIFF: tags are not appended")
+    if not 0 <= page_index < len(s.pages):
+        raise TiffRawError(f"no page {page_index}")
+    page = s.pages[page_index]
+    bo = s.byteorder
+    new = {}
+    for code, (typ, count, value) in tags.items():
+        if code in page.tags:
+            raise TiffRawError(f"page {page_index} already has tag {code}")
+        if code in POINTER_TAGS:
+            raise TiffRawError(f"tag {code} is a pointer")
+        if typ not in TYPE_SIZES or typ in (13, 16, 17, 18):
+            raise TiffRawError(f"tag {code} has type {typ}, which is not appended")
+        if value is None or len(value) != count * TYPE_SIZES[typ]:
+            raise TiffRawError(f"tag {code}: {0 if value is None else len(value)} bytes for "
+                               f"{count} x type {typ}")
+        new[code] = (typ, count, value if src_byteorder == bo else _swapped(value, typ))
+    if not new:
+        return
+    base = s.file_size
+    blob = bytearray(b"\0" * (base & 1))   # every offset written is even (word boundary)
+    placed = {}
+    for code in sorted(new):
+        typ, count, value = new[code]
+        if len(value) > 4:
+            placed[code] = base + len(blob)
+            blob += value
+            if (base + len(blob)) & 1:
+                blob += b"\0"
+    ifd_at = base + len(blob)
+    entries = []
+    with open(path, "rb") as f:
+        n_old = len(page.tags)
+        raw_old = _read_at(f, page.offset + 2, n_old * 12, s.file_size)
+    old = {struct.unpack(bo + "H", raw_old[i * 12:i * 12 + 2])[0]: raw_old[i * 12:(i + 1) * 12]
+           for i in range(n_old)}
+    for code in sorted(set(old) | set(new)):
+        if code in old:
+            entries.append(old[code])
+            continue
+        typ, count, value = new[code]
+        field = (value + b"\0" * (4 - len(value))) if len(value) <= 4 else \
+            struct.pack(bo + "I", placed[code])
+        entries.append(struct.pack(bo + "HHI", code, typ, count) + field)
+    blob += struct.pack(bo + "H", len(entries)) + b"".join(entries) + \
+        struct.pack(bo + "I", page.next_offset)
+    if base + len(blob) >= 1 << 32:
+        raise TiffRawError("the file would pass 4 GiB")
+    try:
+        with open(path, "r+b") as f:
+            f.seek(s.file_size)
+            f.write(bytes(blob))
+            f.flush()
+            os.fsync(f.fileno())
+            f.seek(page.pointer_at)
+            f.write(struct.pack(bo + "I", ifd_at))
+            f.flush()
+            os.fsync(f.fileno())
+    except OSError as e:
+        raise TiffRawError(f"cannot write {path}: {e}") from e
+    # Read back (review of audit round 36): the file must now say exactly what it said plus
+    # the new tags. The gates after this one do not see every byte of the new IFD -- libtiff
+    # decodes the same pixels through many a damaged structural entry, and nothing compares
+    # a tag the source does not have. Anything else: the pointer goes back to the old IFD
+    # (the file reads as before, with unused bytes at its end) and the write is refused.
+    try:
+        _verify_appended(path, s, page_index, new)
+    except TiffRawError:
+        try:
+            with open(path, "r+b") as f:
+                f.seek(page.pointer_at)
+                f.write(struct.pack(bo + "I", page.offset))
+                f.flush()
+                os.fsync(f.fileno())
+        except OSError:
+            pass        # the caller is told all the same: the tags were not appended
+        raise
+
+
+def _verify_appended(path, before, page_index, new):
+    """The file at `path` read again after append_tags: the same byte order and pages as
+    `before` (its Structure); on page `page_index` every old tag as it was (type, count,
+    bytes; where the value lives too when it is not inline), every tag of `new` with the
+    type, count and bytes asked, nothing else, and the same next pointer; every other page
+    untouched. TiffRawError otherwise."""
+    after = read_structure(path)
+    if after.byteorder != before.byteorder or after.bigtiff != before.bigtiff \
+            or len(after.pages) != len(before.pages):
+        raise TiffRawError("read back: the file's pages changed")
+    inline = 8 if before.bigtiff else 4
+
+    def same(a, b):
+        return (a.type, a.count, a.value, a.size) == (b.type, b.count, b.value, b.size) \
+            and (a.size <= inline or a.offset == b.offset)
+
+    for i, (old, now) in enumerate(zip(before.pages, after.pages)):
+        want = set(old.tags) | (set(new) if i == page_index else set())
+        # the chain: every page where it was but the one rewritten, which the page before it
+        # (or the header) now points at; every other next pointer as it was
+        nxt = after.pages[page_index].offset if i == page_index - 1 else old.next_offset
+        if set(now.tags) != want or now.next_offset != nxt \
+                or (i != page_index and now.offset != old.offset):
+            raise TiffRawError(f"read back: page {i} is not what was written")
+        for code, t in old.tags.items():
+            if not same(now.tags[code], t):
+                raise TiffRawError(f"read back: tag {code} of page {i} changed")
+        if i == page_index:
+            for code, (typ, count, value) in new.items():
+                t = now.tags[code]
+                if (t.type, t.count, t.value) != (typ, count, value):
+                    raise TiffRawError(f"read back: tag {code} of page {i} is not what was "
+                                       "appended")

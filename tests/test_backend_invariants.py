@@ -113,6 +113,10 @@ class FakeTools:
         m.setattr(tw, "exiftool", fake_exiftool(self._exiftool))
         m.setattr(tw, "subfile_marker_args", lambda src, types, t=30: ["-IFD0:SubfileType#=0"])
         m.setattr(tw, "finish_written_tiff", self._finish)
+        # the metadata gate (audit round 36): [] = the written file carries everything
+        self.metadata_diff = []
+        self.lost = ()                # the tag codes finish_written_tiff could not carry
+        m.setattr(tw, "tiff_metadata_diff", self._metadata_diff)
         m.setattr(tw, "zip_integrity", self._integrity)
         m.setattr(tw, "pixel_identical", self._pixels)
         m.setattr(tw, "thumb_output_matches_source", self._thumb_match)
@@ -197,7 +201,13 @@ class FakeTools:
         self.exif_calls.append([str(a) for a in args])
         return self.exif_result
 
-    def _finish(self, dst, tag_source, markers, history=None, src_iptc_times=()):
+    def _metadata_diff(self, src, dst, lost_ok=(), thumb_page=False):
+        self.events.append("metadiff")
+        self.diff_lost_ok = tuple(lost_ok)
+        return list(self.metadata_diff)
+
+    def _finish(self, dst, tag_source, markers, history=None, src_iptc_times=(), src=None,
+                src_present=None, thumb_page=False):
         """finish_written_tiff: the metadata restore goes through the exiftool double (a test
         that sabotages that call still reaches it); the markers and the history entry answer
         from the knobs. The events keep the order of the real commands."""
@@ -214,7 +224,7 @@ class FakeTools:
         done_history = True
         if history is not None:
             done_history = self._history(dst, tw.history_agent(), history)
-        return tw.Finished(metadata, marks, done_history)
+        return tw.Finished(metadata, marks, done_history, tuple(self.lost))
 
     def _history(self, path, agent, params):
         self.events.append("history")
@@ -300,6 +310,85 @@ def other_volume(monkeypatch):
 # compress: a write onto its own source (mode 2 on the input root, mode 5 in ZIP\)
 # ---------------------------------------------------------------------------
 
+class TestMetadataGate:
+    """Audit round 36 (F2-1-01, decisions 45/46): the metadata comparator runs in every mode,
+    after the copy and before the pixel gates and every swap; a difference is an ERROR and
+    nothing is swapped, landed or archived. A tag that cannot be carried is a SKIP where the
+    output takes the original's place, a WARN elsewhere."""
+
+    DIFF = "page 0: tag 35244 lost"
+
+    def _error(self, photo):
+        return (f"ERROR (metadata not carried: {self.DIFF} - output dropped, original untouched) "
+                f"| {photo.name}")
+
+    @pytest.mark.parametrize("argv", [["--mode", "2"], ["--mode", "5"]], ids=["mode2", "mode5"])
+    def test_in_place_a_difference_never_swaps(self, tools, photo, argv):
+        tools.metadata_diff = [self.DIFF]
+        r = job(compress_run(*argv), photo)
+        assert r.result == self._error(photo)
+        assert photo.read_bytes() == b"ORIGINAL" and "replace" not in tools.events
+        assert "pixels" not in tools.events and leftovers(photo.parent) == []
+
+    def test_mode8_a_difference_is_never_staged(self, tools, photo, tmp_path):
+        stg = tmp_path / "stg"
+        stg.mkdir()
+        tools.metadata_diff = [self.DIFF]
+        r = job(compress_run("--mode", "8"), photo, write_dst=stg / "abcd1234_0123456789ab_p.tif",
+                final_dst=photo)
+        assert r.result == self._error(photo) and r.staging_name is None
+        assert os.listdir(stg) == [] and photo.read_bytes() == b"ORIGINAL"
+
+    def test_modes_0_9_a_difference_is_never_archived(self, tools, photo):
+        tools.metadata_diff = [self.DIFF]
+        st = os.stat(photo)
+        sibling = Path(str(photo) + ".abcd1234_0123456789ab.tif")
+        r = job(compress_run("--mode", "9"), photo, write_dst=sibling, final_dst=photo,
+                comp="Uncompressed", safe_checked=True, keep_dir=str(photo.parent / "OLD_TIFFs"),
+                src_length=st.st_size, src_mtime_ns=st.st_mtime_ns)
+        assert r.result == self._error(photo) and r.staging_name is None
+        assert not sibling.exists() and photo.read_bytes() == b"ORIGINAL"
+
+    def test_it_runs_after_the_copy_and_before_the_pixel_gates(self, tools, photo):
+        r = job(compress_run(*IN_PLACE), photo)
+        assert r.result.startswith("OK "), r.result
+        ev = tools.events
+        assert ev.index("history") < ev.index("metadiff") < ev.index("integrity") \
+            < ev.index("pixels") < ev.index("replace"), ev
+
+    def test_a_tag_that_cannot_be_carried(self, tools, photo, tmp_path):
+        tools.lost = (35244, 61099)
+        r = job(compress_run(*IN_PLACE), photo)
+        assert r.result == (f"SKIP (private tags 35244 61099 would be lost - original untouched) "
+                            f"| {photo.name}")
+        assert photo.read_bytes() == b"ORIGINAL" and "replace" not in tools.events
+        assert leftovers(photo.parent) == []
+        out = tmp_path / "ZIP [x]" / photo.name
+        out.parent.mkdir()
+        r = job(compress_run("--mode", "1"), photo, write_dst=out, final_dst=out)
+        assert r.result == f"WARN (ZIP ok) [private tags lost: 35244 61099] | {photo.name}"
+        assert tools.diff_lost_ok == (35244, 61099), "the comparator is told what was reported"
+
+    def test_a_copy_that_failed_is_an_error_not_a_skip_for_the_pointer_it_did_not_write(
+            self, tools, photo, tmp_path):
+        """Review of round 36: exiftool could not open its source (status 0, a warning), so
+        the EXIF directory was not written and 34665 comes back "not carried". The tool's
+        failure stays an ERROR in the modes that take the original's place -- never the SKIP
+        (exit 0) of a tag nothing can carry."""
+        tools.exif_result = (0, "Warning: Error opening file - x.mie")
+        tools.lost = (34665,)
+        r = job(compress_run(*IN_PLACE), photo)
+        assert r.result == f"ERROR (metadata restore failed - original untouched) | {photo.name}"
+        assert photo.read_bytes() == b"ORIGINAL" and "replace" not in tools.events
+        assert leftovers(photo.parent) == []
+        stg = tmp_path / "stg"
+        stg.mkdir()
+        r = job(compress_run("--mode", "8"), photo, write_dst=stg / "abcd1234_0123456789ab_p.tif",
+                final_dst=photo)
+        assert r.integrity_failed and r.integrity_reason == "metadata restore failed", r
+        assert not r.result.startswith("SKIP"), r.result
+
+
 class TestInPlaceReplace:
     """An in-place write goes over the only copy of the image. It is written to a temp
     sibling, proven (metadata restored, decodes, pixel-identical) and only then renamed onto
@@ -316,8 +405,8 @@ class TestInPlaceReplace:
         assert ev.index("history") < ev.index("integrity"), "the gates must check the final bytes"
 
     @pytest.mark.parametrize("failing,why", [
-        ("pixels", "in-place verification failed"),
-        ("integrity", "in-place verification failed"),
+        ("pixels", "in-place verification failed: pixel check"),
+        ("integrity", "in-place verification failed: ZIP integrity check"),
         ("exif", "metadata restore failed"),
     ])
     def test_a_failed_gate_leaves_the_original_untouched(self, tools, photo, failing, why):
@@ -1645,7 +1734,7 @@ class TestCopyExif:
 
         def exiftool(args):
             calls.append(list(args))
-            if "-all:all" in args:
+            if "-all:all#" in args:
                 return 0, "Warning: Error opening file"
             return 0, ""
         monkeypatch.setattr(tw, "exiftool", fake_exiftool(exiftool))
@@ -1653,6 +1742,16 @@ class TestCopyExif:
                             str(photo.parent), str(photo.parent), 1.0)
         assert r.line.startswith("ERROR (exiftool metadata restore failed - original untouched)")
         assert r.staged is None
+        assert sorted(os.listdir(photo.parent)) == [photo.name]
+
+    def test_a_tag_the_zip_could_not_carry_keeps_the_tiff(self, tools, photo):
+        """Audit round 36 (decision 46; review): the ZIP takes the TIFF's place with no backup,
+        so a tag it lacks is an ERROR and nothing is staged."""
+        tools.lost = (35244,)
+        r = cx.process_pair(exif_run("--compress-zip"), pair(photo, photo.with_suffix(".jpg")),
+                            str(photo.parent), str(photo.parent), 1.0)
+        assert r.line.startswith("ERROR (private tags 35244 would be lost - original untouched)")
+        assert r.staged is None and "pixels" not in tools.events
         assert sorted(os.listdir(photo.parent)) == [photo.name]
 
     def test_success_registers_the_staged_file_under_this_runs_id(self, tools, photo):
@@ -1723,7 +1822,7 @@ class TestCopyExif:
                                 lambda s, d: tool_fails() if answers.pop(0) == "fail" else None)
         elif failing == "restore":
             monkeypatch.setattr(tw, "exiftool", fake_exiftool(lambda args: (
-                (0, "Warning: Error opening file") if "-all:all" in args else (0, ""))))
+                (0, "Warning: Error opening file") if "-all:all#" in args else (0, ""))))
         else:
             setattr(tools, failing, False)
         out, r = self._to_outputdir(photo, tmp_path, "--compress-zip")
@@ -1778,7 +1877,7 @@ class TestCopyExif:
         assert photo.read_bytes() == b"ORIGINAL"
         ev = tools.events
         assert ev.index("magick") < ev.index("layout") < ev.index("subfile") < ev.index("pixels")
-        restore = next(c for c in tools.exif_calls if "-all:all" in c)
+        restore = next(c for c in tools.exif_calls if "-all:all#" in c)
         assert ev.index("layout") < [i for i, e in enumerate(ev) if e == "exif"][-1] < ev.index("pixels"), \
             "the metadata restore runs before the pixel gate, which reads the bytes that land (round 29)"
         assert restore[-1] == str(out / r.staged)
@@ -2630,7 +2729,7 @@ class TestGroupSteps:
         assert (lib / "a.tif").read_bytes() == b"COMPRESSED a.tif" and moves == ["a.tif"], \
             "a dry run moves nothing"
 
-    @pytest.mark.parametrize("failing,reason", [("pixels", "ZIP integrity check failed"),
+    @pytest.mark.parametrize("failing,reason", [("pixels", "pixel check failed"),
                                                 ("exif", "metadata restore failed")])
     def test_mode8_a_failed_gate_is_an_error_line_and_its_staged_file_never_lands(
             self, tools, photo, tmp_path, failing, reason):
@@ -2976,9 +3075,11 @@ class TestGatesFailClosed:
         says(0, "[IFD0] Compression: Adobe Deflate\n[IFD0] SamplesPerPixel: 3\n"
                 "[IFD0] PhotometricInterpretation: 2\n[IFD0] BitsPerSample: 8 8 8\n"
                 "[IFD1] PhotometricInterpretation: 2\n[IFD0] SubfileType: 0\n[IFD1] SubfileType: 1\n")
-        assert tw.tiff_facts("x") == tw.TiffFacts("Adobe Deflate", ["rgb/3/8,8,8/", "rgb/1/1/"], {0: 0, 1: 1})
+        assert tw.tiff_facts("x") == tw.TiffFacts("Adobe Deflate", ["rgb/3/8,8,8/", "rgb/1/1/"], {0: 0, 1: 1},
+                                                  present=frozenset())
         says(0, "[IFD0] Compression: LZW\n[IFD0] SamplesPerPixel: 3\n")
-        assert tw.tiff_facts("x") == tw.TiffFacts("LZW", None, {}), "no photometric: no layout"
+        assert tw.tiff_facts("x") == tw.TiffFacts("LZW", None, {}, present=frozenset()), \
+            "no photometric: no layout"
         says(0, "[IFD0] PhotometricInterpretation: 1\n")
         assert tw.tiff_facts("x").compression == "", "no compression tag: empty, the caller refuses"
         says(1, "[IFD0] Compression: LZW\n")
@@ -3212,7 +3313,7 @@ class TestGatesFailClosed:
         cmd = seen[-1][0]
         excluded = [f"--IPTC:{t}" for t in tw.IPTC_TIME_TAGS]
         if kept:
-            i = cmd.index("-all:all")
+            i = cmd.index("-all:all#")
             assert cmd[i + 1:i + 1 + len(excluded)] == excluded, cmd
         else:
             assert not set(excluded) & set(cmd), cmd

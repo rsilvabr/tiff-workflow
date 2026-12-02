@@ -12,6 +12,119 @@ This document tracks critical and significant bug fixes applied to the TIFF Work
 > that way now. Rounds 8-14 shipped after v2.2 and make up **v2.3**. Rounds 15-16 make up **v2.4**,
 > rounds 17-22 **v2.5**.
 
+## v3.4.0-dev2 - Audit round 36: what a rewritten TIFF carries (first part)
+
+R2 of the fixes of the full audit of 01/12/2026 (`AI_tools`, local: the final report and the plan
+`261202_Fable_plan_audit-fixes.md`, items 0-4, 8 and 11 of section 4.2; items 5-7, 9 and 10 -- the
+copy proof by checksum, the sample format, the `[ ]` twin, the thumbnail and the three-state reads
+-- are the second part). Owner's decisions 2, 3, 40, 44 (measured), 45, 46, 47, 5 (measured only).
+New: `tiff_workflow/tiffraw.py`, a TIFF reader of the standard library (the IFDs and the bytes of
+their tags, the Deflate check of every strip, tags appended to a file this run wrote), checked
+against tifffile in `tests/test_tiffraw.py`.
+
+### HIGH - F2-1-01: private tags (and the tags of pages 1+) were lost, and mode 8 replaced the original without them, OK
+**Issue:** ImageMagick drops every tag it does not know and the `-tagsfromfile -all:all` copy
+puts back only what exiftool knows: SilverFast's 35243/35244 (the film), PrintIM, Rating, a mask
+page's Software, PageName, Min/MaxSampleValue, Padding... (measured on 91 real TIFFs). "Metadata
+restored" meant "exiftool exited 0"; nothing read the result. Mode 8 has no backup.
+- **Fix:** the tags of the page directories (IFD0..IFDn) are no longer copied by exiftool; every
+  tag a source page has and the written page lacks is appended byte for byte, in the source's
+  type, by `tiffraw.append_tags` (`tw.carry_missing_tags`, called by `finish_written_tiff`: a new
+  IFD at the end of the file, flushed, then the one pointer swapped; only on the file this run
+  wrote). What cannot be carried (a pointer the copy did not write, a type-13 tag, a BigTIFF
+  output) is `Finished.lost`: mode 8 and the in-place swap of modes 2/5 -> `SKIP (private tags
+  <codes> would be lost - original untouched)`, the rest -> `WARN (ZIP ok) [private tags lost:
+  <codes>]` (decision 46). Then the gate `tw.tiff_metadata_diff` (decision 45), in EVERY mode,
+  before the pixel gates: every tag of every source page on the written page with the same value
+  (`REWRITE_MAY_CHANGE`: what a rewrite may change, one list), and every XMP/IPTC/EXIF/GPS/
+  Interop/Photoshop field of exiftool's reading of the two files; `ERROR (metadata not carried:
+  <the first difference> - output dropped, original untouched)`, nothing archived (prefixed
+  `metadata restore failed - ` when exiftool reported the copy failed: in modes 0/9 and the
+  copy modes that was a `WARN (exiftool failed, ZIP ok)` with the file lacking its metadata).
+  A file it cannot read is a difference.
+- **Files:** `tiff_workflow/tiffraw.py`, `tiff_workflow/common.py`,
+  `tiff_workflow/compress_tiff_zip.py`, `tiff_workflow/copy_exif_to_tiff.py`,
+  `tests/test_auditfix_r2_fidelity.py`, `tests/test_tiffraw.py`
+
+### HIGH - F2-1-02: the copy rewrote the XMP magick had carried intact and dropped crs:HealVersion (decision 2)
+**Issue:** the written file already held the source's XMP packet byte for byte; `-all:all`
+rewrote it, and every Lightroom retouch area lost its `HealVersion`.
+- **Fix:** a block ImageMagick carried exactly is left out of the copy (`tw.carried_groups`,
+  read with tiffraw: the XMP packet, every page's ICC profile, the IPTC datasets, the Photoshop
+  resources -- 91 of 91 real TIFFs for the first three, all 13 for the last; the IPTC datasets of
+  a big-endian file typed LONG are byte-swapped by magick, so that block is copied as before).
+  The History entry is then `+=` (the source's entries kept, this one after them); `=` stays when
+  the XMP is copied (`_history_assignment(append=)`; jxl-photo #531).
+- **Files:** `tiff_workflow/common.py`, `tests/test_auditfix_r2_fidelity.py`,
+  `tests/test_io_rewrites.py`
+
+### MEDIUM - F2-1-05: EXIF copied through its printed value (decision 2)
+**Issue:** `-all:all` copies the printed value: MaxApertureValue 2.8284 -> 2.8, FocalLength 6.62
+-> 6.6, an enumerated value exiftool does not know vanished.
+- **Fix:** `-all:all#` (by value), in the copy and in the metadata container of the '%' route.
+- **Files:** `tiff_workflow/common.py`, `tests/test_auditfix_r2_fidelity.py`
+
+### MEDIUM - F2-1-06: sRGB primaries and ColorSpace=65535 written into ProPhoto/Adobe RGB masters (decision 3)
+**Issue:** ImageMagick's writer stamps sRGB's PrimaryChromaticities/WhitePoint on every RGB page
+(70 of 91 real files) and exiftool adds ExifIFD ColorSpace/ComponentsConfiguration when it rebuilds
+the EXIF directory; the copy never took anything out.
+- **Fix:** `WRITER_INVENTED_TAGS` (`IFDn:WhitePoint`, `IFDn:PrimaryChromaticities`,
+  `ExifIFD:ColorSpace`, `ExifIFD:ComponentsConfiguration`, `IFD0:YCbCrPositioning`) are deleted in
+  the copy's own command on every page where the SOURCE lacks them (`tiff_facts().present`, read in
+  the read every file already had); what the source has stays.
+- **Files:** `tiff_workflow/common.py`, `tests/test_auditfix_r2_fidelity.py`
+
+### MEDIUM - F2-1-08: the '%' route carried less than the direct one
+**Issue:** the metadata container (`backup_tiff_metadata`) was dumped with `-q -q` (no warning
+seen) and without `-unsafe`: `ExifIFD:CompressedBitsPerPixel` was lost only in a folder with '%'.
+- **Fix:** one `-q`, `-all:all#`, `-unsafe`; a warning of the dump refuses the write (`ERROR
+  (metadata container failed - write refused)`), except exiftool's `[minor]` repairs (3 of 91 real
+  TIFFs say "Fixed incorrect URI for xmlns:MicrosoftPhoto"). The YCbCrPositioning the container
+  adds is one of the invented tags.
+- **Files:** `tiff_workflow/common.py`, `tests/test_auditfix_r2_fidelity.py`
+
+### LOW - F2-1-12: the mode-8 error did not say which gate failed
+**Issue:** a pixel difference read `ERROR (ZIP integrity check failed - source preserved)`.
+- **Fix:** mode 8 names the gate (`metadata restore failed`, `ZIP integrity check failed`, `the
+  original is gone`, `pixel check failed`), and so does the in-place swap of modes 2/5 (`in-place
+  verification failed: ZIP integrity check` / `: pixel check`). The other cosmetic changes of the
+  finding (MM -> II, PageNumber, FillOrder, X/YPosition) stay: they are in `REWRITE_MAY_CHANGE`.
+- **Files:** `tiff_workflow/compress_tiff_zip.py`, `tests/test_backend_invariants.py`
+
+### LOW - F2-2-07: a folder named "Error opening file" made every copy-exif TIFF an error
+**Issue:** the phrase was searched in exiftool's whole output, and its ordinary warning carries
+the TIFF's path.
+- **Fix:** `tw.without_paths(text, paths)` takes the command's paths out (both separators, any
+  case) before a phrase is judged: copy-exif's EXIF copy, `_metadata_restored`, the History check
+  of `finish_written_tiff`, the container's warnings.
+- **Files:** `tiff_workflow/common.py`, `tiff_workflow/copy_exif_to_tiff.py`,
+  `tests/test_auditfix_r2_fidelity.py`
+
+### LOW - review of round 36: the new gates, tightened before they shipped
+**Issue:** found by the reviewer in the code of this round, none of it in a released version.
+(1) The gates after `tiffraw.append_tags` do not see every byte of the IFD it writes: of 588
+one-byte changes of a new IFD, modes 0/9 accepted 143 and mode 8 126 -- padding bytes, tags only
+the writers add, and structural entries libtiff decodes the same pixels through. (2) The
+comparator's 1e-6 tolerance applied to whole numbers too (a LONG 30123456 "equal" to 30123457),
+and a rational n/0 carried byte for byte differed from itself (NaN), so such a file was an ERROR
+for ever. (3) In mode 8 and the in-place swap, a copy exiftool could not make (status 0, "Error
+opening file") read `SKIP (private tags 34665 would be lost)`, exit 0, instead of the ERROR.
+(4) Offsets typed LONG (KodakIFD, LeafSubIFD, GlobalParametersIFD, the old-JPEG tables) would
+have been appended as dangling pointers.
+- **Fix:** (1) `append_tags` reads the file back (`_verify_appended`): every old tag as it was,
+  every new one as asked, nothing else, the other pages untouched -- otherwise the pointer goes
+  back to the old IFD and the tags are reported not carried; a write that fails is reported the
+  same way. (2) `_same_tag`/`_same_value`: the same bytes are the same tag; whole numbers
+  exactly; the tolerance for RATIONAL/FLOAT/DOUBLE and non-whole printed numbers only. (3) the
+  SKIP only when the copy itself did not fail. (4) those codes are in `tiffraw.POINTER_TAGS`.
+- **Files:** `tiff_workflow/tiffraw.py`, `tiff_workflow/common.py`,
+  `tiff_workflow/compress_tiff_zip.py`, `tests/test_tiffraw.py`,
+  `tests/test_auditfix_r2_fidelity.py`, `tests/test_backend_invariants.py`
+
+### Records: `docs/known_issues.md` (decision 47)
+A new page: the files earlier versions wrote that lost something, how to find them by their
+`xmpMM:History` and what to do.
+
 ## v3.4.0-dev1 - Audit round 35: landing, swap and delete in the backends
 
 R1 of the fixes of the full audit of 01/12/2026 (`AI_tools`, local: the final report and the plan

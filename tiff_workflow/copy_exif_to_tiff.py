@@ -322,7 +322,8 @@ def _zip_staged(run, name, tiff_target, facts, write_dst, timeout, load_factor, 
         markers = tw.subfile_marker_args(tiff_target, facts.subfile_types, timeout)
         # its IPTC times stay as they are (audit round 32)
         done = tw.finish_written_tiff(write_dst, tiff_meta or tiff_target, markers,
-                                      src_iptc_times=facts.iptc_times)
+                                      src_iptc_times=facts.iptc_times, src=tiff_target,
+                                      src_present=facts.present)
         tw.remove_quietly(tiff_meta)
     if not done.metadata:
         drop_staged()
@@ -330,6 +331,12 @@ def _zip_staged(run, name, tiff_target, facts, write_dst, timeout, load_factor, 
     if not done.markers:
         drop_staged()
         return ZipStaged(error=f"ERROR (subfiletype restore failed - original untouched) | {name}")
+    if done.lost:
+        # the ZIP takes the TIFF's place with no backup: a tag it could not carry keeps the
+        # TIFF as it is (audit round 36, decision 46)
+        drop_staged()
+        codes = " ".join(str(c) for c in done.lost)
+        return ZipStaged(error=f"ERROR (private tags {codes} would be lost - original untouched) | {name}")
     if not tw.pixel_identical(tiff_target, write_dst, timeout, load_factor):
         drop_staged()
         return ZipStaged(error=f"ERROR (ZIP pixel verification failed - original untouched) | {name}")
@@ -480,7 +487,10 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
     tw.remove_quietly(jpeg_meta)
     # Only "Error opening file" is fatal: the SOURCE was never read. A JPEG that carries
     # nothing writable reports differently and stays non-fatal.
-    if not copied or re.search("Error opening file", out, re.I):
+    # The phrase is looked for in what exiftool SAID, without the command's paths: a folder
+    # named "Error opening file [x]" made every TIFF an ERROR (audit round 36, F2-2-07).
+    said = tw.without_paths(out, [p.jpeg, jpeg_tag_source, tiff_target])
+    if not copied or re.search("Error opening file", said, re.I):
         drop_copy()
         return PairResult(f"ERROR (exiftool EXIF) | {name}")
 

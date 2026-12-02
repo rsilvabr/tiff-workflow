@@ -66,6 +66,13 @@ starts it.
   compress and copy_exif also take `--input-dir-file` (one folder per line); the
   wizard's `run_subprocess` switches to it when the command line would pass
   `_CMDLINE_SPILL_CHARS`.
+- `tiff_workflow/tiffraw.py` -- a TIFF reader of the standard library (audit round 36): the
+  main chain of IFDs and the bytes of their tags (`read_structure`, `canonical`), the Deflate
+  check of every strip (`check_deflate`), and `append_tags`, which adds tags to a file THIS run
+  wrote (a new IFD at the end, flushed, then one pointer swapped, then the file READ BACK --
+  anything but "what it said plus the new tags" puts the pointer back and refuses; never an
+  original; an offset tag, also one typed LONG, is in `POINTER_TAGS` and never appended). No import
+  of the common module (common imports it); tifffile checks it in the tests only.
 - `tiff_workflow/__init__.py` -- the release (`TOOLKIT_VERSION`), its only copy.
 - `pyproject.toml` -- the settings of the development tools (`ruff`, `mypy`), nothing else.
 
@@ -153,6 +160,14 @@ starts it.
   `backup_tiff_metadata`; in the wizard `_compare_tiff_metadata`,
   `_process_single_padded`). Ask what a gate can actually OBSERVE: a decode
   check cannot see a missing page (round 12).
+  **The metadata gate** (audit round 36, owner's decision 45): every rewrite, in every mode, is
+  compared with its source by `tw.tiff_metadata_diff` -- tiffraw for every tag of every page,
+  one exiftool reading of both files for XMP/IPTC/EXIF/GPS/Interop/Photoshop -- before the pixel
+  gates; a difference is an ERROR and the source stays. What a rewrite may change is ONE list,
+  `REWRITE_MAY_CHANGE` (plus `THUMBNAIL_PAGE_MAY_CHANGE` on a page the source marks as a
+  thumbnail): a tag added to it is the owner's decision. The wizard's Delete OLD_TIFFs gate and
+  padded conversion are to use the same function and list (the plan's R3); until then they keep
+  their own checks.
   Since v3.1 the tool helpers (`exiftool`, `magick_run`, `ifd0_compression`,
   `tiff_sample_layout`, `backup_tiff_metadata`) RAISE `tw.ToolError` instead of
   returning `(ok, value)`; the yes/no gates still answer False. Catch
@@ -214,6 +229,18 @@ starts it.
   still in it, and every pixel compare says identical. Every rewrite passes
   `magick_keep_type_args` (`-type TrueColor`/`TrueColorAlpha`) and is checked by
   `tiff_sample_layout_kept`; `-define colorspace:auto-grayscale=false` does NOT help.
+- **The metadata copy after magick is narrow and by value** (audit round 36,
+  `finish_written_tiff`): `-tagsfromfile SRC -all:all#` (never `-all:all`: the printed value
+  rounded MaxApertureValue 2.83 -> 2.8), with `--IFDn:all` for every page (exiftool trims a value
+  it rewrites -- a Model padded with spaces; those tags go byte for byte through
+  `carry_missing_tags`) and `--XMP:all`/`--ICC_Profile:all`/`--IPTC:all`/`--Photoshop:all` for
+  each block magick carried exactly (`carried_groups`; rewritten, the XMP lost
+  `crs:HealVersion`). The History entry is `+=` when the XMP is left out (`=` would replace the
+  source's entries with this one) and `=` when it is copied (jxl-photo #531). The tags the
+  writers invent, `WRITER_INVENTED_TAGS` (sRGB primaries and white point on every page, ExifIFD
+  ColorSpace/ComponentsConfiguration, YCbCrPositioning), are deleted in the same command where
+  the SOURCE lacks them (`tiff_facts().present`). Protected tags are copied only when named
+  (`-ExifIFD:Padding`).
 - **`-tagsfromfile ... -all:all` does not copy `IPTC:CodedCharacterSet`** (round 28): into a
   file (or the MIE container) without it, UTF-8 IPTC text is written as Latin, Japanese as
   `?`. Add `-IPTC:CodedCharacterSet<IPTC:CodedCharacterSet` after `-all:all`. `-IPTC:All` has
@@ -419,6 +446,10 @@ change, ask the owner: will the coder be a cheap model (DeepSeek, Kimi, GLM,
   the function names in them map to Python ones (`Test-PixelIdentical` ->
   `pixel_identical`, ...).
 - `docs/CHANGELOG.md` -- per release. `tests/README.md` -- what each suite pins.
+- `docs/known_issues.md` -- only the bugs that changed FILES the toolkit wrote (owner's decision
+  47, as jxl-photo's): which versions, how to find those files (an `exiftool -if` on the
+  `xmpMM:History` version, tested on a real file) and what to do. A fix of such a bug adds its
+  entry at the top in the same change.
 - `RELEASE_vX.Y.md` (root, gitignored) -- notes pasted into the GitHub release
   with `gh release create --notes-file`. Their FIRST line points to the Windows
   program (owner's rule, 2026-11-08):

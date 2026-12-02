@@ -1015,13 +1015,39 @@ def _compress_job(run, t, load, own):
         history += tw.zipcheck_segment(zipcheck)
     # The IPTC times of the source stay as they are (audit round 32): from the source's own
     # facts, not from the container, where exiftool already added the computer's zone.
+    # Audit round 36: the copy leaves out what magick carried exactly and copies the rest by
+    # value, deletes the tags the writers invented, and the tags neither tool carried are
+    # appended (`done.lost`: what could not be).
     done = tw.finish_written_tiff(write_dst, meta_backup or src, markers, history,
-                                  src_iptc_times=facts.iptc_times)
+                                  src_iptc_times=facts.iptc_times, src=src,
+                                  src_present=facts.present, thumb_page=thumb_page)
     tw.remove_quietly(meta_backup)
     exif_warn = not done.metadata
     thumb_marker_failed = thumb_page and not done.markers
     subfile_restore_failed = not done.markers and not thumb_marker_failed
     history_failed = not done.history
+
+    # This output REPLACES the original when it is written in place (temp sibling) -- and
+    # also when it is staged (--staging-dir) for a destination that is the source itself
+    # (mode 2 with --output-dir on the input root, mode 5 inside ZIP/). Modes 0/9 keep the
+    # original in OLD_TIFFs/ and mode 8 has its own gate below.
+    replaces_source = bool(in_place_final) or (
+        1 <= mode <= 7 and tw.same_path(final_dst, src))
+
+    # Tags of the source that could not be carried (decision 46): where the output takes the
+    # original's place with no backup (mode 8, an in-place swap) nothing is written -- a SKIP
+    # with the codes, the source untouched; elsewhere the original stays (OLD_TIFFs/ in modes
+    # 0/9, the source itself in a copy mode) and the line says what the copy lacks.
+    # Not when the copy itself failed (review of audit round 36): the EXIF directory exiftool
+    # did not write is then "a pointer that could not be carried" (34665), and the tool's
+    # failure would read as a SKIP, exit 0. That one stays the ERROR it was, below.
+    lost_note = ""
+    if done.lost:
+        codes = " ".join(str(c) for c in done.lost)
+        if (mode == 8 or replaces_source) and not exif_warn:
+            tw.remove_quietly(write_dst)
+            return res(f"SKIP (private tags {codes} would be lost - original untouched) | {name}")
+        lost_note = f" [private tags lost: {codes}]"
 
     # --recompress-zip: the new file is kept only when it is smaller by the minimum saving (the
     # predictor makes some images LARGER). Measured on the final bytes, before the gates that
@@ -1039,13 +1065,6 @@ def _compress_job(run, t, load, own):
             return res(f"SKIP (no gain: {_size_text(before)} -> {_size_text(after)}, "
                        f"{_percent(after, before)} - original kept) | {name}", no_gain=True)
         sizes = (before, after)
-
-    # This output REPLACES the original when it is written in place (temp sibling) -- and
-    # also when it is staged (--staging-dir) for a destination that is the source itself
-    # (mode 2 with --output-dir on the input root, mode 5 inside ZIP/). Modes 0/9 keep the
-    # original in OLD_TIFFs/ and mode 8 has its own gate below.
-    replaces_source = bool(in_place_final) or (
-        1 <= mode <= 7 and tw.same_path(final_dst, src))
 
     # A file that takes its original's place keeps the original's dates (_keep_source_times):
     # set after the last write onto it (finish_written_tiff, above); the gates below only read
@@ -1068,6 +1087,19 @@ def _compress_job(run, t, load, own):
                       else f"{pc_src.count} -> {pc_dst.count} pages")
             return res(f"ERROR (page count shrink) | {name} | {detail}", fd=True)
 
+    # The metadata gate, in EVERY mode (audit round 36, decision 45): the written file read
+    # back by an independent reader against the source -- every tag of every page, every
+    # XMP/IPTC/EXIF/GPS field, by value (tw.tiff_metadata_diff). Before the pixel gates and
+    # long before any swap or archive: a file that lacks something is dropped and the source
+    # stays (in modes 0/9 nothing goes to OLD_TIFFs/). A file the reader cannot read fails.
+    diff = tw.tiff_metadata_diff(src, write_dst, lost_ok=done.lost, thumb_page=thumb_page)
+    if diff:
+        tw.remove_quietly(write_dst)
+        # a copy exiftool reported failed says so first: that is the cause
+        why = "metadata restore failed - " if exif_warn else ""
+        return res(f"ERROR ({why}metadata not carried: {diff[0]} - output dropped, original "
+                   f"untouched) | {name}")
+
     def pixels_match(dst):
         """The pixel gate of an output that takes its source's place. With a thumbnail the
         file has a new page layout on purpose: page 0 is compared, and the page count."""
@@ -1078,14 +1110,15 @@ def _compress_job(run, t, load, own):
     if replaces_source:
         # Only a fully decoded, pixel-verified ZIP whose metadata was restored may replace
         # the original; on any failure the new file is dropped and the source stays.
-        in_place_ok = not exif_warn
-        if in_place_ok:
-            in_place_ok = tw.zip_integrity(write_dst, timeout, load)
-        if in_place_ok:
-            in_place_ok = pixels_match(write_dst)
-        if not in_place_ok:
+        why = ""
+        if exif_warn:
+            why = "metadata restore failed"
+        elif not tw.zip_integrity(write_dst, timeout, load):
+            why = "in-place verification failed: ZIP integrity check"
+        elif not pixels_match(write_dst):
+            why = "in-place verification failed: pixel check"
+        if why:
             tw.remove_quietly(write_dst)
-            why = "metadata restore failed" if exif_warn else "in-place verification failed"
             return res(f"ERROR ({why} - original untouched) | {name}")
         if in_place_final:
             # The source must still be the file this job read (audit round 35): an edit saved
@@ -1126,23 +1159,31 @@ def _compress_job(run, t, load, own):
         # original. Decode alone is not enough (a truncated page still decodes): it must be
         # pixel-identical to the source it replaces, and its metadata restored.
         verify = write_dst if not tw.same_path(write_dst, src) else src
+        # The line names the gate that failed (audit round 36, F2-1-12): until then a pixel
+        # difference read "ZIP integrity check failed".
         if exif_warn:
             integrity_reason = "metadata restore failed"
-        ok8 = (not exif_warn) and tw.zip_integrity(verify, timeout, load) and os.path.exists(src)
-        if ok8:
-            ok8 = pixels_match(verify)
-        if ok8:
-            can_delete = bool(opt["delete_source"])
-        else:
+        elif not tw.zip_integrity(verify, timeout, load):
+            integrity_reason = "ZIP integrity check failed"
+        elif not os.path.exists(src):
+            integrity_reason = "the original is gone"
+        elif not pixels_match(verify):
+            integrity_reason = "pixel check failed"
+        if integrity_reason:
             integrity_failed = True
+        else:
+            can_delete = bool(opt["delete_source"])
     elif mode in (0, 9):
         # The original is archived in OLD_TIFFs/ only after this copy lands, so it must
         # decode first. Checked here, in the worker, to keep the decode parallel.
         if not tw.zip_integrity(write_dst, timeout, load):
             integrity_failed = True
 
-    if exif_warn or thumb_marker_failed or subfile_restore_failed or history_failed:
-        text = ("WARN (exiftool failed, ZIP ok)" + no_thumb_note + thumb_note + date_note
+    if lost_note and not (exif_warn or thumb_marker_failed or subfile_restore_failed
+                          or history_failed):
+        text = f"WARN (ZIP ok){lost_note}{no_thumb_note}{thumb_note}{date_note} | {name}"
+    elif exif_warn or thumb_marker_failed or subfile_restore_failed or history_failed:
+        text = ("WARN (exiftool failed, ZIP ok)" + lost_note + no_thumb_note + thumb_note + date_note
                 + (" [thumb marker failed]" if thumb_marker_failed else "")
                 + (" [subfiletype restore failed]" if subfile_restore_failed else "")
                 + (" [history not written]" if history_failed else "")

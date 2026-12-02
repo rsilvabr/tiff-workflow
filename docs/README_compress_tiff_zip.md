@@ -392,7 +392,7 @@ Files are written to staging with UUID names, then moved to final destination af
 
 Mode 8 deletes the original TIFF after successful ZIP compression. **Mode 8 always requires a staging directory** to avoid overwriting the original before verification. If `--staging-dir` is not provided, a temporary `_cs8_<8 hex>` folder is used -- inside the input folder when there is one input root (same volume, so the final move is a rename), else under `%TEMP%` -- and you are prompted to confirm.
 
-The staged ZIP is **always verified** with `magick <file> null:` (full pixel decode) and a pixel compare before the move — including the `[no thumb]` fallback. A staged ZIP whose metadata restore failed never replaces the original: `ERROR (metadata restore failed - source preserved)` (round 28; it used to be a `WARN` with the file without EXIF moved over the original). If the integrity check fails, times out, or cannot be determined, the staged file is discarded, an error is logged (exit code 1), and the original is preserved.
+The staged ZIP is **always verified** with `magick <file> null:` (full pixel decode) and a pixel compare before the move — including the `[no thumb]` fallback. A staged ZIP whose metadata restore failed never replaces the original: `ERROR (metadata restore failed - source preserved)` (round 28; it used to be a `WARN` with the file without EXIF moved over the original). If the integrity check fails, times out, or cannot be determined, the staged file is discarded, an error is logged (exit code 1), and the original is preserved. The error names the check that failed (since 3.4.0-dev2): `ERROR (ZIP integrity check failed - source preserved)`, `ERROR (pixel check failed - source preserved)`, `ERROR (the original is gone - source preserved)`; a file that does not carry its original's metadata never gets that far (see "What a rewritten file carries").
 
 Deletion only happens if:
 1. ZIP file was created successfully in staging
@@ -592,6 +592,48 @@ others) are kept exactly as they were since v3.2: exiftool gives a time without 
 of the computer it runs on, so until then a Capture One export's `15:02:12` came out
 `15:02:12+09:00` in Japan and `-03:00` in Brazil, wherever the photo was taken. Now a time
 without a zone stays without one, and one with the camera's zone keeps it.
+
+---
+
+## What a rewritten file carries, and how it is proven (since 3.4.0-dev2)
+
+ImageMagick writes the pixels and carries some metadata on its own; the rest is put back after
+it, in the same exiftool command as the History entry:
+
+- **What ImageMagick carried exactly stays as it is**: the XMP packet, every page's ICC profile,
+  the IPTC datasets and the Photoshop resources are left out of the copy when the written file
+  already holds them byte for byte (measured on 91 real TIFFs: always, except the IPTC block of a
+  big-endian file stored as LONG, which is then copied). A Lightroom retouch keeps its
+  `crs:HealVersion`; the History entry is added after the source's entries.
+- **The EXIF, GPS and Interoperability directories** are copied by value (`-all:all#`): an
+  aperture of f/2.83 stays 2.83, a focal length of 6.62 mm stays 6.62.
+- **The tags of every page** (Make, Model, Software, dates, Artist, Copyright, Rating, PrintIM,
+  a scanner's private tags such as SilverFast's 35243/35244, a preview or IR page's own tags) are
+  carried **byte for byte**, in their own type, by the toolkit's TIFF reader
+  (`tiff_workflow/tiffraw.py`): a new directory is written at the end of the new file, never
+  into an original.
+- **Nothing is invented**: the sRGB primaries and white point ImageMagick writes on every RGB
+  page, and the EXIF `ColorSpace`/`ComponentsConfiguration` exiftool adds, are removed when the
+  original did not have them; when it had them they stay with its values.
+
+Then the new file is **compared with its original, tag by tag, in every mode**, before the pixel
+checks and long before an original moves (`tw.tiff_metadata_diff`, read independently of the
+tools that wrote the file): every tag of every page with the same value -- what a rewrite may
+change is one list (`REWRITE_MAY_CHANGE`: how the pixels are stored, FillOrder, X/YPosition,
+PageNumber, and resolution/orientation on a thumbnail page) -- and every XMP, IPTC, EXIF, GPS and
+Photoshop field. A difference is `ERROR (metadata not carried: <what> - output dropped, original
+untouched)`: the original stays where it is, and modes 0/9 archive nothing.
+
+A tag that cannot be carried (a private tag of the IFD type, very rare) gives:
+- mode 8 and an in-place swap (modes 2/5): `SKIP (private tags <codes> would be lost - original
+  untouched)`, nothing written;
+- modes 0/9 and the copy modes: the file is written with `WARN (ZIP ok) [private tags lost:
+  <codes>]` (in modes 0/9 the original is in `OLD_TIFFs/`).
+
+With a `%` in the name the metadata goes through a container file (`tw_<hex>.mie`); a warning
+while it is made refuses the write (`ERROR (metadata container failed - write refused)`), except
+exiftool's `[minor]` repairs. Files written by earlier versions: see
+[known_issues.md](known_issues.md).
 
 ---
 

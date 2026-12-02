@@ -43,6 +43,7 @@ Exit code 0 when every check passed, 1 otherwise. Needs magick and exiftool.
 import argparse
 import builtins
 import hashlib
+import importlib
 import io
 import json
 import os
@@ -68,6 +69,7 @@ os.environ["TIFFWORKFLOW_SETTINGS"] = ""
 # copies must never land in the owner's real memory file (C16 measures with it off).
 os.environ["TIFFWORKFLOW_NO_GAIN"] = ""
 from tiff_workflow import wizard as convert_tiff  # noqa: E402  (the repo root must be on sys.path first)
+from tiff_workflow import common as tw  # noqa: E402  (the comparator of audit round 36)
 
 try:  # folder names with Japanese characters must not kill the console print
     if isinstance(sys.stdout, io.TextIOWrapper):
@@ -384,6 +386,10 @@ def c1(A1, A2):
         check(f"C1: {f.name}: metadata unchanged", after_meta == before_meta[f.name],
               "" if after_meta == before_meta[f.name]
               else repr((before_meta[f.name], after_meta))[:300])
+        if old.is_file():
+            diff = tw.tiff_metadata_diff(str(old), str(f))
+            check(f"C1: {f.name}: tiff_metadata_diff(backup, output) is empty (R2)", diff == [],
+                  "; ".join(diff)[:300])
 
     old_list1 = sorted(p.name for p in (m0 / "OLD_TIFFs").glob("*"))
     md5_1 = {f.name: md5(f) for f in files}
@@ -478,6 +484,9 @@ def c4(A1, A2):
         out_meta = meta(f)
         check(f"C4: {f.name}: metadata == reference", out_meta == meta(ref),
               "" if out_meta == meta(ref) else repr(out_meta)[:300])
+        diff = tw.tiff_metadata_diff(str(ref), str(f))
+        check(f"C4: {f.name}: tiff_metadata_diff(reference, output) is empty (R2)", diff == [],
+              "; ".join(diff)[:300])
 
 
 def c5(A1):
@@ -1033,6 +1042,70 @@ def c18(A1, A2):
         shutil.rmtree(stg, ignore_errors=True)
 
 
+def _exif_stdin(p, *args):
+    """exiftool with every argument on stdin (UTF-8 argfile): a Japanese path on the command
+    line reaches exiftool mangled in the ANSI code page."""
+    data = ("\n".join(["-charset", "filename=utf8", *[str(a) for a in args], str(p)]) + "\n")
+    r = subprocess.run(["exiftool", "-@", "-"], input=data.encode("utf-8"), capture_output=True,
+                       timeout=600)
+    return r.stdout.decode("utf-8", "replace")
+
+
+def _heal_versions(p):
+    """The crs:HealVersion of every Lightroom retouch area (exiftool -struct, called directly)."""
+    try:
+        areas = json.loads(_exif_stdin(p, "-j", "-struct", "-XMP-crs:RetouchAreas"))[0] \
+            .get("RetouchAreas") or []
+    except (ValueError, IndexError):
+        return None
+    return [a.get("HealVersion") for a in (areas if isinstance(areas, list) else [areas])]
+
+
+def _page0_samples(p):
+    """Page 0's decoded samples, read with tifffile (independent of magick and of the project)."""
+    tifffile = importlib.import_module("tifffile")
+    with tifffile.TiffFile(str(p)) as tf:
+        return hashlib.sha256(tf.pages[0].asarray().tobytes()).hexdigest()
+
+
+def _private_tag(p, code):
+    """The raw bytes of tag `code` on page 0, read with tifffile (not with the project).
+    Imported by name: mypy, set for Python 3.9, must not parse tifffile's own source."""
+    tifffile = importlib.import_module("tifffile")
+    with tifffile.TiffFile(str(p)) as tf:
+        t = tf.pages[0].tags.get(code)
+        if t is None:
+            return None
+        tf.filehandle.seek(t.valueoffset)
+        return tf.filehandle.read(t.valuebytecount)
+
+
+def c19(tiff_scan):
+    """Audit round 36 (R2): mode 8 over a real 2-page scan with SilverFast's private tag 35244
+    and Lightroom's retouch XMP, in a folder with '%' (the metadata container's route): every
+    tag carried, nothing lost, checked independently and by the comparator."""
+    section(f"C19: mode 8 carries every tag of a real scan (35244, HealVersion) [{CURRENT_LANE}]")
+    folder = LANE_DIR / "c19 伊豆沼 [x] 100%off %d"
+    ref = cp(tiff_scan, LANE_DIR / "c19_ref" / tiff_scan.name)
+    f = cp(tiff_scan, folder / tiff_scan.name)
+    heal = _heal_versions(ref)
+    tag = _private_tag(ref, 35244)
+    rc, _ = run("c19", "compress_tiff_zip.py",
+                ["--mode", "8", "--input-dir", str(folder), "--staging-dir",
+                 str(LANE_DIR / "c19_stage"), "--workers", "1"])
+    check("C19: rc == 0", rc == 0, f"rc={rc}")
+    comp = _exif_stdin(f, "-s3", "-IFD0:Compression").strip()
+    check("C19: compressed", comp in ("Deflate", "Adobe Deflate"), comp)
+    check("C19: the fixture has 35244 and retouch areas", tag is not None and bool(heal),
+          f"35244={tag is not None} areas={heal}")
+    check("C19: 35244 kept byte for byte", _private_tag(f, 35244) == tag)
+    check("C19: crs:HealVersion of every retouch area kept", _heal_versions(f) == heal,
+          f"{heal} -> {_heal_versions(f)}")
+    check("C19: page 0 samples equal (tifffile)", _page0_samples(ref) == _page0_samples(f))
+    diff = tw.tiff_metadata_diff(str(ref), str(f))
+    check("C19: tiff_metadata_diff(source, output) is empty", diff == [], "; ".join(diff)[:300])
+
+
 def run_checks_for_lane(lane, fixtures, A1, A2, raw_scan, tiff_scan):
     global CURRENT_LANE, LANE_DIR, LOGS
     CURRENT_LANE = lane
@@ -1054,6 +1127,7 @@ def run_checks_for_lane(lane, fixtures, A1, A2, raw_scan, tiff_scan):
         skips.append(f"C6/C7 skipped [{lane}]: no raw_scan folder under the fixtures")
     if tiff_scan is not None:
         c8(tiff_scan)
+        c19(tiff_scan)
     else:
         print("\n(no tiff_scan fixture: C8 skipped)")
         skips.append(f"C8 skipped [{lane}]: no tiff_scan folder under the fixtures")

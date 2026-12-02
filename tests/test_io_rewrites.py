@@ -107,15 +107,19 @@ def test_the_writes_after_magick_rewrite_the_file_once(tmp_path, monkeypatch, va
     assert exif_stdin(new, "-s3", "-EXIF:Artist") == "写真家"
 
     # The bytes are the ones the three commands of v3.1.1-rc1 left, each run in an exiftool
-    # of its own (as v3.0.0 ran them).
+    # of its own (as v3.0.0 ran them) -- with the copy of audit round 36 (what magick carried
+    # left out, the page tags carried byte for byte after the commands).
     monkeypatch.setattr(tw, "exiftool_commands", real)
     when = FROZEN.strftime("%Y-%m-%dT%H:%M:%S+09:00")
     entry = (f"{{Action=converted,When={when},SoftwareAgent={tw.history_agent()},"
              f"Parameters=io test}}")
-    for cmd in (tw._restore_metadata_args(tag_source, str(ref)),
+    carried = tw.carried_groups(tag_source, str(ref))
+    raw_pages = 2 if tag_source == str(src) else 0      # the container is not read raw
+    for cmd in (tw._restore_metadata_args(tag_source, str(ref), (), carried, raw_pages),
                 ["-q", "-q", "-overwrite_original"] + markers + [str(ref)],
                 ["-q", "-overwrite_original", f"-XMP-xmpMM:History+={entry}", str(ref)]):
         assert real([cmd])[0].status == 0
+    tw.carry_missing_tags(tag_source, str(ref))
     tw.remove_quietly(None if tag_source == str(src) else tag_source)
     assert new.read_bytes() == ref.read_bytes(), "the same file as the three rewrites left"
 

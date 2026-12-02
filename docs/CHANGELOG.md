@@ -10,6 +10,26 @@ the [GitHub Releases page](https://github.com/rsilvabr/tiff-workflow/releases).
 
 ---
 
+## v3.4.0-dev2
+
+Development version, not published (tag only). Audit round 36, first part: what a rewritten TIFF
+carries. The pixels were always the same; now the tags are too, and a file that would come out
+with less than its original had is not written.
+
+- **Everything the original had stays**: a scanner's private tags (SilverFast's film name), the tags of a preview or IR page, Lightroom's retouch settings (`crs:HealVersion`), the exact EXIF values (an aperture of f/2.83 no longer becomes f/2.8) and text as it was written (a model name with its trailing spaces)
+- **Nothing is invented**: the sRGB primaries and white point ImageMagick wrote into ProPhoto and Adobe RGB masters, and the EXIF `ColorSpace` exiftool added, are left out when the original did not have them
+- **Every rewrite is checked tag by tag** against its original, read independently; a file that lacks something is an error and the original stays as it was (in modes 0/9 it is not archived)
+- **A tag nothing can carry** (rare: an odd private tag) keeps the original in mode 8 and in an in-place swap (`SKIP`); modes 0/9 and the copy modes write the file with a `WARN` that names it
+- A folder whose name contains "Error opening file" no longer makes copy-exif fail
+- Files whose name has a `%` carry exactly what the others do
+
+For the release notes:
+- A rewrite that could not carry every tag is now an ERROR (exit 1) instead of an OK, in every mode; mode 8 and the in-place swap leave a file with an uncarriable tag alone (`SKIP`)
+- Modes 0/9 and the copy modes: a metadata copy exiftool reports failed is an ERROR (`metadata restore failed - metadata not carried: ...`), the original left in place, instead of a `WARN (exiftool failed, ZIP ok)` with the file lacking its metadata
+- Files written by earlier versions: `docs/known_issues.md` says how to find the ones that lost something
+
+---
+
 ## v3.4.0-dev1
 
 Development version, not published (tag only). Audit round 35: how a compressed file takes its
