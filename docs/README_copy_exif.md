@@ -106,10 +106,17 @@ alone. `--dry-run` skips the cap entirely (nothing runs).
 1. Scan input folder for TIFF files
 2. For each TIFF, find the matching JPEG or RAF (see Pairing below)
 3. Extract EXIF from the source using exiftool
-4. **If `--output-dir` is specified and different from source folder:** copy TIFF to the output folder first, then write EXIF to the copy (original is preserved)
+4. **If `--output-dir` is specified and different from source folder:** copy TIFF to the output folder first, then write EXIF to the copy (original is preserved). Since 3.4.0-dev1 the copy is made under a temporary name beside its destination (`<name>.<8 hex>_<12 hex>.tif`) and renamed when its EXIF is written: a run killed in between no longer leaves a TIFF without EXIF under the final name, which every later run skipped as `SKIP (exists in OutputDir)`
 5. **Otherwise:** write EXIF directly to the original TIFF
 6. If `--compress-zip` is set, compress the TIFF (with EXIF) to ZIP format; the ZIP replaces the
-   TIFF only after it is proven pixel-identical to it
+   TIFF only after it is proven pixel-identical to it. Since 3.4.0-dev1, also only while the TIFF
+   is still the file the ZIP was made from (size and date): a TIFF saved again meanwhile stays
+   (`ERROR (the TIFF changed while it was being compressed - left as it is)`), and the ZIP of a
+   TIFF that vanished is kept in the staging folder, named in `ERROR (the TIFF is gone - the
+   compressed copy was kept) | <name> | <path>`. The landed ZIP gets the date of the TIFF it was
+   made from; a ZIP staged on another drive is compared with its copy beside the TIFF (MD5), and
+   the TIFF once more with the file that was read, before it takes the TIFF's place. (A
+   read-only TIFF is an error at step 5: exiftool does not write into it)
 7. A file whose EXIF copy failed is reported as `ERROR`, and the run ends with exit code 1
 8. With `--compress-zip`, a TIFF with associated alpha that is not opaque keeps its EXIF and is
    not compressed: `OK+SKIP-ZIP (associated alpha that is not opaque)` (ImageMagick would change

@@ -12,6 +12,154 @@ This document tracks critical and significant bug fixes applied to the TIFF Work
 > that way now. Rounds 8-14 shipped after v2.2 and make up **v2.3**. Rounds 15-16 make up **v2.4**,
 > rounds 17-22 **v2.5**.
 
+## v3.4.0-dev1 - Audit round 35: landing, swap and delete in the backends
+
+R1 of the fixes of the full audit of 01/12/2026 (`AI_tools`, local: the final report and the plan
+`261202_Fable_plan_audit-fixes.md`). Owner's decisions 6, 7, 9, 16, 40 and 42.
+
+### HIGH - F1-1-01: mode 8 replaced a TIFF saved again during the run with the compressed OLD version (and deleted a re-exported .tiff)
+**Issue:** the staged files of a group wait for the whole group; a TIFF exported again in that
+window was replaced by the staged copy of the version read before (`OK`, exit 0, with the old
+version's date), and with `.tiff` + `--delete-source` the new `.tiff` was deleted. Only modes
+0/9 compared the original with the one read, and only at planning.
+- **Fix:** one comparison, `tw.source_state(path, length, mtime_ns)` -> `same` / `changed` /
+  `gone` / `unknown`. The worker records the source (`os.stat`) before its first read and returns
+  it in `JobResult.src_length/src_mtime_ns` (modes 0/9: the plan's record, checked by the worker:
+  `ERROR (the original changed after it was planned - left as it is)`). Right before every swap
+  over a source (`_move_staged` when the destination is the source or a delete follows, the
+  worker's in-place swap of modes 2/5, `complete_keep_original`) and right before mode 8's
+  `remove_file`, the source must be `same`: `changed` drops the copy and is `ERROR (the original
+  changed while it was being compressed - left as it is)` (the delete: `ERROR (source not deleted:
+  it changed after it was compressed)`), the OK taken back, exit 1.
+- **Files:** `tiff_workflow/common.py`, `tiff_workflow/compress_tiff_zip.py`,
+  `tests/test_auditfix_r1_landing.py`, `tests/test_backend_invariants.py`
+
+### HIGH - F1-1-03: modes 0/9 deleted the compressed copy of an original that vanished (decision 42)
+**Issue:** `complete_keep_original` told "changed" and "vanished" apart in nothing: an original
+moved away by another program during the group had its verified copy deleted, and nothing of the
+photo was left anywhere.
+- **Fix:** `gone` (and `unknown`: cannot be read now) keeps the copy where it is -- the temp
+  sibling next to the photo, or the staged file -- never under the photo's name (in modes 0/9 it
+  passed the decode gate only), and the error names it: `the original is gone - the compressed
+  copy was kept: <path>`. The same in mode 8, mode 2/5 in place and copy-exif in place. The path
+  leaves `run.temp_files` and goes to `run.kept_copies`, which the interrupt clean-up keeps
+  (`cleanup_run_files(keep=)`); the next run does not sweep it (its source is missing).
+- **Files:** `tiff_workflow/common.py`, `tiff_workflow/compress_tiff_zip.py`,
+  `tiff_workflow/copy_exif_to_tiff.py`, `tests/test_auditfix_r1_landing.py`
+
+### HIGH - F1-1-02: a copy from a staging folder on another drive was checked by its size only (decision 9)
+**Issue:** `move_file_into_place` copied the staged file next to the destination and compared
+the sizes: a copy with the right size and wrong bytes took the original's place (a file that did
+not decode, in mode 8) or authorised deleting the `.tiff` (a broken ICC profile).
+- **Fix:** the copy route compares the MD5 of the temp sibling with the staged file
+  (`tw.same_file_bytes`) before the rename whenever the copy replaces a file or a delete follows
+  (`verify`: `None` = the destination exists; `True` from `complete_keep_original`, every landing
+  of mode 8 and of a run with `--delete-source`, copy-exif in place). A copy that differs:
+  `copy does not match the staged file`, the temp sibling removed, the staged file kept.
+- **Files:** `tiff_workflow/common.py`, `tiff_workflow/compress_tiff_zip.py`,
+  `tiff_workflow/copy_exif_to_tiff.py`, `tests/test_auditfix_r1_landing.py`
+
+### HIGH - F1-1-05: modes 1-7 with --overwrite deleted the good copy of an earlier run when the source was damaged
+**Issue:** without a staging folder, magick wrote straight onto the existing destination; when it
+failed to read a damaged source, the backend removed `write_dst` -- the earlier run's good copy.
+- **Fix:** an existing destination without staging is written through a temp sibling
+  (`overwrite_final`) and renamed over it only after the gates; the 260-character guard counts
+  the temp name when `--overwrite` meets an existing destination.
+- **Files:** `tiff_workflow/compress_tiff_zip.py`, `tests/test_auditfix_r1_landing.py`,
+  `tests/test_backend_invariants.py`
+
+### HIGH - F1-3-06: copy-exif --compress-zip in place landed the ZIP over a TIFF saved again meanwhile, with the new date
+**Issue:** `_move_staged` compared nothing, and stamped the landed ZIP with the date of the file
+at the TIFF's name at that moment.
+- **Fix:** `PairResult.src_length/src_mtime_ns` record the TIFF as the ZIP step reads it (after
+  the EXIF write, which keeps the date); in place the landing checks `tw.source_state` first
+  (`changed`: `ERROR (the TIFF changed while it was being compressed - left as it is)`, the staged
+  ZIP dropped; `gone`: kept and named), and the landed ZIP takes the recorded date.
+- **Files:** `tiff_workflow/copy_exif_to_tiff.py`, `tests/test_auditfix_r1_landing.py`
+
+### MEDIUM - F1-3-05: copy-exif --output-dir killed after the copy left a TIFF without EXIF under its final name
+**Issue:** the TIFF was copied straight to its final name and the EXIF written after; a run
+killed in between left a copy without EXIF that every later run skipped (`SKIP (exists in
+OutputDir)`, exit 0).
+- **Fix:** the copy and its EXIF go to a temp sibling of the destination, renamed onto it when
+  complete (`land_copy`); the sweep of a later run knows that shape.
+- **Files:** `tiff_workflow/copy_exif_to_tiff.py`, `tests/test_auditfix_r1_landing.py`,
+  `tests/test_backend_invariants.py`
+
+### LOW - F1-1-14: the drive letter decided whether two folders were on one volume
+**Issue:** `_same_volume` compared drive letters: a junction or mount point to another disk
+failed every landing (`WinError 17`), and `subst` / `\\localhost\C$` / `\\?\` names of one disk
+took the copy route.
+- **Fix:** `_same_volume` is gone: `move_file_into_place` tries the rename first and takes the
+  copy route only on EXDEV / Windows' `ERROR_NOT_SAME_DEVICE` (17); any other failure is the
+  error, with nothing copied. Tests replaced `_same_volume` by a double of the rename that fails
+  between folders with EXDEV (`other_volume`).
+- **Files:** `tiff_workflow/common.py`, `tests/test_backend_invariants.py`,
+  `tests/test_auditfix_r1_landing.py`
+
+### LOW - F1-1-06: a staged file or temp sibling that vanished before its landing stayed counted OK
+**Issue:** `_move_staged` and `_archive_originals` skipped it without a word: `Done: 2 OK`, exit
+0, the photo still uncompressed.
+- **Fix:** `ERROR (not landed) | <name> | the compressed file is gone before it could land: ...`,
+  the OK taken back, the source unlanded (so mode 8 never deletes for it). The same in copy-exif.
+- **Files:** `tiff_workflow/compress_tiff_zip.py`, `tiff_workflow/copy_exif_to_tiff.py`,
+  `tests/test_auditfix_r1_landing.py`
+
+### LOW - F2-2-05: a second Ctrl+C during the clean-up left the original in OLD_TIFFs
+**Issue:** `cleanup_after_stop` removed the temporaries first and put the originals back last; a
+second Ctrl+C in between ended the clean-up silently (exit 130), the original in `OLD_TIFFs`.
+copy-exif's clean-up had no `try` at all (a traceback).
+- **Fix:** the originals of `run.moved_originals` come back FIRST, with SIGINT ignored for that
+  step; one that cannot come back is named (`ORIGINAL LEFT IN OLD_TIFFs: <path>`); a clean-up cut
+  short says so. copy-exif's clean-up is guarded the same way.
+- **Files:** `tiff_workflow/compress_tiff_zip.py`, `tiff_workflow/copy_exif_to_tiff.py`,
+  `tests/test_ctrl_c.py`, `tests/test_backend_invariants.py`
+
+### LOW - decision 16: a run that left an original stranded ended with exit code 0
+**Issue:** the STRANDED lines are WARN; a scheduled preset never showed them.
+- **Fix:** `run_modes` ends with exit 1 while an original is still stranded (not restored), its
+  last line `exit 1: N original(s) stranded in OLD_TIFFs - run with --restore-stranded`.
+- **Files:** `tiff_workflow/compress_tiff_zip.py`, `tests/test_auditfix_r1_landing.py`
+
+### LOW - decisions 6 and 7: a read-only original lost the attribute, and IMG.TIF became IMG.tif
+**Issue:** the swap clears the read-only attribute and the new file did not get it back; the
+output name is always `<stem>.tif`, so an upper-case extension changed in place.
+- **Fix:** after the swap over a read-only original (modes 0/9, mode 8, mode 2/5 in place,
+  copy-exif in place) the attribute is set again, after the date; an output that takes its
+  source's place takes the source's spelling (`_plan_jobs`). A `.tiff` written as `.tif` is
+  unchanged.
+- **Files:** `tiff_workflow/common.py`, `tiff_workflow/compress_tiff_zip.py`,
+  `tiff_workflow/copy_exif_to_tiff.py`, `tests/test_auditfix_r1_landing.py`
+
+### Tests of three protections another layer also gives (decision 40)
+F3-4-01, F3-4-03, F3-4-04: the audit's mutants Z02 (`_move_staged`'s `unlanded_srcs` filter), Z22
+(`_keep_original_job`'s `SKIP (exists)`) and Z29 (`_remove_default_staging` removes only an empty
+folder) lived. Each is now called directly (`TestRedundantLayers`).
+
+### Development versions
+`TOOLKIT_VERSION` takes `-devN` between releases (a git tag only, as jxl-photo's); the wizard's
+release check reads it as a test version (`_version_key`).
+
+### Found by the review of the round, fixed before the commit
+- **MEDIUM - with a staging folder on another drive the source was compared only BEFORE the
+  copy.** `_move_staged` (compress and copy-exif) called `tw.source_state` and then the landing,
+  which on the copy route copies the staged file next to the destination and compares its MD5
+  before the rename: seconds for a large file. A TIFF saved again in that time was replaced by
+  the copy of its old version (OK, exit 0), and the copy of one that vanished landed on its empty
+  name. **Fix:** the comparison is handed to the landing (`land_staged_file` /
+  `move_file_into_place(..., recheck=)`), which asks right before each rename onto the
+  destination: the one tried first and the one that ends the copy route. Refused there, the temp
+  sibling goes, and the caller does what it did before (`changed`: the staged copy goes;
+  `gone`: it is kept and named). **Files:** `tiff_workflow/common.py`,
+  `tiff_workflow/compress_tiff_zip.py`, `tiff_workflow/copy_exif_to_tiff.py`,
+  `tests/test_auditfix_r1_landing.py`
+- The last line of a run WITH `--restore-stranded` that could not put an original back (two
+  backups claim one place) asked to "run with --restore-stranded": it now says `this run could
+  not restore them: see the STRANDED lines above`.
+- `docs/README_copy_exif.md` said a read-only TIFF keeps the attribute after copy-exif
+  `--compress-zip`: exiftool does not write into a read-only TIFF at all (`ERROR (exiftool
+  EXIF)`, as before this round), so that landing is never reached.
+
 ## v3.3.0 - Audit round 34: what a held file, a killed run and an old backup left behind
 
 From the planner's pending list of 27/11/2026 (`AI_tools`, local): a mode-8 probe and an exiftool

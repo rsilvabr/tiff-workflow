@@ -12,6 +12,7 @@ fail in a second when a gate is removed or reordered.
 """
 
 import ast
+import errno
 import json
 import os
 import stat
@@ -279,6 +280,22 @@ def leftovers(folder):
     return sorted(n for n in os.listdir(folder) if tw.LEFTOVER_NAME_RE.search(n))
 
 
+def other_volume(monkeypatch):
+    """Every rename between two FOLDERS fails the way a rename across two volumes does
+    (EXDEV): what move_file_into_place meets with a staging folder on another drive. A rename
+    within one folder (the temp sibling onto its destination) works. Since audit round 35 the
+    rename is tried first and the drive letter decides nothing (tw._same_volume is gone).
+    Install it AFTER any spy on move_file_replacing: the spy then sees only the renames that
+    happen."""
+    real = tw.move_file_replacing
+
+    def replacing(src, dst):
+        if not tw.same_path(os.path.dirname(os.path.abspath(src)), os.path.dirname(os.path.abspath(dst))):
+            raise OSError(errno.EXDEV, "Invalid cross-device link (test)")
+        return real(src, dst)
+    monkeypatch.setattr(tw, "move_file_replacing", replacing)
+
+
 # ---------------------------------------------------------------------------
 # compress: a write onto its own source (mode 2 on the input root, mode 5 in ZIP\)
 # ---------------------------------------------------------------------------
@@ -380,12 +397,15 @@ class TestMagickArguments:
         assert r.result.startswith("ERROR (magick reported success but wrote no file)"), r.result
 
     def test_a_failed_conversion_drops_its_partial_output(self, tools, photo, tmp_path):
+        """Audit round 35 (F1-1-05): with --overwrite the earlier output at the destination is
+        never written over directly -- a temp sibling is, and it is what a failure drops."""
         out = tmp_path / "o.tif"
-        out.write_bytes(b"PARTIAL")
-        tools.magick_rc = 1
+        out.write_bytes(b"EARLIER OUTPUT")
+        tools.magick_plan = ["half"]
         r = job(compress_run("--mode", "1", "--overwrite"), photo, write_dst=out, final_dst=out)
         assert r.result == f"ERROR (magick) | {photo.name} | magick: boom", r.result
-        assert not out.exists()
+        assert out.read_bytes() == b"EARLIER OUTPUT"
+        assert leftovers(tmp_path) == [], "the partial temp sibling stayed"
 
     def test_a_changed_layout_drops_the_output(self, tools, photo, tmp_path):
         out = tmp_path / "o.tif"
@@ -472,7 +492,9 @@ class TestGatesPerMode:
         """Round 26: a copy that does not decode must never cause the archive."""
         tools.integrity = False
         sibling = str(photo) + ".abcd1234_0123456789ab.tif"
-        r = job(compress_run("--mode", mode), photo, write_dst=sibling, keep_dir=str(photo.parent / "OLD_TIFFs"))
+        st = os.stat(photo)     # the plan's record of the original (audit round 35)
+        r = job(compress_run("--mode", mode), photo, write_dst=sibling, keep_dir=str(photo.parent / "OLD_TIFFs"),
+                src_length=st.st_size, src_mtime_ns=st.st_mtime_ns)
         assert r.integrity_failed is True
         assert photo.read_bytes() == b"ORIGINAL", "the worker never touches the original in modes 0/9"
 
@@ -715,9 +737,10 @@ class TestNothingOfAJobIsLeftBehind:
         assert out.read_bytes() == b"EARLIER OUTPUT" and not container.exists()
 
     def test_once_written_over_the_earlier_output_is_this_jobs(self, tools, photo, tmp_path, monkeypatch):
-        """--overwrite, and the failure comes AFTER magick wrote: what sits at the destination
-        is this job's output, with nothing verified and maybe no metadata. It goes -- left
-        there, the next run without --overwrite would skip it as "exists"."""
+        """--overwrite, and the failure comes AFTER magick wrote: what magick wrote is this
+        job's output, with nothing verified and maybe no metadata, and it goes. Since audit
+        round 35 (F1-1-05) magick writes it to a temp sibling, so the earlier output at the
+        destination is still there, untouched."""
         out = tmp_path / "ZIP [x]" / photo.name
         out.parent.mkdir()
         out.write_bytes(b"EARLIER OUTPUT")
@@ -727,7 +750,8 @@ class TestNothingOfAJobIsLeftBehind:
         monkeypatch.setattr(tw, "finish_written_tiff", boom)
         with pytest.raises(RuntimeError):
             job(compress_run("--mode", "1", "--overwrite"), photo, write_dst=out, final_dst=out)
-        assert not out.exists() and photo.read_bytes() == b"ORIGINAL"
+        assert out.read_bytes() == b"EARLIER OUTPUT" and photo.read_bytes() == b"ORIGINAL"
+        assert leftovers(out.parent) == []
 
     @pytest.mark.parametrize("mode", ["1", "3", "5", "7"])
     def test_a_staged_file_the_page_gate_refused_does_not_stay_in_staging(self, tools, photo, tmp_path,
@@ -784,7 +808,8 @@ class TestKeepOriginal:
         src.write_bytes(b"EDITED MEANWHILE")
         err = cz.complete_keep_original(compress_run("--mode", "9"), str(written), str(src), str(src),
                                         str(d / "OLD_TIFFs"), st.st_size, st.st_mtime_ns)
-        assert err and "changed or vanished" in err
+        assert err == cz.SOURCE_CHANGED, err
+        assert leftovers(d) == [], "the copy of the old version goes"
         assert src.read_bytes() == b"EDITED MEANWHILE"
         assert not (d / "OLD_TIFFs").exists()
 
@@ -1069,7 +1094,7 @@ class TestTheDateIsKept:
         os.utime(photo, ns=(OLD_NS, OLD_NS))
         stg = tmp_path / "stg"
         stg.mkdir()
-        monkeypatch.setattr(tw, "_same_volume", lambda a, b: False)
+        other_volume(monkeypatch)
         run = compress_run("--mode", "8", "--staging-dir", str(stg))
         tools.magick_data = SMALLER
         t = cz.Job(src=str(photo), write_dst=str(stg / tw.staged_name(run.run_id, photo.name)),
@@ -1762,7 +1787,11 @@ class TestCopyExif:
         out, r = self._to_outputdir(photo, tmp_path)
         assert r.line == f"OK | {photo.name} <= {photo.with_suffix('.jpg').name} -> {out}"
         assert os.listdir(out) == [photo.name]
-        assert tools.exif_calls[0][-1] == str(out / photo.name), "never written to the original"
+        # Audit round 35 (F1-3-05): the EXIF goes into a temp sibling of the destination, which
+        # takes the final name only when complete -- never the original, never the final name.
+        target = Path(tools.exif_calls[0][-1])
+        assert target.parent == out and tw.LEFTOVER_NAME_RE.search(target.name), target
+        assert target.name.startswith(photo.name + "."), target
 
     def test_a_copy_to_outputdir_that_fails_leaves_no_partial_file(self, tools, photo, tmp_path, monkeypatch):
         out = tmp_path / "out"
@@ -1815,7 +1844,7 @@ def failing_move(kind):
     """A move_file_into_place that fails in one of the three ways a staging loop tells
     apart: it reports an error; it reports success and nothing is at the destination; it
     reports success and the destination has another size than the staged file."""
-    def move(src, dst, run_id):
+    def move(src, dst, run_id, verify=None, recheck=None):
         if kind == "error":
             return "move failed: boom"
         if kind == "size":
@@ -2022,7 +2051,7 @@ class TestStagedMoveFailures:
         move: the staged file stays in the staging folder and a WARN names it."""
         real = failing_move(kind)
 
-        def move(src, dst, run_id):
+        def move(src, dst, run_id, verify=None, recheck=None):
             photo.unlink()
             return real(src, dst, run_id)
         monkeypatch.setattr(tw, "move_file_into_place", move)
@@ -2045,7 +2074,7 @@ class TestStagedMoveFailures:
         photo.with_suffix(".jpg").write_bytes(b"JPEG")
         real = failing_move(kind)
 
-        def move(src, dst, run_id):
+        def move(src, dst, run_id, verify=None, recheck=None):
             photo.unlink()
             return real(src, dst, run_id)
         monkeypatch.setattr(tw, "move_file_into_place", move)
@@ -2491,8 +2520,10 @@ class TestGroupSteps:
         dst.write_bytes(b"COMPRESSED")
         job = cz.Job(src=str(src), write_dst=str(tmp_path / "stg" / "x.tif"), final_dst=str(dst),
                      name=src.name)
+        st = os.stat(src)       # the source as its worker read it (audit round 35)
         return src, dst, job, cz.JobResult("OK (Uncompressed -> ZIP) | p 50%.tiff",
-                                           src.name, str(src), can_delete=True)
+                                           src.name, str(src), can_delete=True,
+                                           src_length=st.st_size, src_mtime_ns=st.st_mtime_ns)
 
     def test_mode8_checks_the_file_where_it_landed_before_it_deletes_the_source(
             self, tmp_path, monkeypatch):
@@ -2574,12 +2605,18 @@ class TestGroupSteps:
         moves = []
         real = tw.move_file_into_place
 
-        def spy(src, dst, run_id):
+        def spy(src, dst, run_id, verify=None, recheck=None):
             moves.append(os.path.basename(dst))
-            return real(src, dst, run_id)
+            return real(src, dst, run_id, verify=verify, recheck=recheck)
         monkeypatch.setattr(tw, "move_file_into_place", spy)
         run = compress_run("--mode", "8", "--staging-dir", str(stg))
-        outcome = self._outcome(staging_map=staging_map, integrity_failed_dst={str(lib / "b.tif").lower()})
+        # each source as its worker read it: mode 8 lands over a source only while it is that
+        # file (audit round 35)
+        results = [(j, cz.JobResult(f"OK (Uncompressed -> ZIP) | {j.name}", j.name, j.src,
+                                    src_length=os.stat(j.src).st_size,
+                                    src_mtime_ns=os.stat(j.src).st_mtime_ns)) for j in jobs]
+        outcome = self._outcome(staging_map=staging_map, integrity_failed_dst={str(lib / "b.tif").lower()},
+                                results=results)
         cz._move_staged(run, jobs, str(lib), outcome)
         assert (lib / "a.tif").read_bytes() == b"COMPRESSED a.tif"
         assert (lib / "b.tif").read_bytes() == b"ORIGINAL b.tif"
@@ -2667,6 +2704,150 @@ class TestGroupSteps:
         assert (d / "OLD_TIFFs" / "p.tif").read_bytes() == b"ORIGINAL"
         assert ("INFO", "  -> 1 original(s) archived in OLD_TIFFs after their compressed copy landed") \
             in run.log.lines
+
+
+class TestRedundantLayers:
+    """Audit round 35 (owner's decision 40): three protections that another layer also gives
+    had no test of their own (mutants Z02, Z22 and Z29 of the audit lived). Each is called
+    here directly, without the layer above it."""
+
+    def _staged_job(self, tmp_path):
+        stg, lib = tmp_path / "stg 一時 [x]", tmp_path / "伊豆沼 [FINAL] 50% x"
+        stg.mkdir()
+        lib.mkdir()
+        src = lib / "p (2).tif"
+        src.write_bytes(b"ORIGINAL")
+        staged = "abcd1234_0123456789ab_p (2).tif"
+        (stg / staged).write_bytes(b"COMPRESSED")
+        job = cz.Job(src=str(src), write_dst=str(stg / staged), final_dst=str(src), name=src.name)
+        return stg, src, staged, job
+
+    def test_move_staged_drops_the_staged_file_of_an_unlanded_source(self, tmp_path):
+        """Z02: _run_group puts a result that is not OK/WARN in unlanded_srcs (a no-gain SKIP
+        whose drop failed); _move_staged must drop its staged file, never land it -- even when
+        nothing else (no failed gate) says so."""
+        stg, src, staged, job = self._staged_job(tmp_path)
+        st = os.stat(src)
+        skipped = cz.JobResult(f"SKIP (no gain: 8 B -> 10 B, +25.0% - original kept) | {src.name}",
+                               src.name, str(src), src_length=st.st_size, src_mtime_ns=st.st_mtime_ns)
+        run = compress_run("--mode", "8", "--staging-dir", str(stg))
+        outcome = cz._GroupOutcome(staging_map={str(src).lower(): staged},
+                                   unlanded_srcs={str(src).lower()}, integrity_failed_dst=set(),
+                                   results=[(job, skipped)])
+        cz._move_staged(run, [job], str(src.parent), outcome)
+        assert src.read_bytes() == b"ORIGINAL", "the output of a SKIP landed"
+        assert os.listdir(stg) == [] and run.err == 0
+
+    def test_keep_original_job_skips_a_tiff_whose_tif_exists(self, tools, tmp_path):
+        """Z22: modes 0/9, photo.tiff next to photo.tif (an earlier output, or another photo):
+        without --overwrite it is SKIP (exists) at planning, before any work."""
+        d = tmp_path / "伊豆沼 [FINAL] 50% x"
+        d.mkdir()
+        tif, tiff = d / "p (2).tif", d / "p (2).tiff"
+        tif.write_bytes(b"THE TIF")
+        tiff.write_bytes(b"THE TIFF")
+        run = compress_run("--mode", "9")
+        f = tw.FoundFile(str(tiff), tiff.name, str(d), 8, os.stat(tiff).st_mtime_ns)
+        job = cz._keep_original_job(run, f, str(tif), str(tif), "Uncompressed",
+                                    {str(tiff).lower(): "Uncompressed"})
+        assert job is None
+        assert run.skip == 1 and ("INFO", f"[1/0] SKIP (exists) | {tiff.name}") in run.log.lines, \
+            run.log.lines
+        assert tif.read_bytes() == b"THE TIF" and tiff.read_bytes() == b"THE TIFF"
+
+    def test_remove_default_staging_removes_only_an_empty_folder(self, tmp_path):
+        """Z29: the run's own mode 8 staging folder goes at the end only when empty: a copy kept
+        because its original vanished (owner's decision 42) is in it."""
+        stg = tmp_path / "伊豆沼 [x]" / "_cs8_abcd1234"
+        stg.mkdir(parents=True)
+        kept = stg / "abcd1234_0123456789ab_p (2).tif"
+        kept.write_bytes(b"THE ONLY COPY")
+        run = compress_run("--mode", "8")
+        run.staging = str(stg)
+        run.created_default_staging = True
+        cz._remove_default_staging(run)
+        assert kept.read_bytes() == b"THE ONLY COPY"
+        assert ("WARN", f"NOTE: 1 file(s) left in temporary staging: {stg}") in run.log.lines
+        kept.unlink()
+        cz._remove_default_staging(run)
+        assert not stg.exists()
+
+
+class TestSourceCheckedBeforeEverySwap:
+    """Audit round 35: tw.source_state, right before every swap over a source and every delete
+    of one, without the tools (the real runs are in test_auditfix_r1_landing.py)."""
+
+    def test_source_state(self, tmp_path):
+        p = tmp_path / "伊豆沼 [x] 50%.tif"
+        p.write_bytes(b"ORIGINAL")
+        st = os.stat(p)
+        assert tw.source_state(str(p), st.st_size, st.st_mtime_ns) == "same"
+        assert tw.source_state(str(p), st.st_size + 1, st.st_mtime_ns) == "changed"
+        assert tw.source_state(str(p), st.st_size, st.st_mtime_ns + 1) == "changed"
+        assert tw.source_state(str(p), None, None) == "unknown", "nothing recorded is no proof"
+        assert tw.source_state(str(tmp_path / "gone.tif"), 1, 1) == "gone"
+        assert tw.source_state(str(tmp_path / "no folder" / "x.tif"), 1, 1) == "gone"
+
+    def test_the_worker_refuses_a_mode9_original_that_is_not_the_one_planned(self, tools, photo):
+        st = os.stat(photo)
+        photo.write_bytes(b"EDITED AFTER THE PLAN")
+        sibling = str(photo) + ".abcd1234_0123456789ab.tif"
+        r = job(compress_run("--mode", "9"), photo, write_dst=sibling,
+                keep_dir=str(photo.parent / "OLD_TIFFs"), src_length=st.st_size, src_mtime_ns=st.st_mtime_ns)
+        assert r.result == (f"ERROR (the original changed after it was planned - left as it is) | "
+                            f"{photo.name}")
+        assert tools.magick_calls == [] and not os.path.exists(sibling)
+
+    def test_every_result_carries_the_source_as_the_worker_read_it(self, tools, photo, tmp_path):
+        st = os.stat(photo)
+        out = tmp_path / "ZIP [x]" / photo.name
+        out.parent.mkdir()
+        r = job(compress_run("--mode", "1"), photo, write_dst=out, final_dst=out)
+        assert r.result.startswith("OK (") and (r.src_length, r.src_mtime_ns) == (st.st_size, st.st_mtime_ns)
+
+    def test_a_kept_copy_survives_the_interrupt_cleanup(self, tmp_path):
+        """cleanup_after_stop removes this run's staged files by their prefix: never a copy kept
+        because its original vanished (it is named in an ERROR line)."""
+        stg = tmp_path / "stg 一時 [x]"
+        stg.mkdir()
+        run = compress_run("--mode", "8", "--staging-dir", str(stg))
+        run.cleanup_dirs.append(str(stg))
+        kept = stg / tw.staged_name(run.run_id, "p (2).tif")
+        other = stg / tw.staged_name(run.run_id, "q.tif")
+        kept.write_bytes(b"KEPT")
+        other.write_bytes(b"STAGED")
+        sibling = tmp_path / "p.tif.abcd1234_0123456789ab.tif"
+        sibling.write_bytes(b"KEPT TOO")
+        run.kept_copies.update({str(kept), str(sibling)})
+        run.temp_files.add(str(sibling))
+        cz.cleanup_after_stop(run)
+        assert kept.exists() and sibling.exists() and not other.exists()
+
+    def test_the_restore_runs_first_with_ctrl_c_held(self, tmp_path, monkeypatch):
+        """F2-2-05: the originals come back before anything else is cleaned, and a Ctrl+C
+        during that step does not cut it short (the real two-Ctrl+C run: test_ctrl_c.py)."""
+        import signal
+        d = tmp_path / "伊豆沼 [x]"
+        (d / "OLD_TIFFs").mkdir(parents=True)
+        src, backup = d / "p.tif", d / "OLD_TIFFs" / "p.tif"
+        backup.write_bytes(b"ORIGINAL")
+        run = compress_run("--mode", "9")
+        run.moved_originals.append({"backup": str(backup), "original": str(src), "final_dst": str(src)})
+        seen, order = [], []
+        real_cleanup = tw.cleanup_run_files
+
+        def rename(a, b):
+            seen.append(signal.getsignal(signal.SIGINT))
+            order.append("restore")
+            return os.replace(a, b)
+        monkeypatch.setattr(cz.os, "rename", rename)
+        monkeypatch.setattr(tw, "cleanup_run_files", lambda *a, **k: (order.append("cleanup"),
+                                                                       real_cleanup(*a, **k)))
+        before = signal.getsignal(signal.SIGINT)
+        cz.cleanup_after_stop(run)
+        assert src.read_bytes() == b"ORIGINAL"
+        assert seen == [signal.SIG_IGN] and order == ["restore", "cleanup"]
+        assert signal.getsignal(signal.SIGINT) is before, "the Ctrl+C handler was not put back"
 
 
 # ---------------------------------------------------------------------------
@@ -3239,7 +3420,6 @@ class TestPathsAndMoves:
         dst.parent.mkdir()
         src.write_bytes(b"NEW")
         dst.write_bytes(b"OLD")
-        monkeypatch.setattr(tw, "_same_volume", lambda a, b: False)
         seen = []
         real = tw.move_file_replacing
 
@@ -3247,6 +3427,7 @@ class TestPathsAndMoves:
             seen.append((os.path.dirname(a), b, Path(b).read_bytes()))
             return real(a, b)
         monkeypatch.setattr(tw, "move_file_replacing", spy)
+        other_volume(monkeypatch)
         assert tw.move_file_into_place(str(src), str(dst), "abcd1234") is None
         assert dst.read_bytes() == b"NEW" and not src.exists()
         assert seen == [(str(dst.parent), str(dst), b"OLD")], \
@@ -3254,14 +3435,15 @@ class TestPathsAndMoves:
         assert os.listdir(dst.parent) == ["photo.tif"]
 
     def test_a_short_copy_never_reaches_the_destination(self, tmp_path, monkeypatch):
-        src, dst = tmp_path / "s.tif", tmp_path / "photo.tif"
+        src, dst = tmp_path / "stg" / "s.tif", tmp_path / "photo.tif"
+        src.parent.mkdir()
         src.write_bytes(b"NEW DATA")
         dst.write_bytes(b"OLD")
-        monkeypatch.setattr(tw, "_same_volume", lambda a, b: False)
+        other_volume(monkeypatch)
         monkeypatch.setattr(tw.shutil, "copy2", lambda a, b: Path(b).write_bytes(b"NE"))
         assert tw.move_file_into_place(str(src), str(dst), "abcd1234") == "size mismatch after copy"
         assert dst.read_bytes() == b"OLD" and src.exists()
-        assert sorted(os.listdir(tmp_path)) == ["photo.tif", "s.tif"]
+        assert sorted(os.listdir(tmp_path)) == ["photo.tif", "stg"]
 
     def _staged(self, tmp_path):
         stg, lib = tmp_path / "stg 伊豆沼 [x]", tmp_path / "lib 50%"
@@ -3275,7 +3457,8 @@ class TestPathsAndMoves:
     def test_land_staged_file(self, tmp_path, monkeypatch, same_volume):
         """The one function every staging loop lands a file with: through
         move_file_into_place, then the destination must exist and have the staged size."""
-        monkeypatch.setattr(tw, "_same_volume", lambda a, b: same_volume)
+        if not same_volume:
+            other_volume(monkeypatch)
         staged, dest = self._staged(tmp_path)
         dest.write_bytes(b"OLD")
         assert tw.land_staged_file(str(staged), str(dest), "abcd1234") is None
@@ -3287,7 +3470,7 @@ class TestPathsAndMoves:
         calls = []
 
         def says(result, leave=None):
-            def move(src, dst, run_id):
+            def move(src, dst, run_id, verify=None, recheck=None):
                 calls.append((src, dst, run_id))
                 if leave is not None:
                     Path(dst).write_bytes(leave)

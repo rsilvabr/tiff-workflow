@@ -27,6 +27,7 @@ A file that takes its original's place keeps the original's modification time.
 import json
 import os
 import re
+import signal
 import sys
 import tempfile
 import time
@@ -189,6 +190,10 @@ class Run:
         # against the DISK at that time, so a stale entry is a no-op, never a wrong restore.
         self.moved_originals = []
         self.created_default_staging = False
+        # Compressed copies kept because their original vanished before they could land
+        # (owner's decision 42): named in their ERROR line, never removed by this run's
+        # clean-up (cleanup_after_stop, cleanup_run_files).
+        self.kept_copies = set()
 
     def count(self, line):
         """Log one result line with its [n/total] prefix and count it."""
@@ -467,33 +472,60 @@ def report_stranded(run, input_roots):
                 f"never delete or move OLD_TIFFs away until then.", "WARN")
 
 
+#: The verdicts of tw.source_state right before a swap or a delete (audit round 35).
+SOURCE_CHANGED = "the original changed while it was being compressed - left as it is"
+
+
+def _kept_copy_text(state):
+    """The error of a copy kept because its original is not there to be replaced (owner's
+    decision 42): "gone", or "unknown" (it cannot be read now). The caller adds the path."""
+    if state == "gone":
+        return "the original is gone - the compressed copy was kept"
+    return "the original cannot be read now - the compressed copy was kept"
+
+
+class KeptCopy(str):
+    """complete_keep_original's error when the compressed copy was KEPT (its original is gone
+    or cannot be read): the text, and the path of the copy in `path`. The caller must not
+    remove that copy."""
+    path = ""
+
+
 def complete_keep_original(run, written, src, final_dst, keep_dir, src_length, src_mtime_ns):
     """Modes 0/9: land a verified compressed copy and only THEN archive the original in
     OLD_TIFFs/. Returns None on success, else the error text (the original is left, or put
     back, in its place).
 
       1. the output is brought next to its destination as a temp sibling (a copy from
-         another volume is size-checked first);
-      2. the original must be unchanged since planning (size + write time);
+         another volume is size- and MD5-checked first);
+      2. the original must be the one read (tw.source_state: size + write time) -- one that
+         changed keeps its place and the copy goes; one that is gone, or cannot be read now,
+         keeps the copy where it is (the temp sibling), never on the final name (owner's
+         decision 42; the copy has passed the decode gate only): the error is a KeptCopy;
       3. the original moves to OLD_TIFFs/ (a unique name);
       4. the temp sibling is renamed onto final_dst -- for a .tif source the place the
-         original just left, so only the two renames on one volume ever leave it empty.
+         original just left, so only the two renames on one volume ever leave it empty. A
+         read-only original's copy gets the attribute back (owner's decision 6).
     A failure in 4 puts the original back. An interrupt between 3 and 4 is undone from
     run.moved_originals; a kill in that instant is what find_stranded_originals reports."""
     if not os.path.exists(written):
         return f"compressed file missing: {written}"
     tmp = tw.new_temp_sibling_path(final_dst, run.run_id)
     run.temp_files.add(tmp)
-    err = tw.move_file_into_place(written, tmp, run.run_id)
+    err = tw.move_file_into_place(written, tmp, run.run_id, verify=True)
     if err:
         return err
-    try:
-        st = os.stat(src)
-    except OSError:
-        st = None
-    if st is None or st.st_size != src_length or st.st_mtime_ns != src_mtime_ns:
+    state = tw.source_state(src, src_length, src_mtime_ns)
+    if state == "changed":
         tw.remove_quietly(tmp)
-        return "the original changed or vanished while it was being compressed - left as it is"
+        return SOURCE_CHANGED
+    if state != "same":
+        run.temp_files.discard(tmp)
+        run.kept_copies.add(tmp)
+        kept = KeptCopy(f"{_kept_copy_text(state)}: {tmp}")
+        kept.path = tmp
+        return kept
+    was_read_only = tw.is_read_only(src)
     os.makedirs(keep_dir, exist_ok=True)
     src_name = os.path.basename(src)
     backup = os.path.join(keep_dir, src_name)
@@ -525,6 +557,8 @@ def complete_keep_original(run, written, src, final_dst, keep_dir, src_length, s
             return (f"could not put the compressed file in place ({e}) - "
                     f"ORIGINAL LEFT IN OLD_TIFFs: {backup}")
     run.moved_originals.remove(track)
+    if was_read_only:
+        tw.set_read_only(final_dst)
     return None
 
 
@@ -594,6 +628,12 @@ class JobResult:
     size_after: Optional[int] = None    # ... and the new file's
     zipcheck: Optional[int] = None      # the predictor CHOSEN for the written file (1 or 2);
                                         # None = not chosen (--zip-predictor on)
+    # The source as the worker found it before its first read (os.stat): every swap over it
+    # and every delete of it compares with these first (tw.source_state, audit round 35).
+    src_length: Optional[int] = None
+    src_mtime_ns: Optional[int] = None
+    kept_copy: Optional[str] = None     # the source vanished before the in-place swap: the
+                                        # compressed copy stays at this path (decision 42)
 
 
 class ThumbWrite(NamedTuple):
@@ -752,10 +792,26 @@ def _compress_job(run, t, load, own):
     name = os.path.basename(src)
     timeout = opt["magick_timeout"]
     generate_thumb = opt["generate_thumbnail"]
+    src_length = src_mtime_ns = None
 
     def res(line, fd=False, **extra):
         return JobResult(result=line, name=name, src=src,
-                         final_dst=final_dst if fd else None, **extra)
+                         final_dst=final_dst if fd else None, src_length=src_length,
+                         src_mtime_ns=src_mtime_ns, **extra)
+
+    # The source as it is before the first read by a tool (audit round 35): every swap over
+    # it and every delete of it compares with this first (tw.source_state). Modes 0/9 planned
+    # with it already: a source that is not the one planned is not touched.
+    if t.keep_dir:
+        if tw.source_state(src, t.src_length, t.src_mtime_ns) != "same":
+            return res(f"ERROR (the original changed after it was planned - left as it is) | {name}")
+        src_length, src_mtime_ns = t.src_length, t.src_mtime_ns
+    else:
+        try:
+            st = os.stat(src)
+        except OSError as e:
+            return res(f"ERROR (cannot read the original) | {name} | {e}")
+        src_length, src_mtime_ns = st.st_size, st.st_mtime_ns
 
     def refused(error_line, why):
         """A refusal before anything is written. For a file that has to be compressed it is
@@ -879,14 +935,21 @@ def _compress_job(run, t, load, own):
     # after the gates below. In every mode: mode 2 with --output-dir on the input root and
     # mode 5 for a file already inside ZIP/ resolve final_dst == src too.
     in_place_final = None
+    overwrite_final = None
     if tw.same_path(write_dst, src):
         in_place_final = write_dst
         write_dst = tw.new_temp_sibling_path(write_dst, run.run_id)
         run.temp_files.add(write_dst)
+    elif tw.same_path(write_dst, final_dst) and os.path.exists(final_dst):
+        # An earlier run's output at the destination (--overwrite, no staging) is never
+        # written over directly: magick failing on a damaged source deleted that good copy
+        # (audit round 35, F1-1-05). A temp sibling, the gates, then one rename.
+        overwrite_final = final_dst
+        write_dst = tw.new_temp_sibling_path(final_dst, run.run_id)
+        run.temp_files.add(write_dst)
     # A temp sibling or a staged file carries this run's id: it is this job's from here on,
     # also half written. So is an output written straight to a destination where nothing
-    # is yet. A destination that exists (--overwrite) is the output of an EARLIER run until
-    # magick has written it: it becomes this job's only after the write, below.
+    # is yet. (Nothing is written straight onto a destination that exists: see above.)
     if not tw.same_path(write_dst, final_dst) or not os.path.exists(write_dst):
         own.append(write_dst)
 
@@ -1025,11 +1088,35 @@ def _compress_job(run, t, load, own):
             why = "metadata restore failed" if exif_warn else "in-place verification failed"
             return res(f"ERROR ({why} - original untouched) | {name}")
         if in_place_final:
+            # The source must still be the file this job read (audit round 35): an edit saved
+            # meanwhile is kept, and the copy of a source that vanished is kept, not landed
+            # on its empty name (owner's decision 42).
+            state = tw.source_state(src, src_length, src_mtime_ns)
+            if state == "changed":
+                tw.remove_quietly(write_dst)
+                return res(f"ERROR ({SOURCE_CHANGED}) | {name}")
+            if state != "same":
+                return res(f"ERROR ({_kept_copy_text(state)}) | {name} | {write_dst}",
+                           kept_copy=write_dst)
+            # A read-only original keeps the attribute (owner's decision 6): the swap, the date
+            # (already on the copy), then the attribute.
+            was_read_only = tw.is_read_only(src)
             try:
                 tw.move_file_replacing(write_dst, in_place_final)
             except OSError as e:
                 tw.remove_quietly(write_dst)
                 return res(f"ERROR (in-place replace failed) | {name} | {e}")
+            if was_read_only:
+                tw.set_read_only(in_place_final)
+
+    if overwrite_final:
+        # --overwrite of an earlier output: it is replaced only now, after the gates.
+        try:
+            tw.move_file_replacing(write_dst, overwrite_final)
+        except OSError as e:
+            tw.remove_quietly(write_dst)
+            return res(f"ERROR (replace failed) | {name} | {e} | "
+                       f"{os.path.basename(overwrite_final)} is as it was", fd=True)
 
     can_delete = False
     integrity_failed = False
@@ -1281,6 +1368,10 @@ def _plan_jobs(run, files, comp_map):
         if not final_dst:
             run.count(f"SKIP (mode {mode} cannot resolve an output path) | {f.name}")
             continue
+        # An output that takes its source's place keeps the source's name as it is spelled:
+        # resolve_output writes ".tif", and `IMG.TIF` became `IMG.tif` (owner's decision 7).
+        if tw.same_path(final_dst, f.path):
+            final_dst = f.path
 
         # Modes 1-7 write a COPY elsewhere. A folder name can still make the output resolve
         # onto the source (export_zip_subfolder "TIFF" in mode 7, zip_suffix "_TIFF" in mode
@@ -1341,8 +1432,12 @@ def _plan_jobs(run, files, comp_map):
             write_dst = final_dst
 
         # The same length guard for the staged path (and for a final_dst a rename
-        # lengthened). Modes 0/9 always land through a temp sibling of final_dst.
-        write_len = len(write_dst) + (TEMP_SIBLING_CHARS if tw.same_path(write_dst, f.path) else 0)
+        # lengthened). Modes 0/9 always land through a temp sibling of final_dst, and so does a
+        # write onto a destination that exists (--overwrite without staging, audit round 35).
+        through_temp = tw.same_path(write_dst, f.path) or (
+            not dry and opt["overwrite"] and tw.same_path(write_dst, final_dst)
+            and os.path.exists(final_dst))
+        write_len = len(write_dst) + (TEMP_SIBLING_CHARS if through_temp else 0)
         final_len2 = len(final_dst) + (TEMP_SIBLING_CHARS if (tw.same_path(final_dst, f.path)
                                                                or mode in (0, 9)) else 0)
         if write_len > MAX_PATH_CHARS:
@@ -1388,6 +1483,10 @@ def _run_group(run, group_tasks, workers, collision_notes):
         r = _job_result(t, result)
         results.append((t, r))
         key_dst = t.final_dst.lower()
+        if r.kept_copy:
+            # its source vanished before the in-place swap: the copy stays (decision 42)
+            run.temp_files.discard(r.kept_copy)
+            run.kept_copies.add(r.kept_copy)
         if r.staging_name:
             staging_map[key_dst] = r.staging_name
         if r.multi:
@@ -1434,6 +1533,18 @@ def _move_staged(run, group_tasks, group_dir, outcome):
     unlanded_srcs = outcome.unlanded_srcs
     integrity_failed_dst = outcome.integrity_failed_dst
     counted = _counted_lines(outcome)
+    result_of = {id(t): r for t, r in outcome.results}
+    opt = run.opt
+
+    def not_landed(t, key_dst, text):
+        """`t`'s OK/WARN was counted when its worker finished: the file did not land, so it is
+        this error and nothing else (audit round 34)."""
+        unlanded_srcs.add(t.src.lower())
+        run.recompressed.pop(key_dst, None)
+        if id(t) in counted:
+            run.uncount(counted[id(t)])
+        run.error(text)
+
     if staging and not dry:
         moved = 0
         for t in group_tasks:
@@ -1451,13 +1562,48 @@ def _move_staged(run, group_tasks, group_dir, outcome):
             dest_path = t.final_dst
             if tw.same_path(stage_path, dest_path):
                 continue
-            if not os.path.exists(stage_path):
-                run.recompressed.pop(key_dst, None)
-                continue
             dest_name = os.path.basename(dest_path)
-            failure = tw.land_staged_file(stage_path, dest_path, run.run_id)
+            if not os.path.exists(stage_path):
+                # never an OK (audit round 35, F1-1-06)
+                not_landed(t, key_dst, f"ERROR (not landed) | {dest_name} | the compressed file "
+                                       f"is gone before it could land: {os.path.basename(stage_path)}")
+                continue
+            r = result_of.get(id(t))
+            replaces = tw.same_path(dest_path, t.src)
+            deletes_after = (opt["mode"] == 8 and bool(opt["delete_source"])
+                             and r is not None and r.can_delete)
+            # The source must still be the file the worker read (audit round 35): an edit saved
+            # meanwhile is kept and the staged copy of the old one goes; the copy of a source
+            # that vanished stays in the staging folder (owner's decision 42). Asked by the
+            # landing itself, right before each rename onto the destination: a copy from a
+            # staging folder on another volume takes seconds, and a comparison made only before
+            # it let the old version land over a file saved during the copy (the review).
+            seen = {}
+            recheck = None
+            if replaces or deletes_after:
+                def recheck(t=t, r=r, seen=seen):
+                    seen["state"] = tw.source_state(t.src, r.src_length if r else None,
+                                                    r.src_mtime_ns if r else None)
+                    return None if seen["state"] == "same" else "the source is not the file that was read"
+            # Mode 8 and a run that deletes prove the bytes of a copy from another volume
+            # (owner's decision 9); a read-only original keeps the attribute (decision 6).
+            was_read_only = replaces and tw.is_read_only(t.src)
+            verify = True if (replaces or opt["mode"] == 8 or opt["delete_source"]) else None
+            failure = tw.land_staged_file(stage_path, dest_path, run.run_id, verify=verify,
+                                          recheck=recheck)
             if failure is None:
+                if was_read_only:
+                    tw.set_read_only(dest_path)
                 moved += 1
+                continue
+            state = seen.get("state", "same")
+            if state == "changed":
+                tw.remove_quietly(stage_path)
+                not_landed(t, key_dst, f"ERROR ({SOURCE_CHANGED}) | {t.name}")
+                continue
+            if state != "same":
+                run.kept_copies.add(stage_path)
+                not_landed(t, key_dst, f"ERROR ({_kept_copy_text(state)}) | {t.name} | {stage_path}")
                 continue
             unlanded_srcs.add(t.src.lower())
             run.recompressed.pop(key_dst, None)
@@ -1483,6 +1629,7 @@ def _move_staged(run, group_tasks, group_dir, outcome):
                 if os.path.isfile(t.src):
                     tw.remove_quietly(stage_path)
                 else:
+                    run.kept_copies.add(stage_path)
                     run.log(f"  the source is missing: the compressed copy stays in "
                             f"{stage_path}", "WARN")
         if moved > 0:
@@ -1510,17 +1657,26 @@ def _archive_originals(run, group_tasks, outcome):
                 written = tw.join_path(staging, staging_map[key_dst]) if key_dst in staging_map else None
             else:
                 written = t.write_dst
-            if not written or not os.path.exists(written):
-                run.recompressed.pop(key_dst, None)
-                continue
             if t.src.lower() in unlanded_srcs or key_dst in integrity_failed_dst:
-                tw.remove_quietly(written)
+                if written:
+                    tw.remove_quietly(written)
                 run.recompressed.pop(key_dst, None)
                 continue
+            if not written or not os.path.exists(written):
+                # The verified copy is gone before it could land (another program, a cleaner):
+                # never an OK (audit round 35, F1-1-06).
+                run.recompressed.pop(key_dst, None)
+                if id(t) in counted:
+                    run.uncount(counted[id(t)])
+                run.error(f"ERROR (not landed) | {t.name} | the compressed file is gone before it "
+                          f"could land: {os.path.basename(written or t.write_dst)}")
+                continue
+            # the values the worker checked the source against (the plan's: modes 0/9)
             k_err = complete_keep_original(run, written, t.src, t.final_dst, t.keep_dir,
                                            t.src_length, t.src_mtime_ns)
             if k_err:
-                tw.remove_quietly(written)
+                if not isinstance(k_err, KeptCopy):
+                    tw.remove_quietly(written)
                 run.recompressed.pop(key_dst, None)
                 if id(t) in counted:
                     run.uncount(counted[id(t)])     # it did not land (audit round 34)
@@ -1560,6 +1716,17 @@ def _delete_sources(run, outcome):
             # is checked again where it actually sits.
             if not tw.zip_integrity(t.final_dst, opt["magick_timeout"]):
                 run.error(f"ERROR (final ZIP failed integrity - source preserved) | {src_name}")
+                continue
+            # Right before the delete: the source must still be the file the worker read
+            # (audit round 35). A file saved meanwhile is another photo: it stays.
+            state = tw.source_state(t.src, r.src_length, r.src_mtime_ns)
+            if state == "gone":
+                continue
+            if state != "same":
+                why = ("changed after it was compressed" if state == "changed"
+                       else "cannot be read now")
+                run.error(f"ERROR (source not deleted: it {why}) | {src_name} | its compressed "
+                          f"copy {os.path.basename(t.final_dst)} is in place, both files are there")
                 continue
             try:
                 tw.remove_file(t.src)     # a read-only source is deleted too
@@ -1737,7 +1904,7 @@ def run_modes(run, bound):
         log(f"No TIFF files found for mode {mode} in: {'; '.join(input_roots)}", "WARN")
         run.summary()
         log(f"Log: {log.path}")
-        return 1 if run.err > 0 else 0
+        return _exit_code(run)
 
     log(f"Found: {run.total} TIFF(s)")
 
@@ -1775,7 +1942,7 @@ def run_modes(run, bound):
         run.summary()
         log(f"Log: {log.path}")
         _remove_default_staging(run)
-        return 1 if run.err > 0 else 0
+        return _exit_code(run)
 
     # Only an in-place write or mode 8's delete gate runs a pixel compare in the workers;
     # modes 0/9 only decode-check the output before it lands.
@@ -1809,6 +1976,22 @@ def run_modes(run, bound):
     run.summary()
     log(f"Log: {log.path}")
     _remove_default_staging(run)
+    return _exit_code(run)
+
+
+def _exit_code(run):
+    """run_modes' exit code: 1 on any error, and 1 when an original is still stranded in
+    OLD_TIFFs with nothing in its place (owner's decision 16: a scheduled preset must show it;
+    the STRANDED lines are WARN), said on the last line."""
+    left = run.stranded - run.restored
+    if left > 0:
+        # A run WITH --restore-stranded that could not put one back says so instead of asking
+        # for the option it was given (the review of that round).
+        tried = run.opt["restore_stranded"] and not run.opt["dry_run"]
+        what = ("this run could not restore them: see the STRANDED lines above" if tried
+                else "run with --restore-stranded")
+        run.log(f"exit 1: {left} original(s) stranded in OLD_TIFFs - {what}", "WARN")
+        return 1
     return 1 if run.err > 0 else 0
 
 
@@ -1959,14 +2142,10 @@ def run_main(argv, state):
     return run_modes(run, bound)
 
 
-def cleanup_after_stop(run):
-    """After Ctrl+C or an unhandled error: remove this run's staged and temp files, and put
-    back any original whose compressed copy never landed."""
-    tw.cleanup_run_files(run.cleanup_dirs, run.run_id)
-    for path in list(run.temp_files):
-        tw.remove_quietly(path)
-    # An original goes back unless its output exists AND decodes cleanly (modes 0/9 keep
-    # archived originals for completed files); a partial output is deleted first.
+def _restore_moved_originals(run):
+    """Put back every original whose compressed copy never landed: it goes back unless its
+    output exists AND decodes cleanly (modes 0/9 keep archived originals for completed files);
+    a partial output is deleted first. What does not go back is said by name."""
     for mv in list(run.moved_originals):
         try:
             if not os.path.exists(mv["backup"]):
@@ -1982,6 +2161,36 @@ def cleanup_after_stop(run):
             run.log(f"RESTORED (interrupt cleanup) | {mv['original']}", "WARN")
         except Exception as e:
             run.log(f"RESTORE FAILED | {mv['original']}: {e}", "ERROR")
+            run.log(f"ORIGINAL LEFT IN OLD_TIFFs: {mv['backup']}", "ERROR")
+
+
+def cleanup_after_stop(run):
+    """After Ctrl+C or an unhandled error: put back any original whose compressed copy never
+    landed, THEN remove this run's staged and temp files.
+
+    The originals come first, and a second Ctrl+C cannot cut that step short: SIGINT is
+    ignored until it is done (audit round 35, F2-2-05; until then a second Ctrl+C during the
+    clean-up of the temporaries ended it silently and left the original in OLD_TIFFs). The
+    copies kept because their original vanished (run.kept_copies) stay."""
+    held = False
+    previous = None
+    try:
+        previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        held = True
+    except (ValueError, OSError):
+        pass                    # not the main thread: nothing to hold
+    try:
+        _restore_moved_originals(run)
+    finally:
+        if held:
+            try:
+                signal.signal(signal.SIGINT, previous if previous is not None else signal.default_int_handler)
+            except (ValueError, OSError, TypeError):
+                pass
+    tw.cleanup_run_files(run.cleanup_dirs, run.run_id, keep=run.kept_copies)
+    for path in list(run.temp_files):
+        if path not in run.kept_copies:
+            tw.remove_quietly(path)
     if run.created_default_staging:
         try:
             os.rmdir(run.staging)     # only when it is empty
@@ -2011,7 +2220,13 @@ def main(argv=None):
             try:
                 cleanup_after_stop(run)
             except BaseException:
-                pass
+                # The originals were put back first, with Ctrl+C held; what was cut short is
+                # the removal of this run's temporary files (audit round 35: say so).
+                try:
+                    run.log("Clean-up interrupted: some temporary files of this run may be "
+                            "left (a later run removes them)", "WARN")
+                except BaseException:
+                    pass
         else:
             tw.say(text)
         return 130 if interrupted else 1

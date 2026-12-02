@@ -25,6 +25,8 @@ Rules this module keeps (docs/bugs_fixed.md has the history of each):
 import argparse
 import contextlib
 import ctypes
+import errno
+import hashlib
 import json
 import math
 import os
@@ -2338,31 +2340,94 @@ def move_file_replacing(src, dst):
         raise
 
 
-def _same_volume(a, b):
-    da = os.path.splitdrive(full_path(a))[0].lower()
-    db = os.path.splitdrive(full_path(b))[0].lower()
-    if IS_WINDOWS:
-        return da == db
+def set_read_only(path):
+    """Give `path` the read-only attribute again (a source that had it keeps it after its
+    swap: owner's decision 6, audit round 35). False when it cannot be set."""
     try:
-        return os.stat(os.path.dirname(full_path(a))).st_dev == os.stat(os.path.dirname(full_path(b))).st_dev
+        os.chmod(path, 0o444)
+        return True
     except OSError:
         return False
 
 
-def move_file_into_place(src, dst, run_id):
+def source_state(path, length, mtime_ns):
+    """Is the file at `path` still the one that was read? "same" (size and write time as
+    given), "changed" (it is there with another size or time), "gone" (nothing there), or
+    "unknown" (it cannot be read now, or nothing was recorded when it was read). The ONE
+    comparison of this kind in the backends (audit round 35): it runs right before every swap
+    over a source and every delete of one. "gone" and "unknown" are never "go on": the caller
+    keeps its copy (owner's decision 42)."""
+    if length is None or mtime_ns is None:
+        return "unknown"
+    try:
+        st = os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return "gone"
+    except OSError:
+        return "unknown"
+    if st.st_size != length or st.st_mtime_ns != mtime_ns:
+        return "changed"
+    return "same"
+
+
+def same_file_bytes(a, b):
+    """True when the files `a` and `b` hold the same bytes (size, then MD5, read in blocks).
+    Raises OSError when either cannot be read. The content proof of a landing from another
+    volume (move_file_into_place, owner's decision 9)."""
+    if os.stat(a).st_size != os.stat(b).st_size:
+        return False
+
+    def digest(path):
+        h = hashlib.md5()
+        with open(path, "rb") as fh:
+            for block in iter(lambda: fh.read(1 << 20), b""):
+                h.update(block)
+        return h.digest()
+    return digest(a) == digest(b)
+
+
+def _other_volume(e):
+    """The rename failed because `src` and `dst` are on two volumes (EXDEV; Windows
+    ERROR_NOT_SAME_DEVICE, 17)."""
+    return e.errno == errno.EXDEV or getattr(e, "winerror", None) == 17
+
+
+def move_file_into_place(src, dst, run_id, verify=None, recheck=None):
     """Put `src` at `dst` so that `dst` is never a half-written file. Returns None, or the
     error text.
 
-    A move between two volumes is a copy then a delete, and a copy straight onto `dst` left
-    a truncated file where the only copy of the image had been when the run died mid-copy
-    (audit round 26). The irreversible step comes last, as one rename on the destination
-    volume: a file from another volume is first copied to a temp sibling of `dst` (size
-    checked), and only that sibling is renamed over `dst`. `src` is removed after."""
-    if _same_volume(src, dst):
-        try:
-            move_file_replacing(src, dst)
-            return None
-        except OSError as e:
+    The rename is tried first: when it works, both were on one volume (audit round 35: the
+    drive letter decided before, and a junction to another disk failed every landing while
+    `subst`, `\\\\localhost\\C$` and `\\\\?\\` copied within one disk). When the system says the
+    two are on different volumes, the file is copied: a move between two volumes is a copy
+    then a delete, and a copy straight onto `dst` left a truncated file where the only copy
+    of the image had been when the run died mid-copy (audit round 26). So the copy goes to a
+    temp sibling of `dst`, its size is checked and -- with `verify` -- its bytes are compared
+    with `src` (MD5); only then is that sibling renamed over `dst`, and `src` removed after.
+    Any other failure of the rename is the error, with nothing copied.
+
+    `verify` None = when `dst` exists at the call (owner's decision 9: the bytes are proven
+    whenever the copy takes the place of a file or a delete follows; callers that land over
+    an original or before a delete pass True).
+
+    `recheck`: the caller's last word, asked right before EACH rename onto `dst` -- the one
+    tried first, and the one that ends the copy route. It returns None to go on, or the error
+    text: then nothing is renamed, the temp sibling goes and `src` stays. A caller that lands
+    over a source passes its tw.source_state comparison here: the copy and its MD5 take
+    seconds for a large file, and a source saved again in that time was replaced by the copy
+    of its old version when the comparison ran only before this call (review of audit round
+    35)."""
+    if verify is None:
+        verify = os.path.lexists(dst)
+    if recheck is not None:
+        refused = recheck()
+        if refused:
+            return refused
+    try:
+        move_file_replacing(src, dst)
+        return None
+    except OSError as e:
+        if not _other_volume(e):
             return f"move failed: {e}"
     tmp = new_temp_sibling_path(dst, run_id)
     try:
@@ -2371,8 +2436,16 @@ def move_file_into_place(src, dst, run_id):
         if os.stat(tmp).st_size != size:
             remove_quietly(tmp)
             return "size mismatch after copy"
+        if verify and not same_file_bytes(tmp, src):
+            remove_quietly(tmp)
+            return "copy does not match the staged file"
         if is_read_only(tmp):
             os.chmod(tmp, 0o666)
+        if recheck is not None:
+            refused = recheck()
+            if refused:
+                remove_quietly(tmp)
+                return refused
         move_file_replacing(tmp, dst)
     except OSError as e:
         remove_quietly(tmp)
@@ -2381,17 +2454,18 @@ def move_file_into_place(src, dst, run_id):
     return None
 
 
-def land_staged_file(stage_path, dest_path, run_id):
+def land_staged_file(stage_path, dest_path, run_id, verify=None, recheck=None):
     """Move a staged file to its destination and check that it is there: the one way a
     staging loop lands a file. Never a copy straight onto the destination (a staging folder
-    on another volume): move_file_into_place. Returns None when `dest_path` now holds the
-    staged file, else (kind, detail): ("missing", "") -- the move reported success and
-    nothing is there; ("size", "") -- what is there has another size than the staged file;
-    ("error", text) -- the move, or reading either file, failed. The caller words the
-    error line. The destination folder is the caller's to make."""
+    on another volume): move_file_into_place, with `verify` and `recheck` (see there; what
+    `recheck` refuses comes back as ("error", its text)). Returns None when
+    `dest_path` now holds the staged file, else (kind, detail): ("missing", "") -- the move
+    reported success and nothing is there; ("size", "") -- what is there has another size
+    than the staged file; ("error", text) -- the move, or reading either file, failed. The
+    caller words the error line. The destination folder is the caller's to make."""
     try:
         stage_size = os.stat(stage_path).st_size
-        err = move_file_into_place(stage_path, dest_path, run_id)
+        err = move_file_into_place(stage_path, dest_path, run_id, verify=verify, recheck=recheck)
         if err:
             raise OSError(err)
         if not os.path.exists(dest_path):
@@ -2403,10 +2477,12 @@ def land_staged_file(stage_path, dest_path, run_id):
     return None
 
 
-def cleanup_run_files(dirs, run_id):
+def cleanup_run_files(dirs, run_id, keep=()):
     """Remove from `dirs` the staged files THIS run created (names starting with its id).
-    Another run sharing the folder keeps its own."""
+    Another run sharing the folder keeps its own. `keep`: paths that stay -- a compressed copy
+    whose original vanished, named in its ERROR line (owner's decision 42)."""
     prefix = run_id + "_"
+    kept = {os.path.normcase(os.path.abspath(p)) for p in keep}
     for d in dirs:
         try:
             names = os.listdir(d)
@@ -2415,6 +2491,8 @@ def cleanup_run_files(dirs, run_id):
         for name in names:
             if name.startswith(prefix):
                 target = os.path.join(d, name)
+                if os.path.normcase(os.path.abspath(target)) in kept:
+                    continue
                 if os.path.isdir(target):
                     shutil.rmtree(target, ignore_errors=True)
                 else:

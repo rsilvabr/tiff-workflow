@@ -85,6 +85,9 @@ class Run:
         # session writes into the same folder). Shared across folders on purpose.
         self.claimed_dest = {}
         self._dir_listing = {}
+        # Staged ZIPs kept because their TIFF vanished before they could land (owner's
+        # decision 42): named in their ERROR line, never removed by the interrupt clean-up.
+        self.kept_copies = set()
 
     def count(self, line):
         self.counter += 1
@@ -158,10 +161,15 @@ class Pair:
 
 class PairResult(NamedTuple):
     """What process_pair returns: the result line, the path of a multi-page TIFF it
-    skipped, the name of the staged ZIP it registered for the move."""
+    skipped, the name of the staged ZIP it registered for the move, and the TIFF as it was
+    when the ZIP read it (size, write time: os.stat after the EXIF write, before the ZIP step
+    reads it). A staged ZIP lands over its TIFF only while the TIFF is still that file
+    (tw.source_state, audit round 35), and gets that write time."""
     line: str
     multi: Optional[str] = None
     staged: Optional[str] = None
+    src_length: Optional[int] = None
+    src_mtime_ns: Optional[int] = None
 
 
 def find_jpeg_pair(run, tif, jpg_index):
@@ -406,33 +414,47 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
     icc_tag = "-ICC_Profile" if (copy_icc and p.source != "RAF") else ""
 
     # With --output-dir (another folder than the source's) the TIFF is copied there first:
-    # the original is never written to.
+    # the original is never written to. The copy and its EXIF are made under a temp sibling
+    # of the destination, renamed onto it only when complete (land_copy): a run killed between
+    # the copy and the EXIF write left a TIFF without EXIF under the final name, and every
+    # later run skipped it as "exists in OutputDir" (audit round 35, F1-3-05). A partial copy
+    # never has the final name either.
     tiff_target = tiff
     tiff_copied = False
     dest_tiff = None
+    copy_tmp = None
     src_dir = tw.full_path(os.path.dirname(tiff)).rstrip("\\/")
     if final_dir and final_dir.lower() != src_dir.lower():
         dest_tiff = tw.join_path(final_dir, p.dest_name)
         if not os.path.exists(dest_tiff) or opt["overwrite"]:
+            copy_tmp = tw.new_temp_sibling_path(dest_tiff, run.run_id)
             try:
                 os.makedirs(final_dir, exist_ok=True)
-                if os.path.isfile(dest_tiff) and tw.is_read_only(dest_tiff):
-                    os.chmod(dest_tiff, 0o666)
-                shutil.copy2(tiff, dest_tiff)
-                tiff_target = dest_tiff
+                own.append(copy_tmp)
+                shutil.copy2(tiff, copy_tmp)
+                tiff_target = copy_tmp
                 tiff_copied = True
-                own.append(dest_tiff)
             except OSError as e:
-                # A partial copy must not stay behind: a later run without --overwrite would
-                # skip it as "exists in OutputDir" and the truncated TIFF persists
-                tw.remove_quietly(dest_tiff)
+                tw.remove_quietly(copy_tmp)
                 return PairResult(f"ERROR (copy to OutputDir failed) | {name}: {e}")
         else:
             return PairResult(f"SKIP (exists in OutputDir) | {name}")
 
     def drop_copy():
         if tiff_copied:
-            tw.remove_quietly(dest_tiff)
+            tw.remove_quietly(copy_tmp)
+
+    def land_copy():
+        """The copy in --output-dir, its EXIF written, takes its name: None, or the ERROR
+        line (the copy is dropped; what was at the destination is as it was)."""
+        if not tiff_copied:
+            return None
+        try:
+            tw.move_file_replacing(copy_tmp, dest_tiff)
+            return None
+        except OSError as e:
+            tw.remove_quietly(copy_tmp)
+            return f"ERROR (copy to OutputDir failed) | {name}: {e}"
 
     # exiftool expands printf codes in the -tagsfromfile ARGUMENT: a JPEG named `50%off.jpg`
     # is read as `50ff.jpg`, exiftool warns and STILL EXITS 0. Park the tags in a container
@@ -463,8 +485,20 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
         return PairResult(f"ERROR (exiftool EXIF) | {name}")
 
     if not opt["compress_zip"]:
+        failed = land_copy()
+        if failed:
+            return PairResult(failed)
         copy_note = f" -> {final_dir}" if tiff_copied else ""
         return PairResult(f"{ok_prefix} | {name} <= {jpeg_name}{copy_note}{heur_suffix}{raw_suffix}")
+
+    # The TIFF as the ZIP step reads it, its EXIF written (exiftool -P kept its write time):
+    # the staged ZIP lands over it only while it is still this file (audit round 35, F1-3-06).
+    try:
+        st = os.stat(tiff_target)
+    except OSError as e:
+        drop_copy()
+        return PairResult(f"ERROR (cannot read the TIFF) | {name} | {e}")
+    read_length, read_mtime_ns = st.st_size, st.st_mtime_ns
 
     # One exiftool read: the compression here, the layout and the page markers for the ZIP
     # step (v3.1 phase 4).
@@ -477,6 +511,9 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
         drop_copy()
         return PairResult(f"ERROR (exiftool check) | {name} | cannot detect compression")
     if tw.is_compressed(comp, opt["skip_lzw_as_compressed"]):
+        failed = land_copy()
+        if failed:
+            return PairResult(failed)
         head = (f"WARN (heuristic JPEG match, already {comp} -- ZIP skipped)" if heur
                 else f"OK+SKIP-ZIP ({comp})")
         return PairResult(f"{head} | {name}{heur_suffix}{raw_suffix}")
@@ -496,13 +533,17 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
     if zipped.error:
         return PairResult(zipped.error)
     if zipped.skip:
+        failed = land_copy()
+        if failed:
+            return PairResult(failed)
         head = (f"WARN (heuristic JPEG match, {zipped.skip} -- ZIP skipped)" if heur
                 else f"OK+SKIP-ZIP ({zipped.skip})")
         return PairResult(f"{head} | {name}{heur_suffix}{raw_suffix}")
 
     drop_copy()
     head = "WARN (heuristic JPEG match)" if heur else "OK+ZIP"
-    return PairResult(f"{head} | {name} <= {jpeg_name}{heur_suffix}{raw_suffix}", staged=staging_name)
+    return PairResult(f"{head} | {name} <= {jpeg_name}{heur_suffix}{raw_suffix}", staged=staging_name,
+                      src_length=read_length, src_mtime_ns=read_mtime_ns)
 
 
 def _dest_name(run, tif, final_dir):
@@ -523,12 +564,17 @@ def _dest_name(run, tif, final_dir):
     return dest_name
 
 
-def _move_staged(run, group_files, staging_map, dest_names, write_dir, final_dir, counted=None):
+def _move_staged(run, group_files, staging_map, dest_names, write_dir, final_dir, counted=None,
+                 read_state=None):
     """Move the staged ZIPs of a group to their final destination. Only what this run
     registered: an unprefixed file of the same name in the staging folder belongs to
     somebody else. `counted`: {TIFF path, lower case: the result line counted for it}; a
-    staged ZIP that does not land takes its OK/WARN back (audit round 34)."""
+    staged ZIP that does not land takes its OK/WARN back (audit round 34). `read_state`:
+    {TIFF path, lower case: (size, write time) of the TIFF as the ZIP step read it}
+    (PairResult): in place the ZIP lands only while the TIFF is still that file, and the
+    landed ZIP gets that write time (audit round 35)."""
     counted = counted or {}
+    read_state = read_state or {}
     opt = run.opt
     if not (opt["compress_zip"] and not opt["dry_run"]):
         return
@@ -539,29 +585,63 @@ def _move_staged(run, group_files, staging_map, dest_names, write_dir, final_dir
             continue
         stage_path = tw.join_path(write_dir, staged)
         dest_path = tw.join_path(final_dir, dest_names.get(tif.path.lower(), tif.name))
-        if not os.path.exists(stage_path) or tw.same_path(stage_path, dest_path):
+        if tw.same_path(stage_path, dest_path):
             continue
-        # In place, dest_path IS the TIFF: its write time is read BEFORE the move --
-        # afterwards it is the staged file's own fresh timestamp.
-        orig_mtime = None
-        try:
-            orig_mtime = os.stat(tif.path).st_mtime_ns
-        except OSError:
-            pass
+        line = counted.get(tif.path.lower())
+        if not os.path.exists(stage_path):
+            # never an OK (audit round 35, as compress's F1-1-06)
+            if line is not None:
+                run.uncount(line)
+            run.error(f"ERROR (not landed) | {tif.name} | the compressed file is gone before it "
+                      f"could land: {staged}")
+            continue
+        length, mtime_ns = read_state.get(tif.path.lower(), (None, None))
+        in_place = tw.same_path(dest_path, tif.path)
+        # The TIFF must still be the file the ZIP was made from (audit round 35, F1-3-06): a
+        # TIFF saved again meanwhile is kept and the staged ZIP of the old one goes; the ZIP of
+        # a TIFF that vanished stays where it is (owner's decision 42). Asked by the landing
+        # itself, right before each rename onto the TIFF (also after the copy from a staging
+        # folder on another drive, which takes seconds: the review of that round).
+        seen = {}
+        recheck = None
+        if in_place:
+            def recheck(path=tif.path, length=length, mtime_ns=mtime_ns, seen=seen):
+                seen["state"] = tw.source_state(path, length, mtime_ns)
+                return None if seen["state"] == "same" else "the TIFF is not the file that was read"
+        # A read-only TIFF keeps the attribute (owner's decision 6): swap, date, attribute.
+        was_read_only = in_place and tw.is_read_only(tif.path)
         # Never a copy straight onto the photo's name (a --staging-dir on another drive):
-        # copied next to it, then swapped with one rename.
-        failure = tw.land_staged_file(stage_path, dest_path, run.run_id)
+        # copied next to it, its bytes compared when it replaces the TIFF (owner's decision 9),
+        # then swapped with one rename.
+        failure = tw.land_staged_file(stage_path, dest_path, run.run_id,
+                                      verify=True if in_place else None, recheck=recheck)
+        state = seen.get("state", "same")
+        if failure is not None and state != "same":
+            if line is not None:
+                run.uncount(line)
+            if state == "changed":
+                tw.remove_quietly(stage_path)
+                run.error(f"ERROR (the TIFF changed while it was being compressed - left as "
+                          f"it is) | {tif.name}")
+            else:
+                run.kept_copies.add(stage_path)
+                why = "is gone" if state == "gone" else "cannot be read now"
+                run.error(f"ERROR (the TIFF {why} - the compressed copy was kept) | "
+                          f"{tif.name} | {stage_path}")
+            continue
         if failure is None:
-            # The EXIF-only path keeps the source date (exiftool -P); the ZIP path does
-            # the same.
-            if orig_mtime is not None:
+            # The EXIF-only path keeps the source date (exiftool -P); the ZIP path does the
+            # same: the write time of the TIFF the ZIP was made from, never of whatever file
+            # is at the TIFF's name now (audit round 35).
+            if mtime_ns is not None:
                 try:
-                    os.utime(dest_path, ns=(os.stat(dest_path).st_atime_ns, orig_mtime))
+                    os.utime(dest_path, ns=(os.stat(dest_path).st_atime_ns, mtime_ns))
                 except OSError:
                     pass
+            if was_read_only:
+                tw.set_read_only(dest_path)
             moved += 1
         else:
-            line = counted.get(tif.path.lower())
             if line is not None:
                 run.uncount(line)
             # In place the EXIF went into the TIFF itself, which stays as it is; with
@@ -578,6 +658,7 @@ def _move_staged(run, group_files, staging_map, dest_names, write_dir, final_dir
                 if os.path.isfile(tif.path):
                     tw.remove_quietly(stage_path)
                 else:
+                    run.kept_copies.add(stage_path)
                     run.log(f"  the TIFF is missing: its ZIP copy stays in {stage_path}", "WARN")
     if moved > 0:
         run.log(f"  -> Moved {moved} file(s) -> {final_dir}")
@@ -666,6 +747,7 @@ def process_folder(run, root):
 
         staging_map = {}
         counted = {}
+        read_state = {}
         for p, result in tw.run_tasks(pairs,
                                       # this group's folders and load, bound now
                                       lambda q, wd=write_dir, fd=final_dir, lf=load:
@@ -678,9 +760,11 @@ def process_folder(run, root):
             if result.staged:
                 staging_map[p.tiff.lower()] = result.staged
                 counted[p.tiff.lower()] = result.line
+                read_state[p.tiff.lower()] = (result.src_length, result.src_mtime_ns)
             run.count(result.line)
 
-        _move_staged(run, group_files, staging_map, dest_names, write_dir, final_dir, counted)
+        _move_staged(run, group_files, staging_map, dest_names, write_dir, final_dir, counted,
+                     read_state)
 
 
 def _input_dirs(opt, log):
@@ -871,7 +955,12 @@ def main(argv=None):
                 f"FATAL (unhandled error) | {type(e).__name__}: {e} | cleaning up staging files...")
         if run:
             run.log(text, "WARN" if interrupted else "ERROR")
-            tw.cleanup_run_files(run.cleanup_dirs, run.run_id)
+            try:
+                # a staged ZIP kept because its TIFF vanished stays (owner's decision 42)
+                tw.cleanup_run_files(run.cleanup_dirs, run.run_id, keep=run.kept_copies)
+            except BaseException:
+                # a second Ctrl+C here: no traceback (audit round 35, F2-2-05)
+                pass
         else:
             tw.say(text)
         return 130 if interrupted else 1

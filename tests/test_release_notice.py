@@ -49,6 +49,8 @@ def _answering(monkeypatch, tag, calls=None):
     ("v2.8.0_beta1", (2, 8, 0, 0)),
     ("3.1.1-rc1", (3, 1, 1, 0)),               # a test release, named as jxl-photo's
     ("v3.1.1-rc12-exe2", (3, 1, 1, 0)),        # its package in the exe
+    ("3.4.0-dev1", (3, 4, 0, 0)),              # a development version (a tag only, audit round 35)
+    ("v3.4.0-dev", None), ("v3.4.0_dev1", None),
     ("v3.1.1-rc", None), ("v3.1.1_rc1", None), ("v3.1.1-beta1", None),
     ("nonsense", None), ("", None), (None, None), ("v2.7", None),
 ])
@@ -62,6 +64,9 @@ def test_beta_sorts_before_its_release_and_exe_revision_is_not_news():
     assert ct._version_key("v3.1.0") < ct._version_key("v3.1.1-rc1")
     assert ct._version_key("v2.7.4-exe2") == ct._version_key("v2.7.4")
     assert ct._version_key(ct.TOOLKIT_VERSION) is not None, "this copy's own version must parse"
+    # a development version sorts like a test release: before its release, after the last one
+    assert ct._version_key("3.4.0-dev1") < ct._version_key("3.4.0")
+    assert ct._version_key("3.4.0-dev1") > ct._version_key("3.3.0")
 
 
 # --- newer / same / older / beta / exe tags -----------------------------------------------

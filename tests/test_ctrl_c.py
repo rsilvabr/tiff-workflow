@@ -221,6 +221,82 @@ def test_compress_mode8_interrupted_deletes_nothing(tmp_path, slow_magick):
         f"the run's staging folder stayed: {sorted(p.name for p in work.iterdir())}"
 
 
+_TWO_PRESSES = r'''import ctypes, os, sys, time
+ctypes.windll.kernel32.SetConsoleCtrlHandler(None, False)
+sys.path.insert(0, sys.argv[1])
+from tiff_workflow import common as tw
+from tiff_workflow import compress_tiff_zip as cz
+mark1, mark2, victim = sys.argv[2], sys.argv[3], sys.argv[4]
+backup = os.path.join(os.path.dirname(victim), "OLD_TIFFs", os.path.basename(victim))
+state = {"armed": False, "slept": False}
+real_replacing, real_remove = tw.move_file_replacing, tw.remove_quietly
+
+def replacing(src, dst):
+    # step 4 of complete_keep_original: the original is in OLD_TIFFs, its copy not yet in place
+    if not state["armed"] and tw.same_path(dst, victim) and os.path.exists(backup):
+        state["armed"] = True
+        open(mark1, "w").write("between steps 3 and 4")
+        time.sleep(600)                  # the first Ctrl+C lands here
+    return real_replacing(src, dst)
+
+def remove_quietly(path):
+    # the first file the clean-up removes after that Ctrl+C
+    if state["armed"] and not state["slept"]:
+        state["slept"] = True
+        open(mark2, "w").write("in the clean-up")
+        time.sleep(6)                    # the second Ctrl+C lands here
+    return real_remove(path)
+
+tw.move_file_replacing, tw.remove_quietly = replacing, remove_quietly
+sys.exit(cz.main(sys.argv[5:]))
+'''
+
+
+@needs_tools
+def test_two_ctrl_c_between_the_two_renames_of_mode9_leave_the_original_in_place(tmp_path):
+    """Audit round 35 (F2-2-05): the first Ctrl+C lands between "the original moved to
+    OLD_TIFFs" and "its copy renamed into its place"; the second one lands inside the clean-up.
+    Until 3.4.0-dev1 the clean-up removed the temporaries first and the second press ended it
+    there: the original stayed in OLD_TIFFs, nothing said so. Now the originals come back
+    first, with Ctrl+C held."""
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    make_tiff(plain / "0014_14 (2).tif")
+    work = tmp_path / "190815_Film_伊豆沼 [FINAL] 100%off %d"
+    plain.rename(work)
+    victim = work / "0014_14 (2).tif"
+    before = victim.read_bytes()
+    driver = tmp_path / "two_presses.py"
+    driver.write_text(_TWO_PRESSES, encoding="utf-8")
+    mark1, mark2 = tmp_path / "mark1.txt", tmp_path / "mark2.txt"
+    out_file = tmp_path / "run_output.txt"
+    env = dict(os.environ, TIFFWORKFLOW_SETTINGS="", TIFFWORKFLOW_NO_GAIN="", PYTHONIOENCODING="utf-8")
+    with open(out_file, "wb") as out:
+        p = subprocess.Popen([sys.executable, str(driver), str(REPO), str(mark1), str(mark2), str(victim),
+                              "--mode", "9", "--input-dir", str(work), "--force-sequential"],
+                             cwd=str(tmp_path), env=env, stdin=subprocess.DEVNULL, stdout=out,
+                             stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW)
+        try:
+            wait_for(lambda: mark1.exists() or p.poll() is not None, 120, "the instant between the renames")
+            assert p.poll() is None, out_file.read_text(encoding="utf-8", errors="replace")
+            time.sleep(0.3)
+            send_ctrl_c(p.pid)
+            wait_for(lambda: mark2.exists() or p.poll() is not None, 60, "the clean-up")
+            send_ctrl_c(p.pid)
+            rc = p.wait(timeout=120)
+        finally:
+            if p.poll() is None:
+                kill_tree(p.pid)
+    text = out_file.read_text(encoding="utf-8", errors="replace")
+    assert mark2.exists(), f"the clean-up never removed a file:\n{text}"
+    assert rc == 130, text
+    assert victim.exists() and victim.read_bytes() == before, \
+        f"the original is not back in its place:\n{text}"
+    assert not (work / "OLD_TIFFs" / victim.name).exists(), text
+    assert "RESTORED (interrupt cleanup)" in text, text
+    assert leftovers(work) == [], text
+
+
 def _process_script(tmp_path):
     """A process that ignores Ctrl+C, writes its pid, starts a child that does the same,
     and sleeps: only being KILLED ends it."""

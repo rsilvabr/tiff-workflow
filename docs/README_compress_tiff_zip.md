@@ -279,8 +279,39 @@ its place. The original is also checked to be unchanged since the run read it (s
 date); an edit saved meanwhile wins -- the copy is dropped and nothing is archived. A copy that
 fails to decode, or any error, never moves the original.
 
-On Ctrl+C the run also removes the temporary copies (`<name>.<8 hex>_<12 hex>.tif`) it had
-written next to the photos.
+On Ctrl+C the run first puts back any original it had moved to `OLD_TIFFs/` whose copy was not
+in place yet -- a second Ctrl+C does not cut that short -- and then removes the temporary
+copies (`<name>.<8 hex>_<12 hex>.tif`) it had written next to the photos. An original that
+cannot be put back is named: `ORIGINAL LEFT IN OLD_TIFFs: <path>` (since 3.4.0-dev1).
+
+### An original that changes or vanishes during the run (every mode, since 3.4.0-dev1)
+
+Right before a compressed copy takes the place of its original -- mode 8, modes 0/9, mode 2/5
+in place, and copy-exif `--compress-zip` in place -- and right before mode 8 deletes a `.tiff`,
+the original must still be the file the run read (same size and date):
+
+- **saved again meanwhile** (an export written over it): it stays as it is, the copy of the old
+  version is dropped, and the file is an error:
+  `ERROR (the original changed while it was being compressed - left as it is) | <name>`
+  (mode 8's delete: `ERROR (source not deleted: it changed after it was compressed) | ...`);
+- **gone** (moved or deleted by another program): the compressed copy is KEPT where it is -- the
+  temp sibling next to the photo, or the staged file in the staging folder -- never put under
+  the photo's name, and the error says where:
+  `ERROR (the original is gone - the compressed copy was kept) | <name> | <path>` (modes 0/9:
+  `ERROR (keep original) | <name> | the original is gone - the compressed copy was kept: <path>`).
+  No later run removes it while its photo is missing; move it where you want it by hand.
+
+A compressed copy that is gone before it could land is an error too (`ERROR (not landed) |
+<name> | the compressed file is gone before it could land: ...`), never an OK.
+
+With `--overwrite` in modes 1-7 without a staging folder, the earlier output at the destination
+is replaced only after the new file is written and checked: it is written to a temporary file
+beside it first. Until 3.4.0-dev1 it was written over directly, and a source ImageMagick could
+not read (a damaged file) left the destination deleted.
+
+A **read-only** original keeps the attribute after its compressed copy takes its place (mode 8,
+modes 0/9, mode 2/5 in place), as it keeps its date; and `IMG.TIF` stays `IMG.TIF` (a `.tiff`
+written as `.tif` in mode 8 still changes its extension).
 
 Before round 26 these modes moved **every** original of the run to `OLD_TIFFs/` while planning,
 before compressing a single file, so for the whole run their places were empty.
@@ -288,7 +319,15 @@ before compressing a single file, so for the whole run their places were empty.
 A file staged on **another drive** (`--staging-dir`, every mode) reaches its destination as a copy
 to a temporary file beside it, then a rename -- never a copy written straight over the
 destination. In mode 8 that destination is the original: a run killed mid-copy could leave a
-truncated file where the only copy of the image had been.
+truncated file where the only copy of the image had been. Since 3.4.0-dev1 the copy's bytes are
+compared with the staged file (MD5) before that rename whenever it takes the place of a file or
+a delete follows (mode 8, a run with `--delete-source`, modes 0/9, a file over an earlier one);
+a copy that differs is `copy does not match the staged file`, and the original stays; and the
+original is compared once more with the file the run read after that copy, right before the
+rename (a large file takes seconds to copy). Whether
+the two folders are on one drive is found by trying the rename first, not from the drive
+letter: a junction or mount point to another disk works, and `subst` / `\\localhost\C$` names
+of the same disk are one rename.
 
 ### Stranded originals
 
@@ -312,6 +351,11 @@ when `DSC_0001.tif` is still in `OLD_TIFFs`; otherwise the stamp is part of the 
 name (round 28). Mode 0
 looks only at `<input folder>\OLD_TIFFs`; the other modes at every `OLD_TIFFs` below the root.
 `--exclude-folders` applies, and an `OLD_TIFFs` inside another one is never reported.
+
+A run that ends with an original still stranded (not restored) ends with **exit code 1**, its
+last line `exit 1: N original(s) stranded in OLD_TIFFs - run with --restore-stranded` (a run
+that had the option and could not put one back: `... - this run could not restore them: see the
+STRANDED lines above`; since 3.4.0-dev1; it was 0, so a scheduled preset never showed it).
 
 `--restore-stranded` moves each one back, never over an existing file. Two backups claiming the
 same place (an original and its timestamped namesake) are both left alone: which one is the

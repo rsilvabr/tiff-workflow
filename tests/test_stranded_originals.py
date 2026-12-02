@@ -83,7 +83,10 @@ def test_stranded_originals_are_reported_in_every_mode(tree, tmp_path, lane):
     before = {p: p.read_bytes() for p in old.rglob("*.tif*")}
     for mode in (8, 9):
         r, out = run(lane, root, "--mode", mode, "--dry-run", cwd=tmp_path)
-        assert r.returncode == 0, out[-3000:]
+        # owner's decision 16 (audit round 35): an original left stranded is exit 1
+        assert r.returncode == 1, out[-3000:]
+        assert out.rstrip().splitlines()[-1].endswith(
+            "exit 1: 3 original(s) stranded in OLD_TIFFs - run with --restore-stranded"), out[-3000:]
         names = sorted(Path(ln.split("| ", 1)[1].strip()).name for ln in stranded_lines(out))
         assert names == ["a.tif", "c.tif", "c_20260803_081300.tif"], out[-3000:]
         assert "Run again with --restore-stranded" in out
@@ -98,7 +101,12 @@ def test_restore_puts_them_back_and_this_run_compresses_them(tree, tmp_path, lan
     original_a = (old / "a.tif").read_bytes()
     r, out = run(lane, root, "--mode", 8, "--restore-stranded",
                  "--staging-dir", tmp_path / "staging", cwd=tmp_path)
-    assert r.returncode == 0, out[-3000:]
+    # c's two backups stay stranded (neither may be moved): exit 1 (owner's decision 16)
+    assert r.returncode == 1, out[-3000:]
+    # a run WITH the option does not ask for the option again (the review of that round)
+    assert out.rstrip().splitlines()[-1].endswith(
+        "exit 1: 2 original(s) stranded in OLD_TIFFs - this run could not restore them: "
+        "see the STRANDED lines above"), out[-3000:]
     # a.tif: back in place, compressed by this very run (mode 8: verified, in place)
     assert (cam / "a.tif").exists() and not (old / "a.tif").exists()
     assert compression(cam / "a.tif") == 8, out[-3000:]
@@ -120,7 +128,7 @@ def test_restore_puts_them_back_and_this_run_compresses_them(tree, tmp_path, lan
 def test_restore_in_a_dry_run_moves_nothing(tree, tmp_path, lane):
     root, cam, old = tree
     r, out = run(lane, root, "--mode", 9, "--restore-stranded", "--dry-run", cwd=tmp_path)
-    assert r.returncode == 0, out[-3000:]
+    assert r.returncode == 1, out[-3000:]       # nothing restored: still stranded (decision 16)
     assert "DRY: would restore to" in out
     assert (old / "a.tif").exists() and not (cam / "a.tif").exists()
 

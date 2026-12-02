@@ -115,7 +115,20 @@ starts it.
   followed by a rename left a photo's place empty).
   The rename refuses a READ-ONLY destination: the attribute is cleared for the swap and
   restored when the swap fails; a hard link shares the attribute with the original
-  (`_land_padded_conversion` in the wizard).
+  (`_land_padded_conversion` in the wizard). A read-only original gets it back after the swap,
+  after its date (owner's decision 6), and keeps the spelling of its name (`IMG.TIF`, decision 7).
+  Right before EVERY swap over a source and every delete of one, `tw.source_state` compares the
+  source with what the worker read (size + mtime_ns, `JobResult`/`PairResult`): "changed" =
+  the copy goes and the source stays; "gone" or "unknown" = the copy is KEPT where it is (never
+  under the photo's name), the ERROR names its path, and the clean-up keeps it
+  (`run.kept_copies`; owner's decision 42; audit round 35). The one comparison of that kind.
+  A staging loop hands it to the landing (`land_staged_file(..., recheck=)`), which asks right
+  before EACH rename onto the destination -- also after the copy from another volume, which
+  takes seconds: never compare only before calling the landing.
+  A landing tries the rename first: the volume is never decided by the drive letter; only
+  EXDEV / `ERROR_NOT_SAME_DEVICE` takes the copy route, and that copy is compared by MD5 with
+  the staged file whenever the destination exists or a delete follows (`verify`, owner's
+  decision 9).
   Every run reports originals left in `OLD_TIFFs/` with nothing in their place
   (`find_stranded_originals`); never delete or move an `OLD_TIFFs` backup whose place is
   empty (`tools/move_old_backups.py`, the wizard's Delete OLD_TIFFs). A timestamped (or
@@ -433,6 +446,12 @@ change, ask the owner: will the coder be a cheap model (DeepSeek, Kimi, GLM,
   line says "pre-release; last stable: vX.Y.Z", the notes' first line points to the exe's
   `/releases` (its `/latest` never names a pre-release), and the exe follows with
   `vX.Y.Z-rcN-exe1`, a pre-release too (its Windows version info takes the numbers only).
+- **Development versions `vX.Y.Z-devN`** (owner's rule, 2026-12-02, as jxl-photo's): commits
+  that run from this repo and from `tiff-workflow_LOCAL` between releases. A git tag only -- no
+  GitHub release, no exe, no release notes, the README keeps the published version;
+  `docs/CHANGELOG.md` gets a short 'not published' section (the version test needs it). Any
+  change to what a conversion does takes the next `-devN`; `-rcN` stays for a published test
+  release.
 - Commit or push only when the owner asks.
 - **Every tiff-workflow release updates tiff-workflow-exe too** (owner's rule,
   2026-10-25), in the sibling repo `../tiff-workflow-exe`: `TIFFWORKFLOW_TAG`

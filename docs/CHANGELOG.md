@@ -10,6 +10,25 @@ the [GitHub Releases page](https://github.com/rsilvabr/tiff-workflow/releases).
 
 ---
 
+## v3.4.0-dev1
+
+Development version, not published (tag only). Audit round 35: how a compressed file takes its
+original's place. Nothing changes for a run where every file goes right.
+
+- **An original saved again while the run works on it stays as it is**, in every mode that replaces or deletes one (mode 8, modes 0/9, mode 2/5 in place, copy-exif `--compress-zip` in place): the copy of the old version is dropped and the file is an error. **An original that vanished** keeps its compressed copy where it is (next to the photo or in the staging folder), and the error says where
+- **A copy from a staging folder on another drive is compared byte for byte** (MD5) before it takes the place of a file or before mode 8 deletes a `.tiff`; whether two folders are on one drive is found by trying the rename, not from the drive letter (a junction to another disk works)
+- **`--overwrite` without a staging folder** (modes 1-7) and copy-exif `--output-dir` write to a temporary name first: a damaged source no longer deletes the good copy an earlier run wrote, and a killed run no longer leaves a TIFF without EXIF under the final name
+- **A compressed file that vanished before it landed is an error**, never an OK
+- **Ctrl+C puts originals back first**, and a second Ctrl+C does not stop that
+- **A run that leaves an original stranded in `OLD_TIFFs` ends with exit code 1**
+- A **read-only** original keeps the attribute, and `IMG.TIF` keeps its upper-case extension, when its compressed copy takes its place
+
+For the release notes:
+- `compress` exits 1 (was 0) when an original stays stranded in `OLD_TIFFs` at the end of the run (run it again with `--restore-stranded`)
+- A source changed or deleted while the run works on it is now an ERROR (exit 1) in the modes that replace or delete it; a vanished source's compressed copy is kept and named
+
+---
+
 ## v3.3.0
 
 2026-11-27. **The wizard shows every answer on one screen**, compression can be told to go

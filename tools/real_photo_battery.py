@@ -31,6 +31,8 @@ Fixtures (never modified -- everything is copied to a scratch folder first):
 
 A missing optional folder (raw_scan, tiff_scan, fuji_s3s5, TIFF_tagless, TIFF_scans_varied) skips its section
 and the report says so. On the owner's machine the fixtures live in E:\\TESTE.
+TW_SECOND_VOLUME=<a folder on another volume> adds C18's landing from a staging folder there
+(skipped, and said, without it).
 
 The scratch folder (default <fixtures drive>\\tw_battery_<YYMMDD_HHMMSS>) is
 deleted at the end unless --keep, or a check failed -- then it is kept and its
@@ -976,6 +978,61 @@ def c17(varied):
     check("C17: second run changes nothing", all(md5(f) == sums[n] for n, f in files.items()))
 
 
+def c18(A1, A2):
+    """Audit round 35 (3.4.0-dev1) on real exports: a READ-ONLY export named `.TIF` in mode 8 is
+    replaced by a pixel-identical copy with its name as it was spelled, its date, its tags and
+    the read-only attribute; a second run changes nothing. With TW_SECOND_VOLUME (a folder on
+    another volume) a `.tiff` with --delete-source and the staging folder there: the copy from
+    the other volume lands (its bytes compared) and the `.tiff` goes."""
+    section(f"C18: read-only, .TIF spelling, staging on another volume [{CURRENT_LANE}]")
+    root = LANE_DIR / "c18 [x] ro 1"
+    # the exports are ZIP already: uncompressed copies (every page, tags and ICC kept)
+    ref = uncompressed(A1, LANE_DIR / "c18_ref" / A1.name)
+    upper = cp(ref, root / (A1.stem + " (1).TIF"))
+    old_ns = 1_700_000_000 * 10 ** 9
+    os.utime(upper, ns=(old_ns, old_ns))
+    os.chmod(upper, 0o444)
+    args = ["--mode", "8", "--input-dir", str(root), "--staging-dir", str(LANE_DIR / "c18_stage")]
+    try:
+        rc, out = run("c18_run1", "compress_tiff_zip.py", args)
+        check("C18: rc == 0", rc == 0, f"rc={rc}")
+        check("C18: the name keeps its spelling (.TIF)", upper.name in os.listdir(root),
+              str(os.listdir(root)))
+        check("C18: compressed", exif_tag(upper, "-IFD0:Compression") == "Adobe Deflate")
+        check("C18: pixel-identical to the export", pixels_equal(ref, upper, 0))
+        check("C18: tags and ICC kept", meta(upper) == meta(ref))
+        check("C18: the date kept", upper.stat().st_mtime_ns == old_ns, str(upper.stat().st_mtime_ns))
+        check("C18: still read-only", not os.access(upper, os.W_OK))
+        sums = md5(upper)
+        rc, out = run("c18_run2", "compress_tiff_zip.py", args)
+        check("C18: second run rc == 0, nothing changed", rc == 0 and md5(upper) == sums, f"rc={rc}")
+    finally:
+        for p in root.rglob("*"):
+            if p.is_file():
+                os.chmod(p, 0o666)
+    second = os.environ.get("TW_SECOND_VOLUME", "")
+    if not second:
+        skips.append(f"C18 other volume skipped [{CURRENT_LANE}]: TW_SECOND_VOLUME not set")
+        return
+    stg = Path(second) / f"c18_stage_{CURRENT_LANE} [x]"
+    ref2 = uncompressed(A2, LANE_DIR / "c18_ref" / A2.name)
+    src = cp(ref2, root / (A2.stem + ".tiff"))
+    try:
+        rc, out = run("c18_other_volume", "compress_tiff_zip.py",
+                      ["--mode", "8", "--input-dir", str(root), "--staging-dir", str(stg),
+                       "--delete-source"])
+        landed = src.with_suffix(".tif")
+        check("C18: other volume: rc == 0", rc == 0, f"rc={rc}")
+        check("C18: other volume: the .tiff deleted after its copy landed",
+              not src.exists() and landed.exists())
+        check("C18: other volume: the landed copy is pixel-identical",
+              landed.exists() and pixels_equal(ref2, landed, 0))
+        check("C18: other volume: nothing left in its staging folder",
+              not stg.exists() or not any(stg.iterdir()))
+    finally:
+        shutil.rmtree(stg, ignore_errors=True)
+
+
 def run_checks_for_lane(lane, fixtures, A1, A2, raw_scan, tiff_scan):
     global CURRENT_LANE, LANE_DIR, LOGS
     CURRENT_LANE = lane
@@ -1008,6 +1065,7 @@ def run_checks_for_lane(lane, fixtures, A1, A2, raw_scan, tiff_scan):
     c14(fixtures)
     c15(A1, A2)
     c16(A1, A2)
+    c18(A1, A2)
     varied = fixtures / "TIFF_scans_varied"
     if all((varied / n).is_file() for n in C17_SCANS):
         c17(varied)
