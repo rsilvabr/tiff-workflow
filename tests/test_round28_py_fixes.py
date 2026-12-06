@@ -111,16 +111,19 @@ def test_padded_conversion_keeps_rgb_of_a_neutral_real_scan(tmp_path, src, spp):
 
 
 def test_layout_gate_refuses_a_collapsed_page():
-    rgb = [{"cls": "rgb", "spp": 3, "alpha": (), "bits": "16 16 16"}]
-    gray = [{"cls": "gray", "spp": 1, "alpha": (), "bits": "16"}]
+    rgb = [{"cls": "rgb", "spp": 3, "alpha": (), "bits": "16 16 16", "fmt": "1"}]
+    gray = [{"cls": "gray", "spp": 1, "alpha": (), "bits": "16", "fmt": "1"}]
     assert ct._sample_layout_diff(rgb, gray)
     assert ct._sample_layout_diff(rgb, None)
     assert ct._sample_layout_diff(rgb, rgb + gray)          # a page more or less
     assert ct._sample_layout_diff(rgb, [dict(rgb[0], bits="8 8 8")])
     assert not ct._sample_layout_diff(rgb, [dict(rgb[0], bits="8 8 8")], compare_bits=False)
+    # round 37 checker N-1: a dict without "fmt" is a difference, never a KeyError
+    no_fmt = [{k: v for k, v in rgb[0].items() if k != "fmt"}]
+    assert ct._sample_layout_diff(rgb, no_fmt) == "page 0 fmt 1 -> None"
     assert ct._magick_keep_type_args(rgb) == ["-type", "TrueColor"]
     assert ct._magick_keep_type_args(rgb + gray) == []      # -type is global: mixed gets none
-    assoc = [{"cls": "rgb", "spp": 4, "alpha": ("1",), "bits": "16 16 16 16"}]
+    assoc = [{"cls": "rgb", "spp": 4, "alpha": ("1",), "bits": "16 16 16 16", "fmt": "1"}]
     assert ct._magick_keep_type_args(assoc) == ["-type", "TrueColorAlpha",
                                                 "-define", "tiff:alpha=associated"]
 
@@ -136,8 +139,8 @@ def test_the_wizards_layout_read(monkeypatch):
                    "[IFD0] ExtraSamples: 2\n[IFD0] BitsPerSample: 16 16 16 16\n"
                    "[IFD1] PhotometricInterpretation: 5\n")
     assert ct._tiff_sample_layout("x.tif") == [
-        {"cls": "rgb", "spp": 4, "alpha": ("2",), "bits": "16 16 16 16"},   # the alpha is kept
-        {"cls": "5", "spp": 1, "alpha": (), "bits": "1"}]                   # "5", as the reasons said
+        {"cls": "rgb", "spp": 4, "alpha": ("2",), "bits": "16 16 16 16", "fmt": "1"},  # the alpha is kept
+        {"cls": "5", "spp": 1, "alpha": (), "bits": "1", "fmt": "1"}]       # "5", as the reasons said
     said["out"] = "[IFD0] SamplesPerPixel: 3\n"
     assert ct._tiff_sample_layout("x.tif") is None, "no Photometric: unreadable, never a file of no pages"
     said["out"] = "[IFD0] PhotometricInterpretation: 2\n[IFD2] PhotometricInterpretation: 2\n"

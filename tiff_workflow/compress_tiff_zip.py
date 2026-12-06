@@ -1100,6 +1100,17 @@ def _compress_job(run, t, load, own):
         return res(f"ERROR ({why}metadata not carried: {diff[0]} - output dropped, original "
                    f"untouched) | {name}")
 
+    # The thumbnail page itself (audit round 37): the gates above and below see page 0 and the
+    # page COUNT only. Page 1 must be the reduced page this run made, read independently. A
+    # marker exiftool reported failed is already said on the line ([thumb marker failed]).
+    if thumb_page:
+        problem = tw.thumbnail_page_problem(write_dst, opt["thumb_size"],
+                                            marked=not thumb_marker_failed)
+        if problem:
+            tw.remove_quietly(write_dst)
+            return res(f"ERROR (thumbnail page not as written: {problem} - output dropped, "
+                       f"original untouched) | {name}")
+
     def pixels_match(dst):
         """The pixel gate of an output that takes its source's place. With a thumbnail the
         file has a new page layout on purpose: page 0 is compared, and the page count."""

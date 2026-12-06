@@ -16,8 +16,10 @@ import errno
 import json
 import os
 import stat
+import struct
 import subprocess
 import sys
+import zlib
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -33,7 +35,9 @@ from tiff_workflow import common as tw  # noqa: E402
 REPO = Path(__file__).resolve().parent.parent
 BACKEND_FILES = ["compress_tiff_zip.py", "copy_exif_to_tiff.py", "generate_thumbnails.py"]
 ALL_FILES = BACKEND_FILES + ["common.py"]
-RGB = ["rgb/3/8,8,8/"]
+RGB = ["rgb/3/8,8,8/1/"]
+#: The real gate, before any FakeTools replaces it (audit round 37's tests run it on the bytes).
+REAL_ZIP_INTEGRITY = tw.zip_integrity
 
 
 # ---------------------------------------------------------------------------
@@ -120,6 +124,11 @@ class FakeTools:
         m.setattr(tw, "zip_integrity", self._integrity)
         m.setattr(tw, "pixel_identical", self._pixels)
         m.setattr(tw, "thumb_output_matches_source", self._thumb_match)
+        # the thumbnail page check (audit round 37): what it answers; None = the real one
+        # reads the written file (a test that puts a real TIFF in magick_data)
+        self.thumb_page_problem = ""
+        self._real_thumb_page = tw.thumbnail_page_problem
+        m.setattr(tw, "thumbnail_page_problem", self._thumb_page)
         m.setattr(tw, "thumbnail_safe_source", lambda p, t=30: self.thumb_safe)
         m.setattr(tw, "recompress_facts", self._recompress_facts)
         m.setattr(tw, "predictor_probe", self._probe)
@@ -243,6 +252,13 @@ class FakeTools:
         self.events.append("thumb_match")
         self.thumb_expected = expected
         return self.thumb_match
+
+    def _thumb_page(self, path, thumb_size, marked=True):
+        self.events.append("thumb_page")
+        self.thumb_page_args = (thumb_size, marked)
+        if self.thumb_page_problem is None:
+            return self._real_thumb_page(path, thumb_size, marked)
+        return self.thumb_page_problem
 
 
 class NoLog:
@@ -389,6 +405,101 @@ class TestMetadataGate:
         assert not r.result.startswith("SKIP"), r.result
 
 
+class TestAuditRound37Gates:
+    """Audit round 37: what the gates see of the written file, read with tiffraw.
+
+    37.1: zip_integrity proves every Deflate stream (tiffraw.check_deflate) before the
+    decode; a copy whose strip is damaged in its middle decodes (magick exits 0) and was
+    landed by modes 0/9 with nothing but that decode. Here magick's decode always says yes:
+    only the stream check can refuse.
+    37.3: with --generate-thumbnail, page 1 must be the reduced page this run wrote."""
+
+    @pytest.fixture
+    def real_integrity(self, tools, monkeypatch):
+        monkeypatch.setattr(tw, "zip_integrity", REAL_ZIP_INTEGRITY)
+        monkeypatch.setattr(tw, "magick_probe", probe(rc=0))
+        tools.magick_data = deflate_tiff(damage=True)
+
+    @pytest.mark.parametrize("mode", ["0", "9"])
+    def test_modes_0_and_9_never_archive_for_a_damaged_copy(self, tools, photo, real_integrity, mode):
+        sibling = str(photo) + ".abcd1234_0123456789ab.tif"
+        st = os.stat(photo)
+        r = job(compress_run("--mode", mode), photo, write_dst=sibling,
+                keep_dir=str(photo.parent / "OLD_TIFFs"), src_length=st.st_size,
+                src_mtime_ns=st.st_mtime_ns)
+        assert r.integrity_failed is True, r
+        assert photo.read_bytes() == b"ORIGINAL" and not (photo.parent / "OLD_TIFFs").exists()
+
+    def test_mode8_refuses_a_damaged_copy_by_the_integrity_gate(self, tools, photo, tmp_path,
+                                                                 real_integrity):
+        r = job(compress_run("--mode", "8", "--delete-source"), photo, write_dst=tmp_path / "a.tif")
+        assert r.integrity_failed and r.integrity_reason == "ZIP integrity check failed", r
+        assert r.can_delete is False and photo.read_bytes() == b"ORIGINAL"
+
+    @pytest.mark.parametrize("argv", [["--mode", "2"], ["--mode", "5"]], ids=["mode2", "mode5"])
+    def test_in_place_never_swaps_a_damaged_copy(self, tools, photo, real_integrity, argv):
+        r = job(compress_run(*argv), photo)
+        assert r.result == (f"ERROR (in-place verification failed: ZIP integrity check - original "
+                            f"untouched) | {photo.name}")
+        assert photo.read_bytes() == b"ORIGINAL" and "replace" not in tools.events
+        assert leftovers(photo.parent) == []
+
+    def test_an_undamaged_copy_still_passes(self, tools, photo, real_integrity):
+        tools.magick_data = deflate_tiff()
+        r = job(compress_run(*IN_PLACE), photo)
+        assert r.result == f"OK (Uncompressed -> ZIP) | {photo.name}"
+        assert photo.read_bytes() == deflate_tiff()
+
+    FULL = [(64, 48, None), (64, 48, 1)]          # page 1 as large as page 0
+    PAGE = [(64, 48, None), (16, 12, 2)]          # small, but marked PAGE, not REDUCEDIMAGE
+    GOOD = [(64, 48, None), (16, 12, 1)]
+
+    def _thumb_job(self, tools, photo, tmp_path, pages, argv):
+        tools.thumb_page_problem = None             # the real check reads the written file
+        tools.magick_data = deflate_tiff(pages=pages)
+        argv = list(argv) + ["--generate-thumbnail", "--thumb-size", "16"]
+        if argv[1] == "8":
+            return job(compress_run(*argv), photo, write_dst=tmp_path / "staged [x] 伊豆.tif")
+        return job(compress_run(*argv), photo)
+
+    @pytest.mark.parametrize("pages, why", [
+        (FULL, "page 1 is 64x48, larger than 16"), (PAGE, "page 1 SubfileType 2, not 1")],
+        ids=["full-size", "not-reduced"])
+    @pytest.mark.parametrize("argv", [("--mode", "8"), ("--mode", "2"), ("--mode", "5")],
+                             ids=["mode8", "mode2", "mode5"])
+    def test_a_page1_that_is_not_the_thumbnail_is_refused(self, tools, photo, tmp_path, pages,
+                                                          why, argv):
+        r = self._thumb_job(tools, photo, tmp_path, pages, argv)
+        assert r.result == (f"ERROR (thumbnail page not as written: {why} - output dropped, "
+                            f"original untouched) | {photo.name}"), r.result
+        assert photo.read_bytes() == b"ORIGINAL" and "replace" not in tools.events
+        assert "thumb_match" not in tools.events and "integrity" not in tools.events, \
+            "refused before the pixel gates"
+        assert not (tmp_path / "staged [x] 伊豆.tif").exists() and leftovers(photo.parent) == []
+
+    @pytest.mark.parametrize("argv", [("--mode", "8"), ("--mode", "2")], ids=["mode8", "mode2"])
+    def test_the_thumbnail_this_run_wrote_passes(self, tools, photo, tmp_path, argv):
+        r = self._thumb_job(tools, photo, tmp_path, self.GOOD, argv)
+        assert r.result == f"OK (Uncompressed -> ZIP) | {photo.name}", r.result
+        assert tools.thumb_page_args == (16, True)
+        assert tools.events.index("metadiff") < tools.events.index("thumb_page") < \
+            tools.events.index("thumb_match")
+
+    def test_without_a_thumbnail_page_nothing_is_asked(self, tools, photo):
+        """The [no thumb] fallback and a run without --generate-thumbnail: one page, no check."""
+        job(compress_run(*IN_PLACE), photo)
+        tools.magick_plan = ["fail"]
+        r = job(compress_run(*IN_PLACE, "--generate-thumbnail"), photo)
+        assert "[no thumb]" in r.result and "thumb_page" not in tools.events
+
+    def test_a_marker_reported_failed_is_not_asked_again(self, tools, photo):
+        """The marker went in the same exiftool command as the metadata: when it failed the
+        line already says [thumb marker failed]; the size is still checked."""
+        tools.subfile_restore = False
+        r = job(compress_run(*IN_PLACE, "--generate-thumbnail"), photo)
+        assert tools.thumb_page_args == (256, False), r.result
+
+
 class TestInPlaceReplace:
     """An in-place write goes over the only copy of the image. It is written to a temp
     sibling, proven (metadata restored, decodes, pixel-identical) and only then renamed onto
@@ -500,14 +611,14 @@ class TestMagickArguments:
         out = tmp_path / "o.tif"
         tools.layout_kept = False
         r = job(compress_run("--mode", "1"), photo, write_dst=out, final_dst=out)
-        assert r.result.startswith("ERROR (sample layout changed: rgb/3/8,8,8/ - output dropped"), r.result
+        assert r.result.startswith("ERROR (sample layout changed: rgb/3/8,8,8/1/ - output dropped"), r.result
         assert not out.exists()
         assert photo.read_bytes() == b"ORIGINAL"
 
     def test_unreadable_layout_and_non_opaque_associated_alpha_are_refused(self, tools, photo):
         tools.layout = None
         assert job(compress_run(*IN_PLACE), photo).result.startswith("ERROR (sample layout unreadable)")
-        tools.layout = ["rgb/4/8,8,8,8/1"]
+        tools.layout = ["rgb/4/8,8,8,8/1/1"]
         tools.alpha_ok = False
         assert "associated alpha that is not opaque" in job(compress_run(*IN_PLACE), photo).result
         assert tools.magick_calls == []
@@ -1019,7 +1130,12 @@ class TestRecompressZip:
         ("Deflate", tw.RecompressFacts("-", "1", "1"), ()),                  # 1 bit
         ("Deflate", tw.RecompressFacts("-", "8", "3"), ()),                  # palette
         ("LZW", tw.RecompressFacts("-", "16 16 16", "2"), ("--skip-lzw-as-compressed",)),
-    ], ids=["predictor", "float", "1bit", "palette", "lzw"])
+        # round 37 checker: the layout gate now refuses another format AFTER the write, an
+        # ERROR on every run of a preset -- a signed or float sample is never a candidate
+        ("Adobe Deflate", tw.RecompressFacts("-", "16", "1", sample_format="2"), ()),
+        ("Deflate", tw.RecompressFacts("-", "16 16 16", "2", sample_format="3 3 3"), ()),
+        ("Deflate", tw.RecompressFacts("-", "8 8 8", "2", sample_format="1 2 1"), ()),
+    ], ids=["predictor", "float", "1bit", "palette", "lzw", "int16", "float16", "mixed"])
     def test_anything_else_stays_the_skip_of_today(self, tools, photo, comp, facts, extra):
         tools.comp, tools.facts, tools.magick_data = comp, facts, SMALLER
         r = job(recompress_run(*IN_PLACE, *extra), photo)
@@ -1471,12 +1587,12 @@ class TestZipPredictorAuto:
         assert writes and all("tiff:predictor=1" in w for w in writes), tools.magick_calls
 
     @pytest.mark.parametrize("layout, probed", [
-        (["rgb/3/32,32,32/"], False),       # float: ImageMagick writes predictor 3
-        (["p3/1/8/"], False),               # palette: no predictor
-        (["gray/1/1/"], False),             # 1 bit: no predictor
-        (["gray/1/16/"], True),
-        (["p5/4/8,8,8,8/"], True),          # CMYK
-        (["rgb/4/16,16,16,16/2"], True),    # RGBA
+        (["rgb/3/32,32,32/3/"], False),     # float: ImageMagick writes predictor 3
+        (["p3/1/8/1/"], False),               # palette: no predictor
+        (["gray/1/1/1/"], False),             # 1 bit: no predictor
+        (["gray/1/16/1/"], True),
+        (["p5/4/8,8,8,8/1/"], True),          # CMYK
+        (["rgb/4/16,16,16,16/1/2"], True),    # RGBA
     ], ids=["float", "palette", "1bit", "gray16", "cmyk", "rgba"])
     def test_auto_chooses_only_where_imagemagick_writes_the_predictor(self, tools, photo, layout, probed):
         """Review of v3.2: on a float file auto weighed predictor 2 against none, ImageMagick
@@ -1561,6 +1677,15 @@ class TestZipPredictorAuto:
         assert (f.predictor, f.bits, f.photometric, f.last_agent) == ("1", "16 16 16", "2", "Photoshop")
         assert tw.zipcheck_recorded(f) is None, "a program saved the file after tiff-workflow"
         assert tw._recompress_facts_of({"SourceFile": "x"}) == tw.RecompressFacts("-", "-", "-", "", "")
+        assert tw._recompress_facts_of({"SourceFile": "x", "SampleFormat": "2 2 2"}).sample_format == "2 2 2"
+        assert "-IFD0:SampleFormat#" in tw._RECOMPRESS_ARGS
+
+    @pytest.mark.parametrize("fmt,expected", [("-", True), ("1", True), ("1 1 1", True),
+                                              ("2", False), ("3 3 3", False), ("1 2 1", False)])
+    def test_only_unsigned_integers_are_candidates(self, fmt, expected):
+        """Round 37 checker S-2: a signed int16 ZIP was SKIP in dev2 and ERROR in dev3."""
+        facts = tw.RecompressFacts("-", "16 16 16", "2", sample_format=fmt)
+        assert tw.recompress_candidate("Adobe Deflate", facts) is expected
 
 
 class TestPredictorProbe:
@@ -1716,7 +1841,7 @@ class TestCopyExif:
 
     @pytest.mark.parametrize("failing,text", [
         ("pixels", "ERROR (ZIP pixel verification failed - original untouched)"),
-        ("layout_kept", "ERROR (sample layout changed: rgb/3/8,8,8/ - original untouched)"),
+        ("layout_kept", "ERROR (sample layout changed: rgb/3/8,8,8/1/ - original untouched)"),
         ("subfile_restore", "ERROR (subfiletype restore failed - original untouched)"),
     ])
     def test_a_failed_gate_never_registers_the_staged_file(self, tools, photo, failing, text):
@@ -1795,7 +1920,7 @@ class TestCopyExif:
         ("layout", "ERROR (sample layout unreadable) |"),
         ("magick_rc", "ERROR (magick ZIP) |"),
         ("magick_writes", "ERROR (magick ZIP) |"),
-        ("layout_kept", "ERROR (sample layout changed: rgb/3/8,8,8/ - original untouched) |"),
+        ("layout_kept", "ERROR (sample layout changed: rgb/3/8,8,8/1/ - original untouched) |"),
         ("pixels", "ERROR (ZIP pixel verification failed - original untouched) |"),
         ("tiff_container", "ERROR (exiftool metadata restore failed - original untouched) |"),
         ("restore", "ERROR (exiftool metadata restore failed - original untouched) |"),
@@ -2957,6 +3082,59 @@ def probe(timed_out=False, rc=0, lines=()):
     return lambda args, timeout=30: tw.MagickResult(timed_out, rc, list(lines))
 
 
+def deflate_tiff(compression=8, damage=False, width=16, height=16, pages=None):
+    """An 8-bit gray TIFF, one strip per page, little-endian, written with the standard
+    library: Deflate (8) or uncompressed (1). `pages`: [(width, height, SubfileType or None)]
+    (default one page of width x height). `damage` flips one byte in the middle of page 0's
+    Deflate stream."""
+    pages = pages or [(width, height, None)]
+    out = bytearray(b"II*\0" + struct.pack("<I", 8))
+    for i, (w, h, subfile) in enumerate(pages):
+        pixels = bytes((x * 7 + y * 13 + i) & 0xFF for y in range(h) for x in range(w))
+        strip = zlib.compress(pixels) if compression == 8 else pixels
+        if damage and i == 0:
+            strip = bytearray(strip)
+            strip[len(strip) // 2] ^= 0xFF
+            strip = bytes(strip)
+        tags = [] if subfile is None else [(254, 4, subfile)]
+        tags += [(256, 3, w), (257, 3, h), (258, 3, 8), (259, 3, compression), (262, 3, 1),
+                 (273, 4, 0), (277, 3, 1), (278, 3, h), (279, 4, len(strip))]
+        ifd_at = len(out)
+        data_at = ifd_at + 2 + 12 * len(tags) + 4
+        strip += b"\0" * (len(strip) & 1)       # the next IFD on a word boundary
+        nxt = 0 if i == len(pages) - 1 else data_at + len(strip)
+        out += struct.pack("<H", len(tags))
+        for code, typ, value in tags:
+            value = data_at if code == 273 else value
+            field = struct.pack("<HI", value, 0)[:4] if typ == 3 else struct.pack("<I", value)
+            out += struct.pack("<HHI", code, typ, 1) + field
+        out += struct.pack("<I", nxt) + strip
+    return bytes(out)
+
+
+def tiled_tiff(variant):
+    """A one-page 8-bit gray Deflate TIFF with malformed tile tags, written with the standard
+    library: "no_length" (TileWidth, no TileLength), "zero_width" (TileWidth 0), "empty_width"
+    (TileWidth with count 0), "zero_size" (ImageWidth 0, strips)."""
+    tile = zlib.compress(bytes(16 * 16))
+    tags = [(256, 3, 1, 0 if variant == "zero_size" else 16), (257, 3, 1, 16), (258, 3, 1, 8),
+            (259, 3, 1, 8), (262, 3, 1, 1), (277, 3, 1, 1)]
+    if variant == "zero_size":
+        tags += [(273, 4, 1, None), (278, 3, 1, 16), (279, 4, 1, len(tile))]
+    else:
+        tags += [(322, 3, 0 if variant == "empty_width" else 1, 0 if variant == "zero_width" else 16)]
+        if variant != "no_length":
+            tags += [(323, 3, 1, 16)]
+        tags += [(324, 4, 1, None), (325, 4, 1, len(tile))]
+    data_at = 8 + 2 + 12 * len(tags) + 4
+    out = bytearray(b"II*\0" + struct.pack("<I", 8) + struct.pack("<H", len(tags)))
+    for code, typ, count, value in sorted(tags):
+        value = data_at if value is None else value
+        field = struct.pack("<HH", value, 0) if typ == 3 else struct.pack("<I", value)
+        out += struct.pack("<HHI", code, typ, count) + field
+    return bytes(out + struct.pack("<I", 0) + tile)
+
+
 class TestGatesFailClosed:
     """A gate that authorises destroying data: a timeout, a non-zero exit or output that
     cannot be parsed is a failure, never a pass."""
@@ -2985,13 +3163,49 @@ class TestGatesFailClosed:
         assert sent == [(["identify", "-ping", "-format", "%n\\n", r"E:\伊豆沼 [x]\50%off.tif"], 45)]
 
     def test_zip_integrity(self, monkeypatch, tmp_path):
-        f = tmp_path / "a.tif"
-        f.write_bytes(b"x")
+        f = tmp_path / "伊豆沼 [FINAL] x" / "a (1).tif"
+        f.parent.mkdir()
+        f.write_bytes(deflate_tiff())
         for bad in (probe(timed_out=True, rc=-1), probe(rc=1), probe(rc=-1)):
             monkeypatch.setattr(tw, "magick_probe", bad)
             assert tw.zip_integrity(str(f)) is False
         monkeypatch.setattr(tw, "magick_probe", probe(rc=0))
         assert tw.zip_integrity(str(f)) is True
+
+    @pytest.mark.parametrize("case", ["not_a_tiff", "damaged", "short", "not_deflate", "missing"])
+    def test_zip_integrity_proves_the_deflate_streams_whatever_magick_says(
+            self, monkeypatch, tmp_path, case):
+        """Audit round 37: the decode passed a strip damaged in its middle (magick exits 0
+        with other pixels), and modes 0/9 land a copy on that gate alone. tiffraw inflates
+        every strip to its end first; anything it cannot vouch for is False even when the
+        decode says yes."""
+        f = tmp_path / "伊豆沼 [FINAL] x" / "a (1).tif"
+        f.parent.mkdir()
+        data = {"not_a_tiff": b"x", "damaged": deflate_tiff(damage=True),
+                "short": deflate_tiff()[:-3], "not_deflate": deflate_tiff(compression=1),
+                "missing": None}[case]
+        if data is not None:
+            f.write_bytes(data)
+        decoded = []
+        monkeypatch.setattr(tw, "magick_probe", lambda args, timeout=30: decoded.append(args)
+                            or tw.MagickResult(False, 0, []))
+        assert tw.zip_integrity(str(f)) is False
+        assert decoded == [], "the stream check runs first: no decode of a file it refuses"
+
+    @pytest.mark.parametrize("variant", ["no_length", "zero_width", "empty_width", "zero_size"])
+    def test_zip_integrity_is_false_on_malformed_tiles_never_an_exception(
+            self, monkeypatch, tmp_path, variant):
+        """Round 37 checker S-3: tiffraw raised TypeError / ZeroDivisionError / IndexError on
+        these, past zip_integrity's except -- the restore after Ctrl+C logged RESTORE FAILED and
+        left the bad file in the photo's place."""
+        f = tmp_path / "伊豆沼 [FINAL] x" / "a 50%off (1).tif"
+        f.parent.mkdir()
+        f.write_bytes(tiled_tiff(variant))
+        monkeypatch.setattr(tw, "magick_probe", lambda args, timeout=30: tw.MagickResult(False, 0, []))
+        with pytest.raises(tw.tiffraw.TiffRawError):
+            tw.tiffraw.check_deflate(str(f))
+        assert tw.zip_integrity(str(f)) is False
+        assert tw.thumbnail_page_problem(str(f), 64) != ""
 
     @pytest.mark.parametrize("compare", [
         tw.MagickResult(True, -1, []), tw.MagickResult(False, 2, ["0"]), tw.MagickResult(False, -1, ["0"]),
@@ -3064,7 +3278,7 @@ class TestGatesFailClosed:
         says(0, "[IFD0]  SamplesPerPixel: 4\n[IFD0]  PhotometricInterpretation: 2\n"
                 "[IFD0]  ExtraSamples: 0\n[IFD0]  BitsPerSample: 16 16 16 16\n"
                 "[IFD1]  PhotometricInterpretation: 1\n")
-        assert tw.tiff_sample_layout("x") == ["rgb/4/16,16,16,16/", "gray/1/1/"]
+        assert tw.tiff_sample_layout("x") == ["rgb/4/16,16,16,16/1/", "gray/1/1/1/"]
 
     def test_tiff_facts(self, monkeypatch):
         """v3.1 phase 4: one read of the source. A layout it cannot vouch for is pages=None
@@ -3075,7 +3289,7 @@ class TestGatesFailClosed:
         says(0, "[IFD0] Compression: Adobe Deflate\n[IFD0] SamplesPerPixel: 3\n"
                 "[IFD0] PhotometricInterpretation: 2\n[IFD0] BitsPerSample: 8 8 8\n"
                 "[IFD1] PhotometricInterpretation: 2\n[IFD0] SubfileType: 0\n[IFD1] SubfileType: 1\n")
-        assert tw.tiff_facts("x") == tw.TiffFacts("Adobe Deflate", ["rgb/3/8,8,8/", "rgb/1/1/"], {0: 0, 1: 1},
+        assert tw.tiff_facts("x") == tw.TiffFacts("Adobe Deflate", ["rgb/3/8,8,8/1/", "rgb/1/1/1/"], {0: 0, 1: 1},
                                                   present=frozenset())
         says(0, "[IFD0] Compression: LZW\n[IFD0] SamplesPerPixel: 3\n")
         assert tw.tiff_facts("x") == tw.TiffFacts("LZW", None, {}, present=frozenset()), \
@@ -3164,33 +3378,33 @@ class TestGatesFailClosed:
         assert e.value.exit_code == -1 and "not found" in e.value.output
 
     def test_keep_type_args(self):
-        assert tw.magick_keep_type_args(["rgb/3/8,8,8/"]) == ["-type", "TrueColor"]
-        assert tw.magick_keep_type_args(["rgb/4/8,8,8,8/"]) == ["-type", "TrueColor"], "an IR channel"
-        assert tw.magick_keep_type_args(["rgb/4/8,8,8,8/2"]) == ["-type", "TrueColorAlpha"]
-        assert tw.magick_keep_type_args(["rgb/4/8,8,8,8/1"]) == [
+        assert tw.magick_keep_type_args(["rgb/3/8,8,8/1/"]) == ["-type", "TrueColor"]
+        assert tw.magick_keep_type_args(["rgb/4/8,8,8,8/1/"]) == ["-type", "TrueColor"], "an IR channel"
+        assert tw.magick_keep_type_args(["rgb/4/8,8,8,8/1/2"]) == ["-type", "TrueColorAlpha"]
+        assert tw.magick_keep_type_args(["rgb/4/8,8,8,8/1/1"]) == [
             "-type", "TrueColorAlpha", "-define", "tiff:alpha=associated"]
-        assert tw.magick_keep_type_args(["rgb/3/8,8,8/", "gray/1/8/"]) == []
-        assert tw.magick_keep_type_args(["rgb/3/8,8,8/", "rgb/4/8,8,8,8/2"]) == []
+        assert tw.magick_keep_type_args(["rgb/3/8,8,8/1/", "gray/1/8/1/"]) == []
+        assert tw.magick_keep_type_args(["rgb/3/8,8,8/1/", "rgb/4/8,8,8,8/1/2"]) == []
         assert tw.magick_keep_type_args([]) == []
 
     def test_layout_kept(self, monkeypatch):
         monkeypatch.setattr(tw, "tiff_sample_layout", tool_fails)
         assert tw.tiff_sample_layout_kept(RGB, "x") is False
-        monkeypatch.setattr(tw, "tiff_sample_layout", lambda p: ["gray/1/8/"])
+        monkeypatch.setattr(tw, "tiff_sample_layout", lambda p: ["gray/1/8/1/"])
         assert tw.tiff_sample_layout_kept(RGB, "x") is False
-        monkeypatch.setattr(tw, "tiff_sample_layout", lambda p: RGB + ["rgb/3/8,8,8/"])
+        monkeypatch.setattr(tw, "tiff_sample_layout", lambda p: RGB + ["rgb/3/8,8,8/1/"])
         assert tw.tiff_sample_layout_kept(RGB, "x") is False, "one page more is not the same file"
         assert tw.tiff_sample_layout_kept(RGB, "x", main_page_only=True) is True
         assert tw.tiff_sample_layout_kept([], "x") is False
 
     def test_associated_alpha(self, monkeypatch):
         monkeypatch.setattr(tw, "magick_probe", probe(lines=["False"]))
-        assert tw.associated_alpha_rewritable("x", ["rgb/4/8,8,8,8/1"]) is False
-        assert tw.associated_alpha_rewritable("x", ["rgb/4/8,8,8,8/2"]) is True, "unassociated: no probe"
+        assert tw.associated_alpha_rewritable("x", ["rgb/4/8,8,8,8/1/1"]) is False
+        assert tw.associated_alpha_rewritable("x", ["rgb/4/8,8,8,8/1/2"]) is True, "unassociated: no probe"
         monkeypatch.setattr(tw, "magick_probe", probe(timed_out=True, rc=-1))
-        assert tw.associated_alpha_rewritable("x", ["rgb/4/8,8,8,8/1"]) is False
+        assert tw.associated_alpha_rewritable("x", ["rgb/4/8,8,8,8/1/1"]) is False
         monkeypatch.setattr(tw, "magick_probe", probe(lines=["True", "True"]))
-        assert tw.associated_alpha_rewritable("x", ["rgb/4/8,8,8,8/1"]) is True
+        assert tw.associated_alpha_rewritable("x", ["rgb/4/8,8,8,8/1/1"]) is True
 
     def test_metadata_container(self, monkeypatch, tmp_path):
         calls = []

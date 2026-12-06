@@ -10,6 +10,24 @@ the [GitHub Releases page](https://github.com/rsilvabr/tiff-workflow/releases).
 
 ---
 
+## v3.4.0-dev3
+
+Development version, not published (tag only). Audit round 37: what the gates see of the file
+that takes a photo's place. Nothing changes for a file that comes out right.
+
+- **The compressed copy is proven stream by stream**: every Deflate strip of every page is inflated to its end and its checksum checked before the decode. A copy damaged in the middle of a strip decoded without an error, with other pixels, and modes 0/9 put it in the photo's place and archived the original with an OK; now it is an error and nothing moves. About 1 s more per 45 MP 16-bit file
+- **The sample format is part of the layout**: ImageMagick writes a signed 16-bit or 8-bit file as unsigned, a 32-bit integer file as floating point and a 16-bit float file as integer, and its own compare called most of them identical. Such a file is now `ERROR (sample layout changed: ...)` and the original stays; a float32 file keeps its format and compresses as before
+- **`--recompress-zip` leaves a signed or float ZIP alone**: it is the `SKIP` of an already compressed file it always was, not an `ERROR` after writing it (the new format check would refuse the rewrite)
+- **[known_issues.md](known_issues.md)** lists the signed, 32-bit integer and 16-bit float files older versions rewrote in another format, and how to find their originals in `OLD_TIFFs`
+- **The thumbnail page is checked**: with `--generate-thumbnail`, page 1 of the written file must be the reduced page (SubfileType 1, no side larger than `--thumb-size`); otherwise `ERROR (thumbnail page not as written: ...)` and the original stays
+
+For the release notes:
+- Signed-integer, 32-bit integer and 16-bit float TIFFs are refused by compress (and copy-exif `--compress-zip`): ImageMagick cannot write them back in the same sample format. Before, mode 8 replaced a signed 16-bit file with an unsigned one with an OK
+- A compressed copy with a damaged strip is an ERROR in every mode (exit 1); modes 0/9 no longer archive the original for it
+- Known issue: versions before 3.4.0-dev3 rewrote such files in another sample format with an OK; `docs/known_issues.md` says how to find their originals
+
+---
+
 ## v3.4.0-dev2
 
 Development version, not published (tag only). Audit round 36, first part: what a rewritten TIFF

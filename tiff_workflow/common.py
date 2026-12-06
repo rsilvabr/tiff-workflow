@@ -1394,9 +1394,19 @@ def page_count_error_line(pc, name, what="identify output"):
 
 
 def zip_integrity(path, timeout=30, load_factor=1.0):
-    """True only when the TIFF decodes cleanly, every pixel (`magick <file> null:`).
-    A timeout, a non-zero exit or a failure to run is False: this gate authorises
-    replacing or deleting a source."""
+    """True only when the ZIP TIFF this run wrote is whole: every Deflate strip or tile of
+    every page inflates to its end, its Adler-32 checked, to exactly the page's size
+    (`tiffraw.check_deflate`), page 0 is one of them, AND every pixel decodes (`magick <file>
+    null:`). The decode alone passed a strip damaged in its middle (audit round 37: magick
+    exits 0 with other pixels; modes 0/9 landed such a copy with an OK). A page that is not
+    Deflate is left to the decode. Anything unreadable, a timeout, a non-zero exit or a
+    failure to run is False: this gate authorises replacing or deleting a source."""
+    try:
+        deflate = tiffraw.check_deflate(path)
+    except (tiffraw.TiffRawError, OSError):
+        return False
+    if 0 not in deflate.verified:
+        return False        # the main image of a file written as ZIP is not Deflate
     timeout = _size_scaled_timeout(timeout, [path], load_factor)
     r = magick_probe([path, "null:"], timeout)
     if r.timed_out:
@@ -1460,6 +1470,37 @@ def thumb_output_matches_source(src, dst, expected_pages, timeout=30):
                       f"{magick_path_spec(dst)}[0]", "-format", "%[distortion]\n", "info:"],
                      timeout)
     return _distortion_is_zero(r)
+
+
+def thumbnail_page_problem(path, thumb_size, marked=True):
+    """"" when page 1 of a --generate-thumbnail output is the thumbnail this run wrote:
+    the file has two pages, and page 1 is no larger than `thumb_size` on either side and
+    (`marked`: the marker was written) carries SubfileType 1, REDUCEDIMAGE; else what is
+    wrong. Read with tiffraw, not through the tools that wrote it (audit round 37): until
+    then only the page COUNT and page 0 were checked, and a full-size second page passed.
+    Unreadable is a problem (fail CLOSED)."""
+    try:
+        s = tiffraw.read_structure(path)
+        if len(s.pages) != 2:
+            return f"{len(s.pages)} pages"
+        page = s.pages[1]
+        sizes = []
+        for code in (256, 257):
+            tag = page.tags.get(code)
+            vals = tiffraw.numbers(tag, s.byteorder) if tag is not None else None
+            if not vals:
+                return "page 1 has no size"
+            sizes.append(int(vals[0]))
+        if max(sizes) > thumb_size:
+            return f"page 1 is {sizes[0]}x{sizes[1]}, larger than {thumb_size}"
+        if marked:
+            tag = page.tags.get(254)
+            vals = tiffraw.numbers(tag, s.byteorder) if tag is not None else None
+            if not vals or int(vals[0]) != 1:
+                return f"page 1 SubfileType {int(vals[0]) if vals else 'absent'}, not 1"
+    except (tiffraw.TiffRawError, OSError, ValueError, TypeError, IndexError) as e:
+        return f"unreadable ({e})"
+    return ""
 
 
 def backup_tiff_metadata(src, write_dst):
@@ -2132,16 +2173,26 @@ def thumbnail_safe_source(path, timeout=30):
 
 
 _LAYOUT_LINE = re.compile(
-    r"^\[IFD(\d+)\]\s+(SamplesPerPixel|PhotometricInterpretation|ExtraSamples|BitsPerSample):"
-    r"\s*(.*?)\s*$")
+    r"^\[IFD(\d+)\]\s+(SamplesPerPixel|PhotometricInterpretation|ExtraSamples|BitsPerSample"
+    r"|SampleFormat):\s*(.*?)\s*$")
+
+
+def layout_alpha(page):
+    """The alpha field of one tiff_sample_layout page ("" = no alpha)."""
+    parts = str(page).split("/")
+    return parts[4] if len(parts) >= 5 else ""
 
 
 def tiff_sample_layout(path):
     """The sample layout of every page of a TIFF, read with exiftool, one
-    "<class>/<spp>/<bits>/<alpha>" per IFD in page order. class: gray (Photometric 0/1),
-    rgb (2, and 6 = YCbCr, which decodes to RGB), else "p<n>". alpha: the ExtraSamples
-    values that are alpha (1 associated, 2 unassociated); 0 (a scanner's IR channel) and an
-    absent tag both count as no alpha.
+    "<class>/<spp>/<bits>/<format>/<alpha>" per IFD in page order. class: gray (Photometric
+    0/1), rgb (2, and 6 = YCbCr, which decodes to RGB), else "p<n>". format: SampleFormat (1
+    unsigned, 2 signed, 3 float; absent = 1, TIFF 6.0), one number when every sample has the
+    same, else each one. alpha: the ExtraSamples values that are alpha (1 associated, 2
+    unassociated); 0 (a scanner's IR channel) and an absent tag both count as no alpha.
+    ImageMagick 7.1.2 writes a signed int16 or int8 page as unsigned, a uint32 page as
+    float and a float16 page as uint16, with the same class, samples and bits, and its own
+    compare calls most of them identical (audit round 37): the format is part of the layout.
 
     ImageMagick's TIFF writer picks the output layout from the PIXELS, not from the source
     tags: an RGB file whose every pixel has R=G=B (black-and-white film scanned in RGB) was
@@ -2158,7 +2209,8 @@ def tiff_sample_layout(path):
 #: ones the source does not have.
 _INVENTED_NAMES = tuple(dict.fromkeys(n.split(":")[1] for n in WRITER_INVENTED_TAGS))
 _FACT_TAGS = (["-IFD0:Compression", "-SamplesPerPixel#", "-PhotometricInterpretation#",
-               "-ExtraSamples#", "-BitsPerSample#", "-SubfileType#", "-IFD0:ImageWidth#",
+               "-ExtraSamples#", "-BitsPerSample#", "-SampleFormat#", "-SubfileType#",
+               "-IFD0:ImageWidth#",
                "-IFD0:ImageHeight#"] + IPTC_TIME_READ_ARGS
               + [f"-{n}#" for n in _INVENTED_NAMES])
 _COMPRESSION_LINE = re.compile(r"^\[IFD0\]\s+Compression:\s*(.*?)\s*$")
@@ -2237,10 +2289,12 @@ def _parse_layout(out, path):
             cls = "rgb"
         spp = t["SamplesPerPixel"].strip() if "SamplesPerPixel" in t else "1"
         bits = ",".join(t["BitsPerSample"].split()) if "BitsPerSample" in t else "1"
+        fmts = t["SampleFormat"].split() if "SampleFormat" in t else []
+        fmt = (fmts[0] if len(set(fmts)) == 1 else ",".join(fmts)) if fmts else "1"
         alpha = []
         if "ExtraSamples" in t:
             alpha = [v for v in t["ExtraSamples"].split() if v in ("1", "2")]
-        pages.append(f"{cls}/{spp}/{bits}/{','.join(alpha)}")
+        pages.append(f"{cls}/{spp}/{bits}/{fmt}/{','.join(alpha)}")
         i += 1
     # a gap in the IFD numbering (or no IFD0 at all) is not a layout this can vouch for
     if not pages or len(pages) != len(ifds):
@@ -2260,10 +2314,9 @@ def magick_keep_type_args(pages):
     with_alpha = 0
     associated_only = True
     for p in pages:
-        parts = str(p).split("/")
-        if parts[0] != "rgb":
+        if str(p).split("/")[0] != "rgb":
             return []
-        alpha = parts[3] if len(parts) >= 4 else ""
+        alpha = layout_alpha(p)
         if alpha:
             with_alpha += 1
             if any(a != "1" for a in alpha.split(",")):
@@ -2286,8 +2339,7 @@ def associated_alpha_rewritable(path, pages, timeout=30):
     Unreadable fails CLOSED."""
     assoc = False
     for p in pages:
-        parts = str(p).split("/")
-        if len(parts) >= 4 and "1" in parts[3].split(","):
+        if "1" in layout_alpha(p).split(","):
             assoc = True
     if not assoc:
         return True
@@ -2302,8 +2354,8 @@ def associated_alpha_rewritable(path, pages, timeout=30):
 
 def tiff_sample_layout_kept(src_pages, dst, main_page_only=False):
     """True only when `dst` has the sample layout `src_pages` describe: the same number of
-    pages and, per page, the same color class, samples per pixel, bits per sample and alpha
-    kind. `main_page_only` compares page 0 alone (the --generate-thumbnail path builds a new
+    pages and, per page, the same color class, samples per pixel, bits per sample, sample
+    format (audit round 37) and alpha kind. `main_page_only` compares page 0 alone (the --generate-thumbnail path builds a new
     page layout on purpose). Anything unreadable fails CLOSED."""
     if not src_pages:
         return False
@@ -2373,19 +2425,22 @@ def get_compression_map(paths, chunk_size=400):
 
 class RecompressFacts(NamedTuple):
     """What decides whether a ZIP TIFF is worth recompressing: page 0's predictor, bits and
-    photometric as exiftool prints the numbers ("-" when the tag is absent), and the file's LAST
-    xmpMM:History entry (its agent and parameters: the zipcheck record, zipcheck_recorded)."""
+    photometric as exiftool prints the numbers ("-" when the tag is absent), the file's LAST
+    xmpMM:History entry (its agent and parameters: the zipcheck record, zipcheck_recorded), and
+    page 0's SampleFormat ("-" absent = 1, unsigned integer)."""
     predictor: str          # 1 none, 2 horizontal, 3 floating point
     bits: str               # BitsPerSample, one number per sample: "16 16 16"
     photometric: str        # 0/1 gray, 2 RGB, ...
     last_agent: str = ""
     last_params: str = ""
+    sample_format: str = "-"    # 1 unsigned, 2 signed, 3 float; one number per sample
 
 
 #: JSON, not -T: the History is a list of structures, and a -T column joins every entry's
 #: fields with ", " -- other programs write commas in their Parameters.
 _RECOMPRESS_ARGS = ["-j", "-struct", "-IFD0:Predictor#", "-IFD0:BitsPerSample#",
-                    "-IFD0:PhotometricInterpretation#", "-XMP-xmpMM:History"]
+                    "-IFD0:PhotometricInterpretation#", "-IFD0:SampleFormat#",
+                    "-XMP-xmpMM:History"]
 
 
 def is_zip_compression(comp):
@@ -2402,7 +2457,8 @@ def _recompress_facts_of(entry):
         history = [history]
     last = history[-1] if isinstance(history, list) and history and isinstance(history[-1], dict) else {}
     return RecompressFacts(text("Predictor"), text("BitsPerSample"), text("PhotometricInterpretation"),
-                           str(last.get("SoftwareAgent") or ""), str(last.get("Parameters") or ""))
+                           str(last.get("SoftwareAgent") or ""), str(last.get("Parameters") or ""),
+                           text("SampleFormat"))
 
 
 def get_recompress_facts(paths, chunk_size=400):
@@ -2533,14 +2589,19 @@ def predictor_choice_applies(pages):
 
 def recompress_candidate(comp, facts):
     """Whether --recompress-zip rewrites a file: Deflate on page 0, no predictor, 8 or 16
-    bits in every sample, gray or RGB (the layouts compress keeps; ImageMagick adds the
-    predictor only to those). Anything else stays the SKIP of an already compressed file."""
+    bits in every sample, unsigned integers (SampleFormat absent or 1), gray or RGB (the
+    layouts compress keeps; ImageMagick adds the predictor only to those). Anything else stays
+    the SKIP of an already compressed file -- a signed or float sample included: the rewrite
+    would change its format and the layout gate would refuse it only after writing, an ERROR
+    on every run of a preset (audit round 37 checker)."""
     if not is_zip_compression(comp) or facts is None:
         return False
     if facts.predictor not in ("-", "", "1"):
         return False
     bits = facts.bits.split()
     if not bits or any(b not in ("8", "16") for b in bits):
+        return False
+    if any(f not in ("-", "1") for f in str(facts.sample_format).split()):
         return False
     return facts.photometric in ("0", "1", "2")
 

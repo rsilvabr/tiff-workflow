@@ -259,7 +259,15 @@ def check_deflate(path, chunk=1 << 20):
     stream must reach its end (zlib then checks its Adler-32) and give exactly the bytes
     the page's size says -- the last strip may hold its remaining rows or a whole strip.
     Nothing is kept in memory but one chunk. DeflateCheck(verified pages, other pages with
-    their compression code). Raises TiffRawError on the first strip that fails."""
+    their compression code). Raises TiffRawError on the first strip that fails, and on any
+    tag that does not make sense (a malformed file never escapes as another exception)."""
+    try:
+        return _check_deflate(path, chunk)
+    except (ValueError, TypeError, IndexError, KeyError, ZeroDivisionError, OverflowError) as e:
+        raise TiffRawError(f"malformed TIFF: {type(e).__name__}: {e}") from e
+
+
+def _check_deflate(path, chunk):
     s = read_structure(path)
     bo = s.byteorder
     verified, other = [], []
@@ -294,11 +302,18 @@ def _chunks(page, bo, idx):
     if len(bits) != spp:
         raise TiffRawError(f"page {idx}: {len(bits)} BitsPerSample values for {spp} samples")
     planar = (_ints(page, 284, bo, [1]) or [1])[0]
+    if w <= 0 or h <= 0:
+        raise TiffRawError(f"page {idx} is {w}x{h}")
     if 322 in page.tags:
-        tw_ = _ints(page, 322, bo)[0]
-        tl = _ints(page, 323, bo)[0]
+        tile_w = _ints(page, 322, bo)
+        tile_h = _ints(page, 323, bo)
+        if not tile_w or not tile_h or tile_w[0] <= 0 or tile_h[0] <= 0:
+            raise TiffRawError(f"page {idx}: TileWidth/TileLength missing or not positive")
+        tw_, tl = tile_w[0], tile_h[0]
         offsets = _ints(page, 324, bo)
         counts = _ints(page, 325, bo)
+        if offsets is None or counts is None:
+            raise TiffRawError(f"page {idx}: no tiles")
         across = -(-w // tw_)
         down = -(-h // tl)
         planes = spp if planar == 2 else 1

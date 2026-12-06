@@ -4,8 +4,9 @@ The bugs that changed **files the toolkit wrote**, not the ones that only stoppe
 a file or printed something wrong. For each one: which versions wrote such files, how to tell,
 and what to do. Everything else that was fixed is in [bugs_fixed.md](bugs_fixed.md).
 
-None of these changed a pixel. They are tags and metadata that a compressed file lost or gained
-next to its original.
+Most of them are tags and metadata that a compressed file lost or gained next to its original.
+One changed what the pixel values mean: a signed, 32-bit integer or 16-bit float TIFF rewritten
+in another sample format (the first entry).
 
 ## Find the files a version wrote
 
@@ -26,6 +27,34 @@ Not found this way: a file rewritten before v2.8.0, and the ZIP that `copy-exif 
 writes (it adds no history entry).
 
 ## The list, newest first
+
+### A signed, 32-bit integer or 16-bit float TIFF rewritten in another sample format -- before 3.4.0-dev3
+
+**What:** ImageMagick wrote a signed 8- or 16-bit integer TIFF (SampleFormat 2) as unsigned: the
+same bits, read as other numbers (-1 became 65535, -32768 became 32768). It wrote a 32-bit
+unsigned integer TIFF as 32-bit float, and a 16-bit float TIFF as 16-bit unsigned integers. The
+rewrite gate compared class, samples, bits and alpha, not the format, and ImageMagick's own
+`compare` said 0 for all but the float16 case, so the run said OK. Modes 0/9 archived the
+original in `OLD_TIFFs\` (the float16 copy had other pixels); mode 8, the in-place modes 2/5
+and `copy-exif --compress-zip` replaced it. A photo from a camera or a scanner is unsigned 8 or
+16 bits and was never touched by this: only files made by scientific or HDR tools are.
+**Which files:** the compressed file does not say which format it came from. Look for the
+originals in `OLD_TIFFs\` instead (in `cmd`):
+
+```
+exiftool -r -ext tif -ext tiff -if "($SampleFormat || 0) =~ /Signed/ or ($BitsPerSample =~ /^32/ and ($SampleFormat || 0) !~ /Float/) or ($BitsPerSample =~ /^16/ and ($SampleFormat || 0) =~ /Float/)" -p "$Directory/$FileName" "D:\Photos"
+```
+
+(tested on int8, int16, uint32, float16, float32 and uint16 TIFFs: it lists the first four.
+`($SampleFormat || 0)` is needed: a file without the tag fails the whole condition otherwise.)
+Each one it lists inside `OLD_TIFFs\` has a compressed copy of the same name next to the folder
+that holds other values. A file mode 8, 2/5 or copy-exif replaced has no original left to find:
+only you know whether that source was signed.
+**What to do:** keep every original the command lists (do not delete that backup) and delete the
+compressed copy next to it, or run 3.4.0-dev3 or later on the original, which refuses it with
+`ERROR (sample layout changed ...)` and leaves it as it is. Without a backup, a signed file
+written as unsigned still holds the same bits: a program that can set SampleFormat back to 2
+reads the old values again; the float16 and uint32 cases cannot be put back that way.
 
 ### Tags of a page lost: a scanner's private tags, PrintIM, Rating, a preview page's own tags -- before 3.4.0-dev2
 

@@ -392,11 +392,11 @@ Files are written to staging with UUID names, then moved to final destination af
 
 Mode 8 deletes the original TIFF after successful ZIP compression. **Mode 8 always requires a staging directory** to avoid overwriting the original before verification. If `--staging-dir` is not provided, a temporary `_cs8_<8 hex>` folder is used -- inside the input folder when there is one input root (same volume, so the final move is a rename), else under `%TEMP%` -- and you are prompted to confirm.
 
-The staged ZIP is **always verified** with `magick <file> null:` (full pixel decode) and a pixel compare before the move — including the `[no thumb]` fallback. A staged ZIP whose metadata restore failed never replaces the original: `ERROR (metadata restore failed - source preserved)` (round 28; it used to be a `WARN` with the file without EXIF moved over the original). If the integrity check fails, times out, or cannot be determined, the staged file is discarded, an error is logged (exit code 1), and the original is preserved. The error names the check that failed (since 3.4.0-dev2): `ERROR (ZIP integrity check failed - source preserved)`, `ERROR (pixel check failed - source preserved)`, `ERROR (the original is gone - source preserved)`; a file that does not carry its original's metadata never gets that far (see "What a rewritten file carries").
+The staged ZIP is **always verified** -- every Deflate strip inflated to its end with its checksum (since 3.4.0-dev3: a strip damaged in its middle still decodes), `magick <file> null:` (full pixel decode) and a pixel compare -- before the move — including the `[no thumb]` fallback. A staged ZIP whose metadata restore failed never replaces the original: `ERROR (metadata restore failed - source preserved)` (round 28; it used to be a `WARN` with the file without EXIF moved over the original). If the integrity check fails, times out, or cannot be determined, the staged file is discarded, an error is logged (exit code 1), and the original is preserved. The error names the check that failed (since 3.4.0-dev2): `ERROR (ZIP integrity check failed - source preserved)`, `ERROR (pixel check failed - source preserved)`, `ERROR (the original is gone - source preserved)`; a file that does not carry its original's metadata never gets that far (see "What a rewritten file carries").
 
 Deletion only happens if:
 1. ZIP file was created successfully in staging
-2. `magick file null:` verifies ZIP integrity
+2. the ZIP integrity check passes (every Deflate strip, then `magick file null:`), on the staged file and again on the final one
 3. File was moved successfully to the final destination
 4. Source file still exists
 

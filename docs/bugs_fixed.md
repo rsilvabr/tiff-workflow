@@ -12,6 +12,84 @@ This document tracks critical and significant bug fixes applied to the TIFF Work
 > that way now. Rounds 8-14 shipped after v2.2 and make up **v2.3**. Rounds 15-16 make up **v2.4**,
 > rounds 17-22 **v2.5**.
 
+## v3.4.0-dev3 - Audit round 37: what the gates see (R2, second part)
+
+R2 part 2 of the fixes of the full audit of 01/12/2026, items 5, 6 and 9 of section 4.2 (the
+copy proof by checksum, the sample format, the thumbnail). The plan and the final report of that
+audit were lost with the C: disk; these three items were rebuilt from the code of dev2
+(`AI_tools/261207_Opus_plan_R2p2-R3.md`, round 37) and each reproduced with a test before the fix.
+Items 7 and 10 (the `[ ]` twin, the three-state reads) are round 38.
+
+### HIGH - modes 0/9 landed a copy with a damaged Deflate strip, and archived its original, OK
+**Issue:** `tw.zip_integrity` was `magick <file> null:` alone, and modes 0/9 land the copy and
+move the original to `OLD_TIFFs/` on that gate alone. One byte flipped in the middle of a strip
+of a ZIP that magick wrote: the decode exits 0 with other pixels (libtiff stops inflating when it
+has the bytes it needs). Reproduced end to end in mode 9: `OK (Uncompressed -> ZIP)`, `1
+original(s) archived in OLD_TIFFs`, the damaged copy under the photo's name. `tiffraw.check_deflate`
+(round 36, written for this) was called by nothing. Mode 8 and the in-place swap were saved by
+their pixel gate; the check of the final file before mode 8's delete was the decode alone.
+- **Fix:** `zip_integrity` first inflates every Deflate strip or tile of every page to its end,
+  Adler-32 checked, to exactly the page's size (`tiffraw.check_deflate`), and requires page 0 to
+  be one of them; then the decode. A `TiffRawError`/`OSError` is False; a page that is not
+  Deflate is left to the decode. One function: every caller (modes 0/9 before the archive, mode
+  8 before the pixel gate and again on the final file before the delete, the in-place swap,
+  the restore after Ctrl+C) gets it unchanged. Cost: ~0.95 s per call on a 45 MP 16-bit RGB
+  (208 MB ZIP, warm cache; the decode is 1.16 s), so ~2.1 s instead of ~1.2 s; mode 8 calls it
+  twice. Not changed (the plan's recommendation, which the owner accepted on 07/12/2026):
+  `move_file_into_place` with `verify=None`
+  still compares by MD5 only when the destination exists or a delete follows (decision 9): the
+  new copy of modes 1-7 replaces nothing and its original stays.
+- **Files:** `tiff_workflow/common.py`, `tests/test_audit_round37.py`,
+  `tests/test_backend_invariants.py`
+
+### HIGH - a signed or 32-bit integer TIFF was rewritten in another sample format, mode 8 OK
+**Issue:** the sample layout the rewrite gate compares was class/samples/bits/alpha; SampleFormat
+was not read. ImageMagick 7.1.2-27 Q16-HDRI (measured, II and MM): int16 and int8 come out
+unsigned, uint32 comes out float, float16 comes out uint16 -- same class, samples and bits -- and
+its compare says AE 0 for all but float16. Mode 8 replaced a signed 16-bit file with an unsigned
+one (other values) with an OK. float32 keeps its format.
+- **Fix:** `-SampleFormat#` is read with the other facts (one exiftool read, as before) and the
+  layout is `class/spp/bits/format/alpha` (format absent = 1, TIFF 6.0; one number when every
+  sample has the same); `tiff_sample_layout_kept` compares it, so such a write is `ERROR (sample
+  layout changed: ... - output dropped, original untouched)`, in compress and copy-exif
+  `--compress-zip`. `--recompress-zip` takes only unsigned integers as candidates
+  (`RecompressFacts.sample_format`, read with the predictor): a signed or float ZIP stays the SKIP
+  of an already compressed file it always was, not an ERROR after the write (checker S-2).
+  `docs/known_issues.md` has the files the old versions wrote this way and how to find their
+  originals. `tw.layout_alpha` reads the alpha field for `magick_keep_type_args` and
+  `associated_alpha_rewritable`. The wizard's mirror (`_tiff_sample_layout`,
+  `_sample_layout_diff`, the Delete OLD_TIFFs and padded gates) reads and compares `fmt` too, the
+  padded conversion included (it changes the depth on purpose, never the format).
+- **Files:** `tiff_workflow/common.py`, `tiff_workflow/wizard.py`, `tests/test_audit_round37.py`,
+  `tests/test_backend_invariants.py`, `tests/test_round28_py_fixes.py`
+
+### MEDIUM - page 1 of a --generate-thumbnail output was never looked at
+**Issue:** with a thumbnail, the layout gate compares page 0 only, `tiff_metadata_diff` pairs
+page 0 only, and `thumb_output_matches_source` checks the page COUNT and page 0's pixels. A
+second page that is not the reduced page this run wrote -- full size, or marked PAGE -- passed.
+Reproduced: page 1 re-marked SubfileType 2 after the write, mode 8 OK.
+- **Fix:** `tw.thumbnail_page_problem(path, thumb_size, marked=)`, read with tiffraw: two
+  pages, page 1 no larger than `--thumb-size` on either side and SubfileType 1; checked right
+  after the metadata gate, before the pixel gates and any swap, in every mode, `ERROR (thumbnail
+  page not as written: <what> - output dropped, original untouched)`. When exiftool reported the
+  markers failed (the line already says `[thumb marker failed]`) only the size is checked.
+- **Files:** `tiff_workflow/common.py`, `tiff_workflow/compress_tiff_zip.py`,
+  `tests/test_audit_round37.py`, `tests/test_backend_invariants.py`
+
+### LOW - checker of round 37: a malformed tiled TIFF escaped the stream check as another exception
+**Issue:** `tiffraw._chunks` read TileWidth/TileLength without checking them: TileWidth without
+TileLength was a `TypeError`, TileWidth 0 a `ZeroDivisionError`, a TileWidth with no value an
+`IndexError` -- past `zip_integrity`'s `except`. It never accepted, but the restore after Ctrl+C
+logged `RESTORE FAILED` and left such a file in the photo's place, where dev2's decode failed and
+put the original back.
+- **Fix:** `_chunks` refuses a missing or non-positive tile size and a page of size 0 with
+  `TiffRawError`, and `check_deflate` turns any `ValueError`/`TypeError`/`IndexError`/`KeyError`/
+  `ZeroDivisionError`/`OverflowError` of a malformed file into `TiffRawError`: `zip_integrity` is
+  False, `thumbnail_page_problem` says unreadable. The wizard's `_sample_layout_diff` names a
+  missing `fmt` with `.get` instead of a `KeyError` (N-1).
+- **Files:** `tiff_workflow/tiffraw.py`, `tiff_workflow/common.py`, `tiff_workflow/wizard.py`,
+  `tests/test_backend_invariants.py`, `tests/test_round28_py_fixes.py`
+
 ## v3.4.0-dev2 - Audit round 36: what a rewritten TIFF carries (first part)
 
 R2 of the fixes of the full audit of 01/12/2026 (`AI_tools`, local: the final report and the plan

@@ -3845,12 +3845,14 @@ def _tiff_sample_layout(path) -> Optional[List[Dict]]:
       spp   -- SamplesPerPixel (absent = 1, the TIFF default),
       alpha -- the ExtraSamples values that are alpha (1 associated, 2 unassociated);
                0 (unspecified) and an absent tag are not alpha,
-      bits  -- BitsPerSample as printed (absent = "1").
+      bits  -- BitsPerSample as printed (absent = "1"),
+      fmt   -- SampleFormat as tw.tiff_sample_layout gives it (absent = "1"; audit round 37:
+               magick writes a signed int16 page as unsigned, a uint32 page as float).
     """
     try:
         r = _run_exiftool(
             ["-a", "-G1", "-s", "-s", "-n", "-SamplesPerPixel", "-PhotometricInterpretation",
-             "-ExtraSamples", "-BitsPerSample", str(path)],
+             "-ExtraSamples", "-BitsPerSample", "-SampleFormat", str(path)],
             _work_timeout(30, path), text=True,
         )
         if r.returncode != 0:
@@ -3863,7 +3865,7 @@ def _tiff_sample_layout(path) -> Optional[List[Dict]]:
         return None
     out = []
     for text in pages:
-        cls, spp, bits, alpha = text.split("/")
+        cls, spp, bits, fmt, alpha = text.split("/")
         if cls.startswith("p"):         # a Photometric the parser does not name: its number
             cls = cls[1:]
         if not cls:
@@ -3873,7 +3875,7 @@ def _tiff_sample_layout(path) -> Optional[List[Dict]]:
         except ValueError:
             return None
         out.append({"cls": cls, "spp": spp_n, "alpha": tuple(a for a in alpha.split(",") if a),
-                    "bits": " ".join(bits.split(",")) or "1"})
+                    "bits": " ".join(bits.split(",")) or "1", "fmt": fmt})
     return out
 
 
@@ -3892,8 +3894,8 @@ def _magick_keep_type_args(layout: Optional[List[Dict]]) -> List[str]:
     if not layout:
         return []
     return tw.magick_keep_type_args(
-        [f"{p['cls']}/{p['spp']}/{','.join(str(p['bits']).split())}/{','.join(p['alpha'])}"
-         for p in layout])
+        [f"{p['cls']}/{p['spp']}/{','.join(str(p['bits']).split())}/{p.get('fmt', '1')}/"
+         f"{','.join(p['alpha'])}" for p in layout])
 
 
 def _sample_layout_diff(src: Optional[List[Dict]], dst: Optional[List[Dict]],
@@ -3901,7 +3903,8 @@ def _sample_layout_diff(src: Optional[List[Dict]], dst: Optional[List[Dict]],
     """None when `dst` keeps the sample layout of `src`, else a short reason (fail closed:
     an unreadable side is a difference). `pages` = list of (src_page, dst_page) pairs to
     compare; default every page, and then the page COUNTS must match too.
-    `compare_bits` is False only for the padded 16 -> 8-bit conversion."""
+    `compare_bits` is False only for the padded 16 -> 8-bit conversion; the sample format
+    is compared either way (audit round 37)."""
     if src is None or dst is None:
         return "sample layout unreadable"
     if pages is None:
@@ -3912,10 +3915,10 @@ def _sample_layout_diff(src: Optional[List[Dict]], dst: Optional[List[Dict]],
         if sp >= len(src) or dp >= len(dst):
             return f"page {sp} missing"
         a, b = src[sp], dst[dp]
-        keys = ("cls", "spp", "alpha", "bits") if compare_bits else ("cls", "spp", "alpha")
+        keys = ("cls", "spp", "alpha", "fmt") + (("bits",) if compare_bits else ())
         for k in keys:
-            if a[k] != b[k]:
-                return f"page {sp} {k} {a[k]} -> {b[k]}"
+            if a.get(k) != b.get(k):
+                return f"page {sp} {k} {a.get(k)} -> {b.get(k)}"
     return None
 
 

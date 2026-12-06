@@ -68,7 +68,7 @@ starts it.
   `_CMDLINE_SPILL_CHARS`.
 - `tiff_workflow/tiffraw.py` -- a TIFF reader of the standard library (audit round 36): the
   main chain of IFDs and the bytes of their tags (`read_structure`, `canonical`), the Deflate
-  check of every strip (`check_deflate`), and `append_tags`, which adds tags to a file THIS run
+  check of every strip (`check_deflate`, the first half of `tw.zip_integrity` since round 37), and `append_tags`, which adds tags to a file THIS run
   wrote (a new IFD at the end, flushed, then one pointer swapped, then the file READ BACK --
   anything but "what it said plus the new tags" puts the pointer back and refuses; never an
   original; an offset tag, also one typed LONG, is in `POINTER_TAGS` and never appended). No import
@@ -159,7 +159,10 @@ starts it.
   `tiff_page_count`, `pixel_identical`, `tiff_sample_layout`,
   `backup_tiff_metadata`; in the wizard `_compare_tiff_metadata`,
   `_process_single_padded`). Ask what a gate can actually OBSERVE: a decode
-  check cannot see a missing page (round 12).
+  check cannot see a missing page (round 12), nor a Deflate strip damaged in its middle (round 37:
+  `zip_integrity` inflates every strip with tiffraw first). The sample layout includes
+  SampleFormat (`class/spp/bits/format/alpha`, round 37: magick writes int16 as uint16, uint32 as
+  float); with `--generate-thumbnail` page 1 is checked with tiffraw (`thumbnail_page_problem`).
   **The metadata gate** (audit round 36, owner's decision 45): every rewrite, in every mode, is
   compared with its source by `tw.tiff_metadata_diff` -- tiffraw for every tag of every page,
   one exiftool reading of both files for XMP/IPTC/EXIF/GPS/Interop/Photoshop -- before the pixel
