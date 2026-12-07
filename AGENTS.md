@@ -344,9 +344,17 @@ themselves had stopped running on 3.9).
   three things: it runs (the right code, hostile paths), its result lands where it
   will be read (the log is written, the summary line the grep/monitor waits for is
   there) and that result answers the question. Say what the long run is for and how
-  long it takes (from a real log, never a guess) before starting it. Long runs never
-  in parallel: they make magick time out.
-- **One suite: `python -m pytest tests`.** It drives the backends end to end
+  long it takes (from a real log, never a guess) before starting it. Two long runs
+  never side by side (two suites, a suite and the battery, or another repo's suite):
+  they make magick time out.
+- **One suite: `python -m pytest tests`, run with 8 workers and magick on one
+  thread each** (2026-12-07): in PowerShell `$env:MAGICK_THREAD_LIMIT=1;
+  $env:OMP_NUM_THREADS=1; py -3.X -m pytest tests -n 8 -q`. Measured on the owner's
+  machine (32 threads), Python 3.12: 3 min 38 s and 3 min 57 s, 2124 passed, no
+  timeout, against about 35 min in one process. Without the two variables every
+  magick takes all the cores and the workers time out. pytest-xdist (`-n`) is in
+  every Python 3.9-3.15 here; without it, drop `-n 8` and the run is serial. The
+  battery stays one process. It drives the backends end to end
   as subprocesses with real TIFFs, once per LANE (`tests/backends.py`:
   `parallel` and `sequential` -- what the two PowerShell shells were).
   `tests/test_backend_invariants.py` runs the backends' code with the tools
