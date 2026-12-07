@@ -115,6 +115,8 @@ def test_the_writes_after_magick_rewrite_the_file_once(tmp_path, monkeypatch, va
              f"Parameters=io test}}")
     carried = tw.carried_groups(tag_source, str(ref))
     raw_pages = 2 if tag_source == str(src) else 0      # the container is not read raw
+    if raw_pages:       # Make/Model first, for a maker note exiftool finds by them (round 39)
+        tw.carry_maker_note_condition(tag_source, str(ref))
     for cmd in (tw._restore_metadata_args(tag_source, str(ref), (), carried, raw_pages),
                 ["-q", "-q", "-overwrite_original"] + markers + [str(ref)],
                 ["-q", "-overwrite_original", f"-XMP-xmpMM:History+={entry}", str(ref)]):

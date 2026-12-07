@@ -134,3 +134,25 @@ def allow_read(path):
     path = Path(path)
     for target in (path.parent, path):
         subprocess.run(["icacls", str(target), "/remove:d", f"*{sid}"], capture_output=True)
+
+
+def fake_padded_metadata(monkeypatch, ct, metadata=True, markers=True, history=True, lost=(),
+                         diff=(), calls=None):
+    """The wizard's padded conversion with its metadata step replaced (audit round 39): the
+    reads, the copy (tw.finish_written_tiff) and the gate (tw.tiff_metadata_diff) of the
+    common module, which a test that fakes `subprocess.run` cannot serve. The answers are the
+    arguments; `calls` (a list) records each step's name in order."""
+    tw = ct.tw
+
+    def note(name):
+        if calls is not None:
+            calls.append(name)
+
+    monkeypatch.setattr(tw, "tiff_facts", lambda p, timeout=None: note("facts") or tw.TiffFacts(
+        "Uncompressed", None, {}, 0, 0, (), frozenset()))
+    monkeypatch.setattr(tw, "backup_tiff_metadata", lambda s, d, timeout=None: None)
+    monkeypatch.setattr(tw, "padded_sample_values", lambda s, d: note("sample_values") or ())
+    monkeypatch.setattr(tw, "subfile_marker_args", lambda s, t, timeout=30: [])
+    monkeypatch.setattr(tw, "finish_written_tiff", lambda *a, **k: note("finish") or tw.Finished(
+        metadata, markers, history, tuple(lost)))
+    monkeypatch.setattr(tw, "tiff_metadata_diff", lambda *a, **k: note("diff") or list(diff))

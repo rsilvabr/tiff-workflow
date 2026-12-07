@@ -53,6 +53,7 @@ def _fake_round28_exiftool(cmd, kwargs):
 
 
 from tiff_workflow import wizard as convert_tiff
+from tiff_workflow import common as tw  # noqa: E402
 from tiff_workflow.wizard import (
     ToolConfig,
     _compare_tiff_metadata,
@@ -62,7 +63,8 @@ from tiff_workflow.wizard import (
 )
 
 REPO = Path(__file__).resolve().parent.parent
-from backends import BACKENDS, LANES, backend_cmd, run_backend, stdin_bytes  # noqa: E402
+from backends import (BACKENDS, LANES, backend_cmd, fake_padded_metadata, run_backend,  # noqa: E402
+                      stdin_bytes)
 
 PS_SCRIPTS = list(BACKENDS)
 
@@ -678,6 +680,12 @@ class TestFailClosedGates:
     used to skip their own check when identify was unreadable and fall through to a verdict
     that permanently deleted (purge) or replaced with a lossy 16 -> 8-bit file (padded).
     """
+
+    @pytest.fixture(autouse=True)
+    def _metadata_step(self, monkeypatch):
+        """These fakes answer subprocess.run; the metadata step (tw.finish_written_tiff and
+        the gate, audit round 39) goes through tw.run_captured: answered here, all carried."""
+        fake_padded_metadata(monkeypatch, convert_tiff)
 
     @staticmethod
     def _compare_fake(dims_old=DIMS_OK, dims_new=DIMS_OK,
@@ -2680,13 +2688,15 @@ class TestPythonMagickSpec:
         assert ct._magick_spec("plain.tif") == "plain.tif"
 
     def test_safe_tag_source_containers_only_percent_names(self, tmp_path):
-        ct = convert_tiff
+        """The padded conversion's tag source is the backends' (audit round 39:
+        tw.backup_tiff_metadata; the wizard's _safe_tag_source is gone)."""
         plain = make_tiff(tmp_path / "plain.tif")
-        path, temp = ct._safe_tag_source(plain)
-        assert path == str(plain) and temp is None, "a safe name must be passed straight through"
+        out = str(tmp_path / "written.tif")
+        assert tw.backup_tiff_metadata(str(plain), out) is None, \
+            "a safe name must be passed straight through"
 
         pct = make_tiff_named(tmp_path, "50%off")
-        path, temp = ct._safe_tag_source(pct)
+        path = temp = tw.backup_tiff_metadata(str(pct), out)
         try:
             assert temp is not None and "%" not in path, "a '%' name needs a container"
             assert Path(path).exists()

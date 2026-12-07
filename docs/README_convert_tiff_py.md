@@ -190,7 +190,16 @@ Two questions narrow the search before anything is checked:
 root in every case.
 
 When padded files are found, the workflow offers to rewrite them as 8-bit ZIP (originals
-backed up to `OLD_PADDED/`). Before replacing a file, the rewrite is compared with the
+backed up to `OLD_PADDED/`). The tags are written as compress writes them (since 3.4.0-dev5:
+every tag of every page, the XMP, the exact EXIF), and before the pixels the rewrite's tags
+are read back against the original's: a difference is `FAILED: metadata not carried: ...`,
+and a tag that cannot be carried `SKIPPED: tags ... cannot be carried to the 8-bit file`; the
+original stays either way. Only the depth and the sample values that describe it may change
+(`MaxSampleValue` 65535 becomes 255). In a folder whose path has a `%`, the tags go through a
+temporary container, as in compress: a file whose IPTC was edited without updating its
+`IPTCDigest` (exiftool: "IPTCDigest is not current") is refused there (`FAILED: metadata not
+carried: the tags cannot be read (...)`); `exiftool -IPTCDigest=new <file>` brings the digest up
+to date. Before replacing a file, the rewrite is compared with the
 original pixel by pixel (`magick compare -metric AE`, page 0) and kept only when they are
 identical; a file that holds real 16-bit data is skipped with a message, never rounded down.
 Each converted file gets one new `xmpMM:History` entry (`Action=converted`,

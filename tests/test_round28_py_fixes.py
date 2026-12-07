@@ -228,8 +228,12 @@ def test_both_gates_read_the_rmse_through_one_function(tmp_path, monkeypatch):
 @requires_fixtures
 def test_padded_conversion_keeps_japanese_iptc_through_the_mie_container(tmp_path):
     f = _hostile_file(tmp_path, "50%off (2).tif", _padded_crop(NEUTRAL_RGB))
+    # -IPTCDigest=new: the Photoshop scan's digest (all zeros) no longer matches the IPTC this
+    # writes, and since audit round 39 the conversion's '%' route is compress's container,
+    # which refuses a dump that warns ("IPTCDigest is not current"): a file as Photoshop
+    # would have saved it. The real scan itself passes as it is.
     _exif_write(f, "-IPTC:CodedCharacterSet=UTF8", "-IPTC:Keywords=伊豆沼",
-                "-IPTC:Caption-Abstract=伊豆沼の夏", "-XMP-dc:Subject=伊豆沼")
+                "-IPTC:Caption-Abstract=伊豆沼の夏", "-XMP-dc:Subject=伊豆沼", "-IPTCDigest=new")
     staging = tmp_path / "staging"
     staging.mkdir()
     res = ct._process_single_padded(f, staging)
@@ -778,7 +782,8 @@ def test_basic_params_read_the_same_on_both_screens(monkeypatch, rich, workers, 
 def test_the_padded_markers_go_back_before_the_pixel_gate(tmp_path, monkeypatch):
     """v3.1 phase 6 (W-O11, the owner's choice): the page markers were written onto the 8-bit
     file AFTER the last pixel gate, and nothing read the file again. They go back first now,
-    so the gate sees the bytes that land. W-O10: their exiftool calls scale the timeout."""
+    so the gate sees the bytes that land. W-O10: the page count they need scales the timeout.
+    Since audit round 39 they are written with the metadata, by tw.finish_written_tiff."""
     from test_regression_classes import make_multipage_tiff
     (tmp_path / "plain").mkdir()                # built under a plain name, then moved (AGENTS.md)
     make_multipage_tiff(tmp_path / "plain" / "p.tif", [0, 1], padded=True)
@@ -788,18 +793,21 @@ def test_the_padded_markers_go_back_before_the_pixel_gate(tmp_path, monkeypatch)
     staging = tmp_path / "staging [x] 一時"
     staging.mkdir()
     order = []
-    real_restore, real_pixels = ct._restore_subfile_types, ct._padded_pixels_status
+    real_finish, real_pixels = ct.tw.finish_written_tiff, ct._padded_pixels_status
+    real_markers = ct.tw.subfile_marker_args
     timeouts = []
-    real_exif = ct._run_exiftool
 
-    def exif(args, timeout, text=False):
+    def markers(src, types, timeout=30):
         timeouts.append(timeout)
-        return real_exif(args, timeout, text=text)
-    monkeypatch.setattr(ct, "_restore_subfile_types",
-                        lambda a, b: order.append("markers") or real_restore(a, b))
+        return real_markers(src, types, timeout)
+
+    def finish(dst, tag_source, marks, *a, **k):
+        order.append("markers" if marks else "no markers")
+        return real_finish(dst, tag_source, marks, *a, **k)
+    monkeypatch.setattr(ct.tw, "subfile_marker_args", markers)
+    monkeypatch.setattr(ct.tw, "finish_written_tiff", finish)
     monkeypatch.setattr(ct, "_padded_pixels_status",
                         lambda a, b: order.append("pixels") or real_pixels(a, b))
-    monkeypatch.setattr(ct, "_run_exiftool", exif)
     monkeypatch.setattr(ct, "_TIMEOUT_LOAD", 3)
     res = ct._process_single_padded(src, staging)
     assert res.status == "ok", res

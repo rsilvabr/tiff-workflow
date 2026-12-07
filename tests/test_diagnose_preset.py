@@ -592,7 +592,11 @@ class TestPaddedHistory:
     def test_a_history_failure_keeps_the_original(self, tmp_path, monkeypatch):
         src = _padded(tmp_path / "photo.tif")
         before = _sha(src)
-        monkeypatch.setattr(ct, "_append_padded_history", lambda p: False)
+        real = ct.tw.finish_written_tiff      # since audit round 39 it writes the entry
+
+        def no_history(*a, **k):
+            return real(*a, **k)._replace(history=False)
+        monkeypatch.setattr(ct.tw, "finish_written_tiff", no_history)
         ct._compress_padded_files([src], tmp_path / "staging", workers=1, cfg=_cfg())
         assert _sha(src) == before
         assert not (tmp_path / "OLD_PADDED").exists()

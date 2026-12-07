@@ -97,9 +97,9 @@ starts it.
   that module too (never a backend: it reads a backend's `PARAMS` with `ast`),
   and reads the overlay with its functions; its own copies went in v3.1 phase 5.
   The wizard's own
-  TIFF helpers that remain (`_tiff_sample_layout`,
-  `_restore_subfile_types`, `_magick_spec`, ...) serve the padded conversion and
-  the purge gate and are a separate pipeline.
+  TIFF helpers that remain (`_tiff_sample_layout`, `_magick_spec`, ...) serve the padded
+  conversion and the purge gate and are a separate pipeline; the padded conversion's metadata
+  copy and gate are the common module's (`finish_written_tiff`, `tiff_metadata_diff`; round 39).
 - **A worker never logs, counts or lands a file.** `process_job` and
   `process_pair` run on pool threads: they run the tools, apply the gates to
   the file they wrote and RETURN a result. The caller's thread logs it, counts
@@ -174,9 +174,11 @@ starts it.
   one exiftool reading of both files for XMP/IPTC/EXIF/GPS/Interop/Photoshop -- before the pixel
   gates; a difference is an ERROR and the source stays. What a rewrite may change is ONE list,
   `REWRITE_MAY_CHANGE` (plus `THUMBNAIL_PAGE_MAY_CHANGE` on a page the source marks as a
-  thumbnail): a tag added to it is the owner's decision. The wizard's Delete OLD_TIFFs gate and
-  padded conversion are to use the same function and list (the plan's R3); until then they keep
-  their own checks.
+  thumbnail): a tag added to it is the owner's decision. The wizard's padded conversion uses the
+  same copy and gate since round 39, with `may_change=PADDED_MAY_CHANGE` (BitsPerSample and the
+  four sample-value tags, which `padded_sample_values` writes for 8 bits; owner's decision 3 of
+  07/12/2026) -- a tag on a may-change list must still be there. The wizard's Delete OLD_TIFFs
+  gate is to use the same function (the plan's R3b); until then it keeps its own checks.
   Since v3.1 the tool helpers (`exiftool`, `magick_run`, `ifd0_compression`,
   `tiff_sample_layout`, `backup_tiff_metadata`) RAISE `tw.ToolError` instead of
   returning `(ok, value)`; the yes/no gates still answer False. Catch
@@ -242,7 +244,9 @@ starts it.
   `finish_written_tiff`): `-tagsfromfile SRC -all:all#` (never `-all:all`: the printed value
   rounded MaxApertureValue 2.83 -> 2.8), with `--IFDn:all` for every page (exiftool trims a value
   it rewrites -- a Model padded with spaces; those tags go byte for byte through
-  `carry_missing_tags`) and `--XMP:all`/`--ICC_Profile:all`/`--IPTC:all`/`--Photoshop:all` for
+  `carry_missing_tags`, after the command -- but Make and Model go BEFORE it,
+  `carry_maker_note_condition`: exiftool writes a maker note it identifies by the Make (Canon's)
+  only into a file that already says that Make, and dropped it silently, round 39) and `--XMP:all`/`--ICC_Profile:all`/`--IPTC:all`/`--Photoshop:all` for
   each block magick carried exactly (`carried_groups`; rewritten, the XMP lost
   `crs:HealVersion`). The History entry is `+=` when the XMP is left out (`=` would replace the
   source's entries with this one) and `=` when it is copied (jxl-photo #531). The tags the
@@ -262,7 +266,7 @@ starts it.
   into `+09:00` in Japan, `-03:00` in Brazil. ImageMagick carries the IPTC block byte for byte:
   every metadata copy onto a file magick wrote leaves the five IPTC time tags out when that file
   holds them as the source (`tw.iptc_times_kept_args`, `finish_written_tiff(...,
-  src_iptc_times=)`, the wizard's `_iptc_times_kept`), and copy-exif's self-copy leaves them
+  src_iptc_times=)`, also for the wizard's padded conversion), and copy-exif's self-copy leaves them
   out. Do not "fix" a time by writing it again: `#` does not help, `-api TimeZone` neither.
 - **An exiftool struct value takes no `, { } [ ] |`** (v3.2): `-XMP-xmpMM:History={...,
   Parameters=ZIP (Deflate), recompressed}` stored `ZIP (Deflate)` and exited 0 with no warning

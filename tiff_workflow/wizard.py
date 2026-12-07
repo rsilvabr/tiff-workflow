@@ -18,7 +18,7 @@ and streaming output from the backend scripts.
 # The release, written into xmpMM:History by the padded 16 -> 8-bit conversion. Not a
 # setting: one copy, in tiff_workflow/__init__.py (tests/test_diagnose_preset.py pins it to
 # the newest docs/CHANGELOG.md section).
-from . import TOOLKIT_NAME, TOOLKIT_URL, TOOLKIT_VERSION
+from . import TOOLKIT_NAME, TOOLKIT_URL, TOOLKIT_VERSION  # noqa: F401  (TOOLKIT_URL: read here too)
 
 DEBUG_TIMING = False  # Set True to benchmark compression modes
 
@@ -1502,69 +1502,6 @@ def _magick_spec(path) -> str:
     return s.replace("%", "%%")
 
 
-def _safe_tag_source(path: Path):
-    """Return (source_for_tagsfromfile, temp_to_delete_or_None) for `path`.
-
-    exiftool expands printf-style filename format codes in the `-tagsfromfile` ARGUMENT, so
-    `50%off.tif` is read as `50ff.tif` -- and exiftool STILL EXITS 0, so a returncode check
-    passes while nothing was copied. Doubling the '%' does not escape it. The fix is to hand
-    exiftool a name without one: park the tags in a temp MIE container first, exactly like
-    backup_tiff_metadata does in the backends. The source FILE OPERAND is not
-    format-expanded, only the -tagsfromfile argument is, so dumping FROM the '%' name works.
-
-    Returns (None, None) when the container was needed but could not be written -- callers
-    must treat that as a failure, never as "copy from the original name".
-    """
-    if "%" not in str(path):
-        return str(path), None
-    # `-o` is format-expanded too: the first folder without a '%' in its path -- the temp
-    # folder, else the photo's own (tw.metadata_container_path; audit round 34).
-    try:
-        tmp = tw.metadata_container_path(path)
-    except tw.ToolError:
-        return None, None
-    try:
-        # audit round 28: the container does not carry IPTC:CodedCharacterSet unless it is
-        # copied by name; without it UTF-8 IPTC text (伊豆沼) was stored as Latin '???'.
-        # A redirect copies it only when the source has one (no IPTC block is invented).
-        r = _run_exiftool(["-q", "-q", "-all:all",
-                           "-IPTC:CodedCharacterSet<IPTC:CodedCharacterSet",
-                           "-o", tmp, str(path)],
-                          _work_timeout(60, path))
-        if r.returncode != 0 or not Path(tmp).exists():
-            Path(tmp).unlink(missing_ok=True)
-            return None, None
-    except Exception:
-        Path(tmp).unlink(missing_ok=True)
-        return None, None
-    return tmp, tmp
-
-
-def _iptc_times_of(path) -> Optional[tuple]:
-    """The IPTC times of `path` (tw.parse_iptc_times), read through this wizard's own exiftool
-    runner; None when exiftool fails."""
-    try:
-        r = _run_exiftool(["-a", "-G1", "-s", "-s"] + tw.IPTC_TIME_READ_ARGS + [str(path)],
-                          _work_timeout(30, path), text=True)
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    if r.returncode != 0:
-        return None
-    return tw.parse_iptc_times(r.stdout or "")
-
-
-def _iptc_times_kept(src, written) -> List[str]:
-    """The exclusions that keep the IPTC times of `written` -- the copy magick just made of
-    `src`, carrying its IPTC block byte for byte -- as `src` had them: rewritten by the
-    metadata copy, a time without a zone gets the computer's zone (audit round 32; the backends'
-    rule, tw.iptc_times_kept_args). [] -- copied as before, never lost -- when either file
-    cannot be read or the times differ."""
-    src_times, written_times = _iptc_times_of(src), _iptc_times_of(written)
-    if src_times is None or written_times is None:
-        return []
-    return tw.iptc_times_kept_args(src_times, written_times)
-
-
 def _file_digest(path: Path) -> str:
     """SHA-256 of a file, streamed so large TIFF sidecars do not land in memory."""
     h = hashlib.sha256()
@@ -2916,7 +2853,7 @@ def _tiff_metadata_signature(path) -> Optional[Dict]:
     audit round 16: the purge verified PIXELS only, so a conversion that dropped
     metadata (a lost per-page SubfileType, an EXIF block or ICC profile that never
     landed) purged the last good backup. Captured per file:
-      - per-IFD SubfileType (same exiftool command and parse as _restore_subfile_types),
+      - per-IFD SubfileType (exiftool -n, parsed by tw._parse_subfile_types),
       - EXIF PRESENCE per page (whether a page's IFD carries any non-structural tag),
         plus presence of non-IFD metadata groups file-wide. Identity is impossible
         here: a bare `magick -compress zip` rewrites IFD0 and does not carry user EXIF
@@ -3815,52 +3752,6 @@ def _tiff_page_count(path) -> Optional[int]:
         return None
 
 
-def _restore_subfile_types(src_path, dst_path) -> bool:
-    """Re-apply the source per-page SubfileType markers to a magick-written TIFF.
-
-    Python mirror of Restore-TiffSubfileTypes: `-depth 8` rewrites every page and drops the
-    tag, so a Capture One thumbnail came back stamped PAGE. This was the only rewrite path
-    in the project without the restore.
-
-    Markers are read with exiftool, NOT with `magick %[tiff:subfiletype]`. That property
-    prints an EMPTY string both when the tag is ABSENT and when it is an explicit 0
-    ("full-resolution image"), so a source carrying an explicit 0 -- every scanner TIFF does
-    -- had the tag DELETED from the output instead of preserved; and the symbolic names only
-    covered four values, so anything else silently became "no tag". exiftool prints one line
-    per IFD that really has the tag, with its numeric value, which tells the cases apart.
-    The backends' marker restore (tw.subfile_marker_args) was fixed for exactly this; this copy had been
-    left behind.
-    """
-    try:
-        r = _run_exiftool(
-            ["-a", "-G1", "-s", "-s", "-n", "-SubfileType", str(src_path)],
-            _work_timeout(30, src_path), text=True,
-        )
-        if r.returncode != 0:
-            return False
-    except Exception:
-        return False
-
-    src_types = tw._parse_subfile_types(r.stdout or "")
-
-    pages = _tiff_page_count(src_path)
-    if pages is None:
-        return False
-    # Single-page sources need no restore: magick only stamps PAGE when it writes a
-    # multi-page file, and an absent NewSubfileType means 0 per the TIFF spec anyway.
-    tags = tw.subfile_marker_list(pages, src_types)
-    if not tags:
-        return True
-    try:
-        r = _run_exiftool(
-            ["-q", "-q", "-overwrite_original"] + tags + [str(dst_path)],
-            _work_timeout(30, dst_path),
-        )
-        return r.returncode == 0
-    except Exception:
-        return False
-
-
 def _tiff_sample_layout(path) -> Optional[List[Dict]]:
     """Per-page sample layout of a TIFF, or None when it cannot be read (fail closed).
 
@@ -3954,48 +3845,10 @@ def _sample_layout_diff(src: Optional[List[Dict]], dst: Optional[List[Dict]],
     return None
 
 
-def _exiftool_copy_failed(stderr: str) -> bool:
-    """True when exiftool's stderr says tags were NOT (fully) written.
-
-    audit round 16: the padded-compress gate checked only `returncode == 0` plus
-    "Error opening file", but exiftool exits 0 with WARNINGS on a partial copy
-    ("Warning: Sorry, ... not written", "Warning: Can't ...") -- and this gate
-    authorises replacing the original with a LOSSY 8-bit rewrite. Benign per-tag
-    chatter (scanner files emit plenty) still passes: only warnings that say a tag
-    could not be written fail the copy.
-    """
-    for line in (stderr or "").splitlines():
-        low = line.strip().lower()
-        if "error opening file" in low:
-            return True
-        if "warning:" in low and any(k in low for k in ("sorry", "not written", "can't")):
-            return True
-    return False
-
-
-def _padded_history_arg() -> str:
-    """The exiftool assignment that appends this conversion to xmpMM:History, in the
-    format jxl-photo writes: Action, When, SoftwareAgent (tool, version, link),
-    Parameters. Earlier entries (Capture One, ...) are kept. Values are kept free of
-    the struct syntax characters (, { } [ ] |) instead of escaping them."""
-    when = datetime.now().astimezone().isoformat(timespec="seconds")
-    agent = f"{TOOLKIT_NAME} {TOOLKIT_VERSION} ({TOOLKIT_URL})"
-    params = "convert_tiff: 16-bit padded -> 8-bit ZIP (pixel-identical)"
-    return ("-XMP-xmpMM:History+={Action=converted,When=" + when
-            + ",SoftwareAgent=" + agent + ",Parameters=" + params + "}")
-
-
-def _append_padded_history(path: Path) -> bool:
-    """Append the conversion's History entry to `path` (the staged 8-bit file). A
-    SEPARATE exiftool call on purpose: in the same call as `-tagsfromfile -all:all`, a
-    `+=` makes exiftool ADD the copied History to the one magick carried over, doubling
-    every earlier entry (jxl-photo #531). False when it could not be written."""
-    try:
-        r = _run_exiftool(["-q", "-overwrite_original", _padded_history_arg(),
-                           str(path)], _work_timeout(30, path), text=True)
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    return r.returncode == 0 and not _exiftool_copy_failed(r.stderr)
+#: The Parameters of the conversion's xmpMM:History entry (tw.finish_written_tiff writes it, with
+#: the SoftwareAgent "tiff-workflow <version> (<url>)"). The same text since v2.7: the filter of
+#: docs/known_issues.md finds the files a version converted by it. No , { } [ ] | in it.
+_PADDED_HISTORY = "convert_tiff: 16-bit padded -> 8-bit ZIP (pixel-identical)"
 
 
 @_scoped_magick_aliases
@@ -4089,53 +3942,49 @@ def _process_single_padded(tiff_path, staging) -> PaddedResult:
             status = "magick_error"
             return res(status)
 
-        # A '%' in the name makes exiftool read a DIFFERENT file for -tagsfromfile and still
-        # exit 0, so `exif_ok` was true while nothing had been copied -- and this path replaces
-        # the original with a LOSSY 8-bit conversion. See _safe_tag_source.
-        tag_source, tag_temp = _safe_tag_source(tiff_path)
-        try:
-            if tag_source is None:
-                exif_ok = False
-            else:
-                exif_result = _run_exiftool(
-                    ["-q", "-overwrite_original",
-                     "-tagsfromfile", tag_source, "-all:all"]
-                    # audit round 32: the IPTC times magick carried stay as they were
-                    + _iptc_times_kept(tiff_path, tmp8)
-                    + [  # audit round 28: -all:all does not copy IPTC:CodedCharacterSet, so
-                         # UTF-8 IPTC (伊豆沼) was re-encoded as Latin and came back '???'.
-                        "-IPTC:CodedCharacterSet<IPTC:CodedCharacterSet", "-unsafe",
-                        "--Compression", "--BitsPerSample", "--SampleFormat",
-                        str(tmp8)],
-                    _work_timeout(30, tiff_path), text=True
-                )
-                # ONE -q above, not two: the second suppresses warnings, and an unreadable
-                # tagsfromfile source is only ever reported as a warning (exit stays 0).
-                # audit round 16: exit-0 partial copies are caught by _exiftool_copy_failed.
-                exif_ok = (exif_result.returncode == 0
-                           and not _exiftool_copy_failed(exif_result.stderr))
-        except (FileNotFoundError, subprocess.TimeoutExpired):
-            exif_ok = False
-        finally:
-            if tag_temp:
-                Path(tag_temp).unlink(missing_ok=True)
-
-        # The only record that this file held 16-bit samples before. Not written means
-        # the metadata is not what was planned: the file is treated like a failed EXIF
-        # copy (original preserved).
-        if exif_ok:
-            exif_ok = _append_padded_history(tmp8)
-
-        # magick drops the per-page SubfileType markers on rewrite, so a Capture One
-        # thumbnail came back stamped PAGE and stopped being recognised as a thumbnail by
-        # safe_mode and --skip-compressed-with-thumb on later runs. The
-        # backends all restore them; this path was the only one that did not.
-        # The restore runs AFTER the integrity gate below: an unreadable page count must
-        # surface as page_count_mismatch from the gate, not as a restore failure.
-
         if not tmp8.exists():
             status = "missing"
             return res(status)
+
+        # audit round 39 (R3a): the metadata goes through the compress rewrite's own path,
+        # tw.finish_written_tiff -- by value, the blocks magick carried exactly left as they are
+        # (crs:HealVersion), the page tags byte for byte (a scanner's private tags), the tags the
+        # writers invented deleted, the page markers and the History entry in the SAME command.
+        # The '%' route is tw.backup_tiff_metadata's container. Until dev4 an `-all:all` copy of
+        # its own lost all of that, and this file REPLACES its original.
+        # Every exiftool call of the step has a size-scaled timeout, as dev4's had (a hung
+        # exiftool is a failed step, never a worker stuck without a message; round 39, N-1).
+        exif_timeout = _work_timeout(60, tiff_path)
+        try:
+            facts = tw.tiff_facts(str(tiff_path), timeout=exif_timeout)
+            meta = tw.backup_tiff_metadata(str(tiff_path), str(tmp8), timeout=exif_timeout)
+        except tw.ToolError as e:
+            status = "metadata_not_carried"
+            return res(status, f"the tags cannot be read ({tw.one_line(str(e))[:200]})")
+        try:
+            # Min/MaxSampleValue written for 8 bits first, so the 16-bit values are not carried
+            lost = tw.padded_sample_values(str(tiff_path), str(tmp8))
+            # magick drops the per-page SubfileType markers on rewrite (a Capture One thumbnail
+            # came back stamped PAGE). None = the source's page count unreadable: the markers
+            # count as failed, which the gates below report after the page-count gate.
+            markers = tw.subfile_marker_args(str(tiff_path), facts.subfile_types,
+                                             _work_timeout(30, tiff_path))
+            done = tw.finish_written_tiff(str(tmp8), meta or str(tiff_path), markers,
+                                          _PADDED_HISTORY, src_iptc_times=facts.iptc_times,
+                                          src=str(tiff_path), src_present=facts.present,
+                                          timeout=exif_timeout)
+        finally:
+            tw.remove_quietly(meta)
+        # The History entry is the only record that this file held 16-bit samples: not
+        # written = treated like a failed copy (original preserved).
+        exif_ok = done.metadata and done.history
+        # A tag that cannot be carried: refused, never written without it -- the conversion
+        # replaces the original (decision 46, mode 8's rule). Not when the copy itself failed:
+        # the metadata gate below then says so (compress does the same).
+        lost = tuple(sorted(set(lost) | set(done.lost)))
+        if lost and done.metadata:
+            status = "tags_not_carried"
+            return res(status, " ".join(str(c) for c in lost))
 
         # Integrity check: ensure the compressed file decodes and dimensions match
         try:
@@ -4175,15 +4024,26 @@ def _process_single_padded(tiff_path, staging) -> PaddedResult:
                 status = "layout_changed"
                 return res(status)
 
-            # The page markers go back BEFORE the pixel gate, so the gate reads the file exactly
-            # as it will land (v3.1 phase 6, W-O11, the owner's choice; compress does the same
-            # since phase 4, copy_exif since audit round 29). audit round 16: a False return is
-            # a refusal (WARN, original kept),
-            # never ignored. After the page-count and layout checks, so an unreadable layout
-            # still surfaces as their own status.
-            if not _restore_subfile_types(tiff_path, tmp8):
+            # The page markers went back with the metadata (above), BEFORE the pixel gate, so the
+            # gates read the file exactly as it will land (v3.1 phase 6, W-O11). audit round 16:
+            # markers that could not be written are a refusal (WARN, original kept). Reported
+            # after the page-count and layout checks, so an unreadable page count surfaces as
+            # their own status.
+            if not done.markers:
                 status = "subfile_restore_failed"
                 return res(status)
+
+            # The metadata gate (audit round 39; compress's since round 36, decision 45): the
+            # 8-bit file read back by an independent reader against the original -- every tag
+            # of every page, every XMP/IPTC/EXIF/GPS/Photoshop/maker-note value. What the conversion may
+            # change is REWRITE_MAY_CHANGE + PADDED_MAY_CHANGE (owner's decision 3, 07/12/2026).
+            # Before the pixel gate and long before the swap: a difference keeps the original.
+            diff = tw.tiff_metadata_diff(str(tiff_path), str(tmp8),
+                                         may_change=tw.PADDED_MAY_CHANGE, timeout=exif_timeout)
+            if diff:
+                status = "metadata_not_carried"
+                why = "" if done.metadata else "metadata restore failed - "
+                return res(status, why + diff[0])
 
             # The 8-bit rewrite must hold exactly the pixels of the original. Nothing above
             # looks at pixels: the verdict that called the file "padded" may be a cached one
@@ -4315,7 +4175,7 @@ _PADDED_FAILED_STATUSES = ("magick_not_found", "error", "magick_error", "missing
                            "page_layout_unreadable", "subfile_restore_failed",
                            "integrity_error", "dimension_mismatch", "dimension_unreadable",
                            "page_count_mismatch", "pixel_compare_failed",
-                           "layout_unreadable", "layout_changed")
+                           "layout_unreadable", "layout_changed", "metadata_not_carried")
 
 
 def _padded_outcome(status: str, error: Optional[str]) -> Optional[Tuple[str, str]]:
@@ -4337,12 +4197,19 @@ def _padded_outcome(status: str, error: Optional[str]) -> Optional[Tuple[str, st
                   else "page layout unreadable")
         return f"    SKIPPED: {reason} -- original preserved", "yellow"
     if status == "subfile_restore_failed":
-        # audit round 16: _restore_subfile_types said the markers could not be
+        # audit round 16: the page markers could not be
         # restored, so the rewrite's metadata is not trustworthy -- degraded, not OK.
         return "    WARN: could not restore per-page SubfileType markers -- original preserved", "yellow"
     if status == "pixel_mismatch":
         return ("    SKIPPED: the 8-bit version is not pixel-identical -- this file holds "
                 "real 16-bit data; original preserved", "yellow")
+    # audit round 39: the metadata gate (compress's ERROR (metadata not carried ...)) and the
+    # tags nothing can carry (compress's SKIP (private tags ... would be lost))
+    if status == "metadata_not_carried":
+        return f"    FAILED: metadata not carried: {error} -- original preserved", "red"
+    if status == "tags_not_carried":
+        return (f"    SKIPPED: tags {error} cannot be carried to the 8-bit file -- original "
+                "preserved", "yellow")
     if status in ("integrity_error", "dimension_mismatch",
                   "dimension_unreadable", "page_count_mismatch",
                   "pixel_compare_failed", "layout_unreadable", "layout_changed"):

@@ -12,6 +12,94 @@ This document tracks critical and significant bug fixes applied to the TIFF Work
 > that way now. Rounds 8-14 shipped after v2.2 and make up **v2.3**. Rounds 15-16 make up **v2.4**,
 > rounds 17-22 **v2.5**.
 
+## v3.4.0-dev5 - Audit round 39: the padded conversion through the compress rewrite (R3a)
+
+The first half of R3 of the full audit of 01/12/2026 ("the wizard's Delete OLD_TIFFs gate and
+padded conversion are to use the same function and list"), rebuilt from the code of dev4
+(`AI_tools/261207_Opus_plan_R2p2-R3.md`, round 39; the audit's own findings were lost).
+Reproduced with the real tools (ImageMagick 7.1.2-27, exiftool 13.59) on a padded scan in a
+hostile folder and proved failing on the code of dev4.
+
+### HIGH - the padded conversion lost tags and replaced the original anyway
+**Issue:** `_process_single_padded` (16-bit padded -> 8-bit ZIP; the 8-bit file takes the
+original's place, the original goes to `OLD_PADDED/`) copied the tags with an exiftool command
+of its own, `-tagsfromfile SRC -all:all`, and checked dimensions, pages, layout and pixels --
+never the tags. Round 36 had fixed exactly this copy in compress (F2-1-01, -02, -05, -06); the
+padded path kept the old one. On a padded scan the 8-bit file lost SilverFast's 35244,
+`MinSampleValue`/`MaxSampleValue` and every retouch area's `crs:HealVersion` (the XMP rewritten
+from its printed values), had `MaxApertureValue` 2.8 for 2.8284, and gained sRGB's
+`PrimaryChromaticities`/`WhitePoint` next to a ProPhoto profile -- and the run said OK.
+- **Fix:** the conversion writes its tags with `tw.finish_written_tiff`, as compress does: by
+  value, each block magick carried exactly left out (`carried_groups`), the page tags byte for
+  byte (`carry_missing_tags`), the WRITER_INVENTED_TAGS the source lacks deleted, the page markers
+  and the History entry in the same command (`+=` after the source's entries; the same Parameters
+  text as before). The `%` route is `tw.backup_tiff_metadata`'s container. Then, after the
+  dimension, page-count and layout checks and BEFORE the pixel gate, `tw.tiff_metadata_diff(src,
+  tmp8, may_change=tw.PADDED_MAY_CHANGE)`: a difference is the new status `metadata_not_carried`
+  (`FAILED: metadata not carried: <first difference> -- original preserved`, listed as failed).
+  A tag nothing can carry (`Finished.lost`: a type-13 tag, a BigTIFF) is `tags_not_carried`
+  (`SKIPPED: tags <codes> cannot be carried to the 8-bit file -- original preserved`), never a
+  file written without it: the conversion replaces the original (mode 8's rule, decision 46).
+  The swap (`_land_padded_conversion`) is unchanged.
+- **What it may change** (owner's decision 3, 07/12/2026): `PADDED_MAY_CHANGE = {258, 280, 281,
+  340, 341}` (BitsPerSample, Min/MaxSampleValue, SMin/SMaxSampleValue) in `common.py` next to
+  `REWRITE_MAY_CHANGE`, passed as the new `may_change=` of `tw.tiff_metadata_diff`; no other
+  place lists them. A tag on that list must still be there: `tw.padded_sample_values` writes the
+  four sample-value tags of a page that went from 16 to 8 bits as v * 255 / 65535 (65535 -> 255)
+  before the copy -- magick writes none, and carried as they are the 8-bit file would say its
+  samples reach 65535; one it cannot write (a type other than BYTE/SHORT/LONG) is
+  `tags_not_carried`.
+- **Timeouts:** every exiftool call of the step has a size-scaled timeout (`timeout=` of
+  `tw.tiff_facts`, `backup_tiff_metadata`, `finish_written_tiff`, `tiff_metadata_diff`, new and
+  optional; dev4's own commands had one): a hung exiftool is `metadata_not_carried`, never a
+  worker stuck without a message. Without a timeout the call is the same as before (compress).
+- **The `%` route** reads the tags through `tw.backup_tiff_metadata`'s container, whose rule is
+  compress's: a warning of the dump refuses the file, `[minor]` ones excepted -- an IPTC block
+  edited without updating its `IPTCDigest` ("IPTCDigest is not current") is now `FAILED:
+  metadata not carried: the tags cannot be read (...)` in a folder with `%`; dev4 converted it.
+- **Gone from the wizard** (their only caller was this copy): `_safe_tag_source`,
+  `_iptc_times_of`/`_iptc_times_kept`, `_restore_subfile_types`, `_exiftool_copy_failed`,
+  `_padded_history_arg`/`_append_padded_history`. Their rules live on in the common module
+  (`metadata_container_path`, `iptc_times_kept_args`, `subfile_marker_args`, `_metadata_restored`,
+  `_history_assignment`); a copy exiftool only warned about ("Sorry, ... isn't writable") is
+  held by the comparator: what it did not write is a difference.
+- **Files:** `tiff_workflow/common.py`, `tiff_workflow/wizard.py`, `docs/known_issues.md` (the
+  files earlier versions converted, decision 47)
+
+### HIGH - a maker note identified by the Make was dropped (compress since 3.4.0-dev2; the conversion with this fix)
+**Issue** (found by the round's second reader, Fable, and confirmed): the copy of
+`tw.finish_written_tiff` leaves the page tags out (`--IFD0:all`; they are appended byte for
+byte afterwards, round 36). magick writes no Make, so when exiftool wrote the EXIF the written
+file had none, and a maker note exiftool identifies by `$$self{Make}` (Canon's; some Minolta,
+Kodak, Casio, Ricoh, Samsung) was left out with exit 0 and no warning. The comparator did not
+read maker notes (`_DIFF_GROUPS`), so compress mode 1 wrote `ZIP\` without Canon's MakerNote and
+said OK (measured on dev4), and the padded conversion of this round did the same and replaced
+the original. dev4's padded conversion kept it (its own `-all:all` copy took the Make too).
+Header-identified notes (Nikon type 2, Fujifilm, Olympus) were not affected.
+- **Fix:** `tw.carry_maker_note_condition(src, dst)` appends the source's Make and Model (271,
+  272) byte for byte to page 0 of the written file BEFORE the exiftool command (when the page
+  tags go raw); `carry_missing_tags` then finds them there. `tw.tiff_metadata_diff` reads with
+  `-G0:1` and compares `MakerNotes:<maker>:<tag>` too: a maker note lost is a difference, in
+  compress, copy-exif and the conversion.
+- **The keys of the `-G0:1` reading** (the round's checker, B-1, before the tag): exiftool
+  writes ONE group when both families have the same name (`IPTC:Keywords`,
+  `Photoshop:XResolution`). The first `_diff_keys` cut the first part of every key, so those
+  became `Keywords`/`XResolution`, outside `_DIFF_GROUPS`, and every gate passed a changed IPTC
+  caption or Photoshop resolution. A key keeps its group when it has only two parts; a test
+  changes one value in each group of `_DIFF_GROUPS` (`test_audit_round39.py`).
+- **A maker note's file offsets** (the checker's S-1; owner's decision 7, 07/12/2026): with
+  maker notes compared, every Nikon, Pentax, Olympus, Casio or Ricoh note with a
+  `PreviewImageStart` was refused (compress `ERROR`, the conversion `FAILED`) -- the value is
+  where the preview starts in the FILE, and exiftool corrects it on every rewrite (3920 -> 6786).
+  `MAKER_NOTE_OFFSET_TAGS` (`PreviewImageStart`, `ThumbnailOffset`, `JpgFromRawStart`,
+  `OtherImageStart`), one named list in `common.py` next to `PADDED_MAY_CHANGE`: under
+  `MakerNotes:` these are held to presence only (one lost is still a difference); every other
+  maker-note value must be equal. A preview that sits outside the maker note is not copied by
+  exiftool at all (with or without `#`; dev4's `-all:all` lost it silently too): its
+  `PreviewImageLength` comes back 0, a difference -- the file is refused, never written without it.
+- **Files:** `tiff_workflow/common.py`, `docs/known_issues.md` (the files compress 3.4.0-dev2 to
+  dev4 wrote: a filter on the History and the Make)
+
 ## v3.4.0-dev4 - Audit round 38: three-state reads, and the `[ ]` twin (R2, second part)
 
 Items 10 and 7 of section 4.2 of the full audit of 01/12/2026 (the three-state reads, the `[ ]`

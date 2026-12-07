@@ -32,6 +32,7 @@ import math
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -1180,7 +1181,13 @@ def magick_run(args):
     return text
 
 
-def exiftool(args, merge_stderr=False, check=True):
+def _timeout_arg(timeout):
+    """The `timeout=` to pass on: none when the caller gave none, so a call without a timeout
+    is the same call as before it existed (round 39: the padded conversion passes one)."""
+    return {"timeout": timeout} if timeout else {}
+
+
+def exiftool(args, merge_stderr=False, check=True, timeout=None):
     """exiftool with its arguments in a UTF-8 argfile read on STDIN (`-@ -`), one argument
     per line, `-charset filename=utf8` first: its output text. exiftool reads its command
     line in the ANSI code page -- a name outside it could not be opened, and neither could
@@ -1189,8 +1196,10 @@ def exiftool(args, merge_stderr=False, check=True):
 
     Raises ToolError when exiftool cannot be started (exit_code -1) and, with `check`, when
     it exits non-zero (the output in the exception). `check=False` is for a batch read
-    whose output is used even when one file of the batch could not be read."""
-    rc, out, err = _exiftool_process(["-charset", "filename=utf8"] + [str(a) for a in args])
+    whose output is used even when one file of the batch could not be read. `timeout`
+    (seconds): exiftool is killed after it and ToolError raised."""
+    rc, out, err = _exiftool_process(["-charset", "filename=utf8"] + [str(a) for a in args],
+                                     timeout)
     text = _text(out)
     if merge_stderr:
         text += _text(err)
@@ -1199,12 +1208,16 @@ def exiftool(args, merge_stderr=False, check=True):
     return text
 
 
-def _exiftool_process(arg_lines):
+def _exiftool_process(arg_lines, timeout=None):
     """One exiftool process, its arguments on stdin (`-@ -`, UTF-8, one per line): (exit
-    code, stdout bytes, stderr bytes). Raises ToolError when it cannot be started."""
+    code, stdout bytes, stderr bytes). Raises ToolError when it cannot be started, or when
+    `timeout` seconds pass (it is killed first)."""
     data = ("\n".join(arg_lines) + "\n").encode("utf-8")
     try:
-        return run_captured([find_tool("exiftool") or "exiftool", "-@", "-"], input=data)
+        return run_captured([find_tool("exiftool") or "exiftool", "-@", "-"], timeout=timeout,
+                            input=data)
+    except subprocess.TimeoutExpired as e:
+        raise ToolError(f"exiftool did not finish in {timeout:.0f} s", "", -1) from e
     except OSError as e:
         raise ToolError(f"exiftool could not be started: {e}", str(e), -1) from e
 
@@ -1214,7 +1227,7 @@ class ExifResult(NamedTuple):
     output: str        # what the command printed, stdout then stderr
 
 
-def exiftool_commands(commands):
+def exiftool_commands(commands, timeout=None):
     """Several exiftool commands in ONE process (`-execute`), each with its own exit status
     and output: [ExifResult] in command order. Starting exiftool costs ~0.15 s; a file's
     writes after a conversion are three commands that used to start it three times.
@@ -1223,7 +1236,7 @@ def exiftool_commands(commands):
     later), on stdout and on stderr: what a command printed is what came before its marker
     and after the previous one, so the 'Error opening file' of one command is never read as
     another's. FAIL-CLOSED: a marker that is missing, or carries no number, gives status -1.
-    Raises ToolError when exiftool cannot be started."""
+    Raises ToolError when exiftool cannot be started or `timeout` seconds pass."""
     tag = "{tw" + uuid.uuid4().hex[:12]
     lines = []
     for i, cmd in enumerate(commands):
@@ -1232,7 +1245,7 @@ def exiftool_commands(commands):
         marker = f"{tag} {i} " + "${status}}"
         lines += (["-charset", "filename=utf8"] + [str(a) for a in cmd]
                   + ["-echo3", marker, "-echo4", marker])
-    _rc, out, err = _exiftool_process(lines)
+    _rc, out, err = _exiftool_process(lines, timeout)
     streams = [_split_by_marker(_text(out), tag, len(commands)),
                _split_by_marker(_text(err), tag, len(commands))]
     results = []
@@ -1504,7 +1517,7 @@ def thumbnail_page_problem(path, thumb_size, marked=True):
     return ""
 
 
-def backup_tiff_metadata(src, write_dst):
+def backup_tiff_metadata(src, write_dst, timeout=None):
     """Park the metadata of `src` in a temp MIE container when `src` cannot be the
     `-tagsfromfile` source itself. Returns the container's path, or None when `src` can be
     the source itself.
@@ -1534,7 +1547,7 @@ def backup_tiff_metadata(src, write_dst):
     try:
         out = exiftool(["-q", "-all:all#", "-unsafe", "-ExifIFD:Padding",
                         "-IPTC:CodedCharacterSet<IPTC:CodedCharacterSet", "-o", meta, src],
-                       merge_stderr=True)
+                       merge_stderr=True, **_timeout_arg(timeout))
     except ToolError:
         # a failed dump can leave a PARTIAL container behind
         remove_quietly(meta)
@@ -1576,9 +1589,10 @@ def parse_iptc_times(out):
     return tuple(sorted(found.items()))
 
 
-def iptc_times(path):
+def iptc_times(path, timeout=None):
     """The IPTC times of `path` (parse_iptc_times). Raises ToolError when exiftool fails."""
-    return parse_iptc_times(exiftool(["-a", "-G1", "-s", "-s"] + IPTC_TIME_READ_ARGS + [path]))
+    return parse_iptc_times(exiftool(["-a", "-G1", "-s", "-s"] + IPTC_TIME_READ_ARGS + [path],
+                                     **_timeout_arg(timeout)))
 
 
 def iptc_times_kept_args(src_times, dst_times):
@@ -1731,6 +1745,21 @@ REWRITE_MAY_CHANGE = STRUCTURAL_TAGS | frozenset({
 #: On a thumbnail page (a page the source marks REDUCEDIMAGE): ImageMagick adds 72 dpi and
 #: Orientation 1 to a page that had none, and a camera's thumbnail page never had them.
 THUMBNAIL_PAGE_MAY_CHANGE = frozenset({274, 282, 283, 296})
+#: What the wizard's padded conversion (16-bit padded -> 8-bit) may change besides
+#: REWRITE_MAY_CHANGE (audit round 39, owner's decision 3 of 07/12/2026): the depth on purpose
+#: (BitsPerSample) and the sample values that describe it -- Min/MaxSampleValue,
+#: SMin/SMaxSampleValue, written for 8 bits (padded_sample_values). Passed to
+#: tiff_metadata_diff as `may_change`; no other place lists them.
+PADDED_MAY_CHANGE = frozenset({258, 280, 281, 340, 341})
+
+#: Maker-note tags whose value is a FILE OFFSET (where a preview or thumbnail starts):
+#: exiftool moves the data and corrects the offset on any rewrite, so it never comes back the
+#: same (Nikon's PreviewImageStart 3920 -> 6786, measured on Nikon, Pentax, Olympus, Casio and
+#: Ricoh notes). tiff_metadata_diff holds them to PRESENCE only -- a lost one is still a
+#: difference; every other maker-note value must be equal. Owner's decision 7 (07/12/2026,
+#: round 39, the checker's S-1). By name, under "MakerNotes:<maker>:" alone.
+MAKER_NOTE_OFFSET_TAGS = frozenset({"PreviewImageStart", "ThumbnailOffset", "JpgFromRawStart",
+                                    "OtherImageStart"})
 
 
 def _page_pairs(s, d, thumb_page):
@@ -1784,12 +1813,97 @@ def carry_missing_tags(src, dst, thumb_page=False):
     return tuple(sorted(lost))
 
 
+#: The page tags exiftool reads from the WRITTEN file to decide which maker notes it may
+#: write: a maker note identified by Make (Canon, Minolta, Kodak, ...) rather than by a header
+#: in the block is copied only when the destination already says the same Make/Model.
+MAKER_NOTE_CONDITION_TAGS = (271, 272)
+
+
+def carry_maker_note_condition(src, dst):
+    """Append to `dst` (a TIFF this run wrote; NEVER an original) the Make and Model of page 0
+    of `src` that its page 0 lacks, byte for byte, BEFORE the metadata copy (audit round 39).
+    magick writes neither, and the copy leaves the page tags out (`--IFD0:all`, carried by
+    carry_missing_tags AFTER it): exiftool then found no Make in the written file and dropped
+    a Canon MakerNote with exit 0 and no warning. Nothing it cannot do raises: what is still
+    missing is carried (or reported lost) by carry_missing_tags, and a maker note lost is a
+    difference of tiff_metadata_diff."""
+    try:
+        s = tiffraw.read_structure(src)
+        d = tiffraw.read_structure(dst)
+    except tiffraw.TiffRawError:
+        return
+    if not s.pages or not d.pages or d.bigtiff:
+        return
+    add = {c: (t.type, t.count, t.value) for c, t in s.pages[0].tags.items()
+           if c in MAKER_NOTE_CONDITION_TAGS and c not in d.pages[0].tags
+           and t.value is not None and t.type not in (13, 16, 17, 18)}
+    if add:
+        try:
+            tiffraw.append_tags(dst, 0, add, s.byteorder)
+        except tiffraw.TiffRawError:
+            pass
+
+
+def padded_sample_values(src, dst):
+    """Append to `dst` -- the 8-bit TIFF the wizard's padded conversion wrote from `src`, a
+    16-bit file whose samples are 8-bit values times 257; NEVER an original -- the sample
+    value tags of PADDED_MAY_CHANGE (Min/MaxSampleValue, SMin/SMaxSampleValue) each page of
+    `src` has and the page of `dst` lacks, written for 8 bits: v * 255 / 65535, rounded (65535
+    -> 255; a padded sample is exact). ImageMagick writes none of them, and carried as they
+    are (carry_missing_tags) an 8-bit file would say its samples reach 65535 (audit round 39).
+    Only a page that went from 16 to 8 bits; another page is left to carry_missing_tags. Run
+    BEFORE finish_written_tiff, which then finds them there and does not carry the 16-bit ones.
+
+    Returns the codes that could not be written (a type other than BYTE/SHORT/LONG, a BigTIFF,
+    a failed append): the caller refuses the conversion. A file tiffraw cannot read returns ()
+    -- the comparator reads it again and refuses (fail closed)."""
+    codes = sorted(PADDED_MAY_CHANGE - STRUCTURAL_TAGS)
+    try:
+        s = tiffraw.read_structure(src)
+        d = tiffraw.read_structure(dst)
+    except tiffraw.TiffRawError:
+        return ()
+    lost = set()
+
+    def bits(page, bo):
+        t = page.tags.get(258)
+        vals = tiffraw.numbers(t, bo) if t is not None else None
+        return {int(v) for v in vals} if vals else {1}     # absent = 1 (TIFF 6.0)
+
+    for si, di in _page_pairs(s, d, False):
+        sp, dp = s.pages[si], d.pages[di]
+        if bits(sp, s.byteorder) != {16} or bits(dp, d.byteorder) != {8}:
+            continue
+        add = {}
+        for code in codes:
+            t = sp.tags.get(code)
+            if t is None or code in dp.tags:
+                continue
+            vals = tiffraw.numbers(t, s.byteorder) if t.type in (1, 3, 4) else None
+            if not vals:
+                lost.add(code)
+                continue
+            fmt = {1: "B", 3: "H", 4: "I"}[t.type]
+            scaled = [int(round(int(v) * 255 / 65535)) for v in vals]
+            add[code] = (t.type, t.count, struct.pack(s.byteorder + fmt * len(scaled), *scaled))
+        if not add:
+            continue
+        if d.bigtiff:
+            lost.update(add)
+            continue
+        try:
+            tiffraw.append_tags(dst, di, add, s.byteorder)
+        except tiffraw.TiffRawError:
+            lost.update(add)
+    return tuple(sorted(lost))
+
+
 #: Relative tolerance of a number the comparator reads back: exiftool writes a RATIONAL from
 #: its value (an APEX ApertureValue 6.30000074841941 comes back 6.30000002134263, jxl-photo
 #: #684) and libtiff keeps a resolution as a float (105.0910813 -> 105.0910816).
 _NUMBER_TOLERANCE = 1e-6
 #: The groups of exiftool's reading the comparator holds the written file to (part c).
-_DIFF_GROUPS = ("XMP-", "IPTC:", "ExifIFD:", "GPS:", "InteropIFD:", "Photoshop:")
+_DIFF_GROUPS = ("XMP-", "IPTC:", "ExifIFD:", "GPS:", "InteropIFD:", "Photoshop:", "MakerNotes:")
 #: Inside them, what a rewrite writes on purpose: its own History entry (checked apart: the
 #: source's entries, then entries of this toolkit) and the XMP toolkit's name.
 _DIFF_OWN = ("XMP-xmpMM:History", "XMP-x:XMPToolkit")
@@ -1868,7 +1982,8 @@ def _is_reduced(page, bo):
     return bool(vals) and int(vals[0]) & 1 == 1
 
 
-def tiff_metadata_diff(src, dst, lost_ok=(), thumb_page=False):
+def tiff_metadata_diff(src, dst, lost_ok=(), thumb_page=False, may_change=frozenset(),
+                       timeout=None):
     """The metadata gate of a rewrite (audit round 36, F2-1-01, F2-1-12; decisions 2, 45): what
     `src` has and `dst`, the TIFF this run wrote from it, does not -- [] when the written file
     carries it all. Read by an independent reader, never by the tools that wrote the file:
@@ -1878,9 +1993,12 @@ def tiff_metadata_diff(src, dst, lost_ok=(), thumb_page=False):
     b. per page, with tiffraw: every tag of the source but the STRUCTURAL_TAGS is on the
        written page (`lost_ok`: the codes the caller already reported lost), with the same
        value (_same_tag) unless REWRITE_MAY_CHANGE (and, on a page the source marks as a
-       thumbnail, THUMBNAIL_PAGE_MAY_CHANGE) says otherwise;
-    c. ONE exiftool reading of both files (-j -n -G1 -a -struct): every XMP field (structs
-       field by field), IPTC dataset, EXIF, GPS, Interoperability and Photoshop tag of the
+       thumbnail, THUMBNAIL_PAGE_MAY_CHANGE; and `may_change`, the caller's own list:
+       PADDED_MAY_CHANGE for the padded conversion) says otherwise -- a tag in them must
+       still be THERE;
+    c. ONE exiftool reading of both files (-j -n -G0:1 -a -struct): every XMP field (structs
+       field by field), IPTC dataset, EXIF, GPS, Interoperability, Photoshop and maker-note
+       tag (round 39; the file offsets of MAKER_NOTE_OFFSET_TAGS by presence only) of the
        source is in the written file with the same value (text exact, numbers to
        _NUMBER_TOLERANCE); the History is the source's entries, then entries of this toolkit.
 
@@ -1897,8 +2015,8 @@ def tiff_metadata_diff(src, dst, lost_ok=(), thumb_page=False):
     lost_ok = set(lost_ok)
     for si, di in _page_pairs(s, d, thumb_page):
         sp, dp = s.pages[si], d.pages[di]
-        may = REWRITE_MAY_CHANGE | (THUMBNAIL_PAGE_MAY_CHANGE if _is_reduced(sp, s.byteorder)
-                                    else frozenset())
+        may = REWRITE_MAY_CHANGE | frozenset(may_change) | (
+            THUMBNAIL_PAGE_MAY_CHANGE if _is_reduced(sp, s.byteorder) else frozenset())
         for code in sorted(sp.tags):
             if code in STRUCTURAL_TAGS or code in lost_ok:
                 continue
@@ -1912,10 +2030,11 @@ def tiff_metadata_diff(src, dst, lost_ok=(), thumb_page=False):
                                                          if a is not None and b is not None
                                                          else "changed"))
     try:
-        data = json.loads(exiftool(["-j", "-n", "-G1", "-a", "-struct", src, dst]))
+        data = json.loads(exiftool(["-j", "-n", "-G0:1", "-a", "-struct", src, dst],
+                                   **_timeout_arg(timeout)))
         if len(data) != 2:
             raise ValueError(f"{len(data)} answers for 2 files")
-        a, b = data
+        a, b = (_diff_keys(x) for x in data)
     except (ToolError, ValueError) as e:
         return out + [f"the metadata cannot be read ({one_line(str(e))[:200]})"]
     for key, va in a.items():
@@ -1926,7 +2045,7 @@ def tiff_metadata_diff(src, dst, lost_ok=(), thumb_page=False):
             # the packet again for the History entry (Exposure X6's alienexposure:virtualpaths).
             if va not in ("", [], {}):
                 out.append(f"{key} lost")
-        elif not _same_value(va, b[key]):
+        elif not _same_value(va, b[key]) and not _is_maker_note_offset(key):
             out.append(f"{key}: {_short(va)} -> {_short(b[key])}")
     ha, hb = (_as_list(x.get("XMP-xmpMM:History")) for x in (a, b))
     if len(hb) < len(ha) or not all(map(_same_value, ha, hb[:len(ha)])):
@@ -1934,6 +2053,27 @@ def tiff_metadata_diff(src, dst, lost_ok=(), thumb_page=False):
     elif any(not (isinstance(e, dict) and str(e.get("SoftwareAgent", "")).startswith(
             TOOLKIT_NAME + " ")) for e in hb[len(ha):]):
         out.append("XMP-xmpMM:History: an entry that is not this toolkit's was added")
+    return out
+
+
+def _is_maker_note_offset(key):
+    """A maker-note key ("MakerNotes:<maker>:<tag>") whose tag is in MAKER_NOTE_OFFSET_TAGS."""
+    return key.startswith("MakerNotes:") and key.rsplit(":", 1)[-1] in MAKER_NOTE_OFFSET_TAGS
+
+
+def _diff_keys(answer):
+    """exiftool's -G0:1 reading as the comparator names it: the family-1 group ("XMP-dc:...",
+    "ExifIFD:...", "IPTC:..."), and a maker note's "MakerNotes:<maker>:<tag>" -- its family-1
+    group is the maker's name, so it is kept under its family 0 (audit round 39).
+    exiftool writes ONE group when the two families have the same name: "IPTC:Keywords",
+    "Photoshop:XResolution", never "IPTC:IPTC:Keywords" -- such a key is already the family-1
+    name and stays as it is (cutting its first part left "Keywords", outside _DIFF_GROUPS: the
+    first version of this function made the gate blind to IPTC and Photoshop, round 39's
+    checker, B-1)."""
+    out = {}
+    for key, value in answer.items():
+        parts = key.split(":")
+        out[key if parts[0] == "MakerNotes" or len(parts) < 3 else ":".join(parts[1:])] = value
     return out
 
 
@@ -2083,7 +2223,7 @@ class Finished(NamedTuple):
 
 
 def finish_written_tiff(dst, tag_source, markers, history=None, src_iptc_times=(), src=None,
-                        src_present=None, thumb_page=False):
+                        src_present=None, thumb_page=False, timeout=None):
     """The writes onto a TIFF magick just wrote, in ONE exiftool command, so the file is
     rewritten ONCE: the metadata from `tag_source`, then the deletions of what the writers
     invented (invented_tag_deletions), then the page `markers` (subfile_marker_args: [] =
@@ -2120,7 +2260,8 @@ def finish_written_tiff(dst, tag_source, markers, history=None, src_iptc_times=(
     keep = []
     if src_iptc_times and "IPTC" not in carried:
         try:
-            keep = iptc_times_kept_args(src_iptc_times, iptc_times(dst))
+            keep = iptc_times_kept_args(src_iptc_times,
+                                        iptc_times(dst, **_timeout_arg(timeout)))
         except ToolError:
             keep = []       # cannot tell: copied as before, never lost
     try:
@@ -2130,6 +2271,8 @@ def finish_written_tiff(dst, tag_source, markers, history=None, src_iptc_times=(
     try:
         tiffraw.read_structure(original)
         raw_pages = pages       # the page tags go byte for byte (carry_missing_tags)
+        if pages:
+            carry_maker_note_condition(original, dst)
     except tiffraw.TiffRawError:
         raw_pages = 0           # the original cannot be read raw: copied by exiftool as before
     command = _restore_metadata_args(tag_source, dst, keep, carried, raw_pages)
@@ -2139,7 +2282,7 @@ def finish_written_tiff(dst, tag_source, markers, history=None, src_iptc_times=(
         extra.append(_history_assignment(history, append="XMP" in carried))
     command = command[:-1] + extra + command[-1:]
     try:
-        r = exiftool_commands([command])[0]
+        r = exiftool_commands([command], **_timeout_arg(timeout))[0]
     except ToolError:
         r = ExifResult(-1, "")
     said = without_paths(r.output, [tag_source, dst, original])
@@ -2219,11 +2362,12 @@ _DIMENSION_LINE = re.compile(r"^\[IFD0\]\s+(ImageWidth|ImageHeight):\s*(\d+)\s*$
 _INVENTED_LINE = re.compile(r"^\[(\w+)\]\s+(" + "|".join(_INVENTED_NAMES) + r"):")
 
 
-def _read_tags(path, what):
+def _read_tags(path, what, timeout=None):
     """The _FACT_TAGS of every IFD of `path` (exiftool -a -G1 -s -s); ToolError when
     exiftool fails."""
     try:
-        return exiftool(["-a", "-G1", "-s", "-s"] + _FACT_TAGS + [path])
+        return exiftool(["-a", "-G1", "-s", "-s"] + _FACT_TAGS + [path],
+                        **_timeout_arg(timeout))
     except ToolError:
         raise
     except Exception as e:
@@ -2240,13 +2384,13 @@ class TiffFacts(NamedTuple):
     present: Optional[frozenset] = None  # the "Group:Tag" WRITER_INVENTED_TAGS names it has
 
 
-def tiff_facts(path):
+def tiff_facts(path, timeout=None):
     """What a rewrite needs to know of its source, in ONE exiftool read (v3.1: three reads
     until then): the IFD0 compression, the sample layout of every page and the per-page
     SubfileType markers. Raises ToolError when exiftool fails; a layout it cannot vouch for
     is pages=None, which the caller refuses as before -- a file it never rewrites (already
     compressed) is not refused for it."""
-    out = _read_tags(path, "the tags")
+    out = _read_tags(path, "the tags", timeout)
     try:
         pages = _parse_layout(out, path)
     except ToolError:

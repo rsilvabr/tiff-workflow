@@ -14,6 +14,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from tiff_workflow import wizard as ct  # noqa: E402
+from backends import fake_padded_metadata  # noqa: E402
 
 HOSTILE = "伊豆沼 [FINAL] 50% x"
 
@@ -62,6 +63,7 @@ def test_an_identify_that_fails_never_replaces_the_original(tmp_path, monkeypatc
         right_kind = fmt.startswith("%n") if kind == "pages" else fmt.startswith("%w")
         return right_kind and (on_new if whose == "new" else not on_new)
     monkeypatch.setattr(subprocess, "run", _fake_run(fails))
+    fake_padded_metadata(monkeypatch, ct)   # the metadata step goes through tw (audit round 39)
     staging = tmp_path / "stg"
     staging.mkdir()
     r = ct._process_single_padded(src, staging)

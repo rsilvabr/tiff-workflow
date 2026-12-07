@@ -886,7 +886,8 @@ def test_metadata_container_path_order(tmp_path, monkeypatch):
 @needs_tools
 @pytest.mark.parametrize("case", ["temp", "photo-folder", "refused"])
 def test_the_wizards_tag_source_follows_the_same_rule(tmp_path, monkeypatch, case):
-    from tiff_workflow import wizard as ct
+    """Since audit round 39 the wizard's padded conversion takes its tag source from the
+    backends' own function (tw.backup_tiff_metadata; its _safe_tag_source is gone)."""
     temp_pct = tmp_path / "t 50% 伊豆沼"
     temp_pct.mkdir()
     temp_plain = tmp_path / "t plain"
@@ -895,10 +896,11 @@ def test_the_wizards_tag_source_follows_the_same_rule(tmp_path, monkeypatch, cas
     src = _tagged_tiff(folder, "a 50%.tif", tmp_path / "plain")
     monkeypatch.setattr(tw.tempfile, "gettempdir",
                         lambda: str(temp_plain if case == "temp" else temp_pct))
-    source, temp = ct._safe_tag_source(src)
     if case == "refused":
-        assert (source, temp) == (None, None)
+        with pytest.raises(tw.ToolError):
+            tw.backup_tiff_metadata(str(src), str(folder / "written.tif"))
         return
+    source = temp = tw.backup_tiff_metadata(str(src), str(folder / "written.tif"))
     try:
         expected = temp_plain if case == "temp" else folder
         assert source == temp and os.path.dirname(temp) == str(expected)

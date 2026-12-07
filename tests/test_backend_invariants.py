@@ -528,6 +528,114 @@ def stat_denied_once_after_source_state(monkeypatch, target):
     return armed
 
 
+class TestAuditRound39PaddedGates:
+    """Audit round 39 (R3a): the wizard's padded conversion writes its tags with
+    tw.finish_written_tiff and compares them with tw.tiff_metadata_diff, with
+    `may_change=tw.PADDED_MAY_CHANGE`, AFTER the copy and BEFORE the pixel gate and the swap.
+    A difference is `metadata_not_carried` and a tag nothing can carry `tags_not_carried`: the
+    original stays and nothing goes to OLD_PADDED/. The wizard's tools are replaced at its own
+    readers; the metadata step at the common module (tests/backends.py fake_padded_metadata)."""
+
+    @pytest.fixture
+    def padded(self, tmp_path, monkeypatch):
+        from tiff_workflow import wizard as ct
+        from backends import fake_padded_metadata
+        photo = tmp_path / "伊豆沼 [FINAL] 50% (x)" / "0014_14 (2).tif"
+        photo.parent.mkdir()
+        photo.write_bytes(b"ORIGINAL" * 250)
+        events = []
+
+        def run_captured(cmd, timeout, text=False, input=None):
+            cmd = [str(c) for c in cmd]
+            if "-depth" in cmd:                      # the conversion
+                events.append("magick")
+                Path(cmd[-1].replace("%%", "%")).write_bytes(b"8BIT")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        def land(tmp8, final_dst, backup_path):
+            events.append("swap")
+            return real_land(tmp8, final_dst, backup_path)
+        real_land = ct._land_padded_conversion
+        monkeypatch.setattr(ct, "RICH_AVAILABLE", False)
+        monkeypatch.setattr(ct, "_tiff_extra_pages_are_thumbnails", lambda p: True)
+        monkeypatch.setattr(ct, "_tiff_sample_layout", lambda p: [
+            {"cls": "rgb", "spp": 3, "alpha": (), "bits": "16 16 16", "fmt": "1"}])
+        monkeypatch.setattr(ct, "_run_captured", run_captured)
+        monkeypatch.setattr(ct, "_tiff_dimensions", lambda p: (64, 48))
+        monkeypatch.setattr(ct, "_tiff_page_count", lambda p: 1)
+        monkeypatch.setattr(ct, "_padded_pixels_status", lambda a, b: events.append("pixels"))
+        monkeypatch.setattr(ct, "_land_padded_conversion", land)
+        seen = {}
+
+        def setup(**answers):
+            fake_padded_metadata(monkeypatch, ct, calls=events, **answers)
+            fake = tw.tiff_metadata_diff
+
+            def diff(src, dst, **k):
+                seen.update(k, src=src, dst=dst)
+                return fake(src, dst, **k)
+            monkeypatch.setattr(tw, "tiff_metadata_diff", diff)
+
+        def run():
+            return ct._compress_padded_files([photo], tmp_path / "stg", workers=1,
+                                             cfg=SimpleNamespace(config=ct.ToolConfig()))
+        return SimpleNamespace(ct=ct, photo=photo, events=events, seen=seen, setup=setup, run=run)
+
+    def test_the_metadata_gate_runs_after_the_copy_and_before_the_pixels_and_the_swap(
+            self, padded):
+        padded.setup()
+        done = padded.run()
+        assert done == {"converted": 1, "failed": []}
+        ev = padded.events
+        assert ev == ["magick", "facts", "sample_values", "finish", "diff", "pixels", "swap"], ev
+        assert padded.seen["may_change"] is tw.PADDED_MAY_CHANGE, padded.seen
+        assert padded.seen["src"] == str(padded.photo) and "tmp8_" in padded.seen["dst"]
+        assert padded.photo.read_bytes() == b"8BIT"
+
+    def test_a_difference_never_reaches_the_pixels_or_the_swap(self, padded, capsys):
+        padded.setup(diff=["page 0: tag 35244 lost"])
+        done = padded.run()
+        assert done["converted"] == 0
+        assert done["failed"] == [(padded.photo, "metadata_not_carried: page 0: tag 35244 lost")]
+        assert "pixels" not in padded.events and "swap" not in padded.events
+        assert padded.photo.read_bytes() == b"ORIGINAL" * 250
+        assert not (padded.photo.parent / "OLD_PADDED").exists()
+        assert ("FAILED: metadata not carried: page 0: tag 35244 lost -- original preserved"
+                in capsys.readouterr().out)
+
+    def test_a_failed_copy_says_so_first(self, padded):
+        padded.setup(metadata=False, lost=(34665,), diff=["ExifIFD:FNumber lost"])
+        done = padded.run()
+        assert done["failed"] == [(padded.photo, "metadata_not_carried: metadata restore failed - "
+                                                 "ExifIFD:FNumber lost")], done
+        assert "swap" not in padded.events
+
+    def test_a_tag_nothing_can_carry_is_refused_before_any_gate(self, padded, capsys):
+        padded.setup(lost=(35244, 61099))
+        done = padded.run()
+        assert done == {"converted": 0, "failed": []}, "a refusal, not a failure"
+        assert "diff" not in padded.events and "pixels" not in padded.events
+        assert "swap" not in padded.events and padded.photo.read_bytes() == b"ORIGINAL" * 250
+        assert ("SKIPPED: tags 35244 61099 cannot be carried to the 8-bit file -- original "
+                "preserved" in capsys.readouterr().out)
+
+    def test_markers_or_history_not_written_keep_the_original(self, padded):
+        for answers in ({"markers": False}, {"history": False}):
+            padded.events.clear()
+            padded.setup(**answers)
+            padded.run()
+            assert "swap" not in padded.events, answers
+            assert padded.photo.read_bytes() == b"ORIGINAL" * 250
+
+    def test_the_tags_cannot_be_read(self, padded, monkeypatch):
+        padded.setup()
+        monkeypatch.setattr(tw, "tiff_facts", tool_fails)
+        done = padded.run()
+        assert done["failed"] and done["failed"][0][1].startswith(
+            "metadata_not_carried: the tags cannot be read (fake tool failure)"), done
+        assert "finish" not in padded.events and "swap" not in padded.events
+
+
 class TestAuditRound38ThreeStates:
     """Audit round 38 (38.1): a read that FAILED is not a "no". tw.presence and tw.is_read_only
     say "unknown" / None; the worker's mode 8 gate asks tw.source_state. Real access-denied

@@ -28,6 +28,66 @@ writes (it adds no history entry).
 
 ## The list, newest first
 
+### The wizard's padded conversion lost tags -- before 3.4.0-dev5
+
+**What:** the wizard's "convert padded 16-bit files to 8-bit" (Diagnose, workflow 7, a Diagnose
+preset) replaces the 16-bit original with an 8-bit ZIP and keeps the original in `OLD_PADDED\`.
+Its metadata copy was one of its own (`-tagsfromfile ... -all:all`), and nothing compared the
+tags afterwards. The 8-bit file lost what compress lost before 3.4.0-dev2 (the three entries
+below): a scanner's private tags (SilverFast's 35243/35244, the film's name), PrintIM,
+`MinSampleValue`/`MaxSampleValue`, the tags of a preview page; every Lightroom retouch area's
+`crs:HealVersion`; exact EXIF values (`MaxApertureValue` 2.8284 became 2.8); and it gained
+sRGB's `PrimaryChromaticities` and `WhitePoint` next to a ProPhoto or Adobe RGB profile.
+**Which files:** the files a version before 3.4.0-dev5 converted (in `cmd`):
+
+```
+exiftool -r -ext tif -ext tiff -if "$HistoryParameters =~ /16-bit padded/ and $HistorySoftwareAgent =~ /tiff-workflow ([0-2]\.|3\.[0-3]\.|3\.4\.0-dev[1-4] )/" -p "$Directory/$FileName" "D:\Photos"
+```
+
+In PowerShell the same line with single quotes (in double quotes PowerShell empties `$History...`
+and exiftool only says `files failed condition`):
+
+```
+exiftool -r -ext tif -ext tiff -if '$HistoryParameters =~ /16-bit padded/ and $HistorySoftwareAgent =~ /tiff-workflow ([0-2]\.|3\.[0-3]\.|3\.4\.0-dev[1-4] )/' -p '$Directory/$FileName' "D:\Photos"
+```
+
+(tested on an 8-bit file 3.4.0-dev4 converted, listed, and on the same file converted by
+3.4.0-dev5 and on one compress rewrote, not listed; `tests/test_audit_round39.py` runs it.)
+Not listed: a file v2.0 to v2.6 converted (the conversion wrote no History entry before v2.7);
+look for the `OLD_PADDED\` folders instead -- each holds the originals of the files next to it.
+Listed although not affected: a file converted by 3.4.0-dev5 or later whose History also has an
+entry of compress before 3.4.0-dev5 (the regular expressions are matched on all the entries
+together); compare it with its original in `OLD_PADDED\`.
+**What to do:** keep the original in `OLD_PADDED\` next to every file the command lists (do not
+delete it): it is the only copy of those tags. To get a converted file with them, put the
+original back in the file's place and run the conversion again with 3.4.0-dev5 or later: it
+carries every tag, or refuses the file and leaves it as it is. Without a backup, nothing can
+bring them back; the primaries can be taken out as in the last section.
+
+### compress dropped a camera's maker notes -- 3.4.0-dev2 to 3.4.0-dev4
+
+**What:** since 3.4.0-dev2 the metadata copy of `compress` (and of `copy-exif --compress-zip`)
+leaves the page tags out of the exiftool command and appends them byte for byte afterwards. A
+maker note that exiftool identifies by the camera's Make rather than by a header in the note
+(Canon's; also some of Minolta, Kodak, Casio, Ricoh, Samsung, ...) is written only when the
+file being written already says that Make: it did not yet, so exiftool left the whole maker
+note out without a warning, and the comparator did not read maker notes. The run said OK. Most
+scans and exports from Lightroom, Capture One or Photoshop have no maker note; a TIFF straight
+from a camera or a converter that keeps it does.
+**Which files:** the files compress 3.4.0-dev2 to dev4 rewrote that have a Make (in `cmd`):
+
+```
+exiftool -r -ext tif -ext tiff -if "$Make and $HistoryParameters =~ /compress_tiff_zip/ and $HistorySoftwareAgent =~ /tiff-workflow 3\.4\.0-dev[2-4] /" -p "$Directory/$FileName" "D:\Photos"
+```
+
+(in PowerShell with single quotes, as above; `tests/test_audit_round39.py` runs it.) Then
+`exiftool -G1 -s -MakerNotes:all <file>` next to the same on its original says whether that one
+lost it. `copy-exif --compress-zip` writes no History entry: its files are not listed.
+**What to do:** with the original in `OLD_TIFFs\` (modes 0/9) or the original next to a ZIP/
+copy: compress it again with 3.4.0-dev5 or later, or copy the maker note back
+(`exiftool -tagsfromfile <original> -MakerNotes:all <file>`, after the Make is in the file).
+Mode 8 and the in-place modes kept no original: the maker note is gone.
+
 ### A signed, 32-bit integer or 16-bit float TIFF rewritten in another sample format -- before 3.4.0-dev3
 
 **What:** ImageMagick wrote a signed 8- or 16-bit integer TIFF (SampleFormat 2) as unsigned: the

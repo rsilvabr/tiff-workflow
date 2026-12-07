@@ -16,7 +16,7 @@ from types import SimpleNamespace
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from tiff_workflow import wizard as convert_tiff
-from backends import stdin_bytes  # noqa: E402
+from backends import fake_padded_metadata, stdin_bytes  # noqa: E402
 # audit round 28: the padded conversion and the purge gate also read the per-page sample
 # layout (exiftool -SamplesPerPixel ...) and the XMP/IPTC values (exiftool -j). Test doubles
 # that answer every exiftool call with "" have to answer those two as well.
@@ -46,7 +46,6 @@ from tiff_workflow.wizard import (
     _is_real_16bit,
     _magick_spec,
     _work_timeout,
-    _exiftool_copy_failed,
     _tiff_extra_pages_are_thumbnails,
     find_folders_by_pattern,
     run_purge_old_tiffs,
@@ -362,6 +361,12 @@ class TestSaveConfig:
 
 
 class TestCompressPaddedFiles:
+    @pytest.fixture(autouse=True)
+    def _metadata_step(self, monkeypatch):
+        """These fakes answer subprocess.run; the metadata step (tw.finish_written_tiff and
+        the gate, audit round 39) goes through tw.run_captured: answered here, all carried."""
+        fake_padded_metadata(monkeypatch, convert_tiff)
+
     def _fake_run(self, cmd, **kwargs):
         if "compare" in [str(c) for c in cmd]:  # the pixel gate: an identical 8-bit rewrite
             return SimpleNamespace(returncode=0, stdout="", stderr="0 (0)")
@@ -675,8 +680,9 @@ class TestPurgeMetadataGate:
 
 
 class TestRestoreSubfileTypesHonored:
-    """audit round 16: _process_single_padded ignored _restore_subfile_types' False
-    return and replaced the original as if the markers had been restored."""
+    """audit round 16: _process_single_padded ignored a failed restore of the page markers
+    and replaced the original as if they had been restored. Since round 39 they are written
+    by tw.finish_written_tiff (Finished.markers)."""
 
     def _fake_run(self, cmd, **kwargs):
         if "compare" in [str(c) for c in cmd]:  # the pixel gate: an identical 8-bit rewrite
@@ -702,7 +708,7 @@ class TestRestoreSubfileTypesHonored:
         src = tmp_path / "photo.tif"
         src.write_bytes(b"x" * 2000)
         monkeypatch.setattr(subprocess, "run", self._fake_run)
-        monkeypatch.setattr(convert_tiff, "_restore_subfile_types", lambda a, b: False)
+        fake_padded_metadata(monkeypatch, convert_tiff, markers=False)
         monkeypatch.setattr(convert_tiff, "RICH_AVAILABLE", False)
 
         cfg = SimpleNamespace(config=ToolConfig())
@@ -716,7 +722,7 @@ class TestRestoreSubfileTypesHonored:
         src = tmp_path / "photo.tif"
         src.write_bytes(b"x" * 2000)
         monkeypatch.setattr(subprocess, "run", self._fake_run)
-        monkeypatch.setattr(convert_tiff, "_restore_subfile_types", lambda a, b: True)
+        fake_padded_metadata(monkeypatch, convert_tiff, markers=True)
         monkeypatch.setattr(convert_tiff, "RICH_AVAILABLE", False)
 
         cfg = SimpleNamespace(config=ToolConfig())
@@ -724,27 +730,6 @@ class TestRestoreSubfileTypesHonored:
 
         assert src.read_bytes() == b"z" * 100
         assert (tmp_path / "OLD_PADDED" / "photo.tif").read_bytes() == b"x" * 2000
-
-
-class TestExiftoolCopyGate:
-    """audit round 16: exiftool exits 0 on partial copies; the lossy 16->8 gate must
-    catch 'not written' warnings, not just 'Error opening file'."""
-
-    def test_clean_stderr_passes(self):
-        assert not _exiftool_copy_failed("")
-
-    def test_benign_minor_warning_passes(self):
-        assert not _exiftool_copy_failed("Warning: [minor] Unrecognized char in EXIF:Foo")
-
-    def test_error_opening_file_fails(self):
-        assert _exiftool_copy_failed("Warning: Error opening file - foo.tif")
-
-    def test_sorry_not_written_fails(self):
-        assert _exiftool_copy_failed("Warning: Sorry, EXIF:Make doesn't exist or isn't writable")
-        assert _exiftool_copy_failed("Warning: Tag 'EXIF:Make' was not written")
-
-    def test_cant_fails(self):
-        assert _exiftool_copy_failed("Warning: Can't write TIFF:Foo - foo.tif")
 
 
 class TestExtraPagesClassifier:

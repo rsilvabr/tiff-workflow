@@ -10,6 +10,23 @@ the [GitHub Releases page](https://github.com/rsilvabr/tiff-workflow/releases).
 
 ---
 
+## v3.4.0-dev5
+
+Development version, not published (tag only). Audit round 39 (R3a): the wizard's padded
+conversion (16-bit padded -> 8-bit ZIP, the original kept in `OLD_PADDED\`) writes and checks
+its tags the way compress does since 3.4.0-dev2.
+
+- **The 8-bit file keeps every tag of the original**: a scanner's private tags (SilverFast's 35244), PrintIM, Rating, the tags of a preview page byte for byte; every Lightroom retouch area's `crs:HealVersion`; exact EXIF values (`MaxApertureValue` 2.8284 stayed 2.8284, not 2.8); no sRGB `PrimaryChromaticities`/`WhitePoint` in a ProPhoto or Adobe RGB file that had none. Until now the conversion lost them and still replaced the original
+- **The metadata gate before the pixel check**: the 8-bit file is read back against the original, every tag of every page and every XMP/IPTC/EXIF field; a difference is `FAILED: metadata not carried: ... -- original preserved`, and a tag nothing can carry is `SKIPPED: tags ... cannot be carried to the 8-bit file -- original preserved`. What the conversion may change besides what compress may: the depth and the sample values that describe it (BitsPerSample, Min/MaxSampleValue, SMin/SMaxSampleValue; owner's decision). `MaxSampleValue` 65535 is written as 255. Every exiftool call of the conversion has a timeout again. In a folder with `%` in its path, a file whose `IPTCDigest` is not current is refused, as compress does since 3.4.0-dev2
+- **A camera's maker note kept by compress, copy-exif and the conversion**: since 3.4.0-dev2 a maker note exiftool identifies by the camera's Make (Canon's, some Minolta, Kodak, ...) was dropped without a warning -- the written file did not say the Make yet when exiftool wrote the note -- and the run said OK. The Make and Model now go into the written file first, and the metadata gate reads the maker notes too: a maker note lost is `metadata not carried`. The file offsets inside a maker note (`PreviewImageStart` and the like, `MAKER_NOTE_OFFSET_TAGS`), which exiftool corrects on every rewrite, need only be there (owner's decision); a preview exiftool cannot copy (one outside the note) refuses the file
+- **[known_issues.md](known_issues.md)** lists the files earlier versions converted, the files compress 3.4.0-dev2 to dev4 wrote without a maker note, and how to find them
+
+For the release notes:
+- The wizard's padded conversion (16-bit padded -> 8-bit) keeps every tag of the original, or refuses the file and leaves it as it is; before, it lost a scanner's private tags, Lightroom's retouch versions and exact EXIF values. `docs/known_issues.md` says how to find the files earlier versions converted (keep their originals in `OLD_PADDED\`). In a folder with `%` in its path, a file whose IPTC was edited without updating its `IPTCDigest` is now refused (as compress does); `exiftool -IPTCDigest=new` fixes the digest
+- compress and `copy-exif --compress-zip` keep a camera's maker note (Canon's and others identified by the Make); the 3.4.0 development versions dev2 to dev4 dropped it (`docs/known_issues.md`)
+
+---
+
 ## v3.4.0-dev4
 
 Development version, not published (tag only). Audit round 38: a file the system cannot read
