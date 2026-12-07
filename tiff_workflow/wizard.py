@@ -2646,7 +2646,16 @@ def _move_compressed_twin_aside(restored: Path) -> int:
     two photos, x.tif and x.tiff, keeps the other one where it is (audit round 29: any x.tif
     was moved and called the compressed copy)."""
     twin = restored.with_suffix(".tif")
-    if not twin.is_file() or tw.same_path(str(twin), str(restored)):
+    if tw.same_path(str(twin), str(restored)):
+        return 0
+    # Three states (audit round 38): a twin that cannot be read is said, never taken for "no
+    # twin" (os.path / Path.is_file said False, or raised up to Python 3.13).
+    there = tw.presence(str(twin))
+    if there == "unknown":
+        _say(f"  KEPT BESIDE IT (cannot read it): {twin.name} -- not checked against the "
+             f"restored {restored.name}", "yellow")
+        return 0
+    if there != "file":
         return 0
     same, detail = _compare_tiff_metadata(restored, twin)
     if not same:
@@ -2654,12 +2663,19 @@ def _move_compressed_twin_aside(restored: Path) -> int:
              f"{restored.name} ({detail})", "yellow")
         return 0
     zip_dir = restored.parent / str(_backend_default("compress_tiff_zip.py", "zip_subfolder_name"))
-    target = zip_dir / twin.name
-    if target.exists():
-        _name, cand = tw.numbered_name(str(zip_dir), twin.stem, twin.suffix,
-                                       lambda n, p: os.path.exists(p))
-        target = Path(cand)
+
+    def taken(p) -> bool:
+        """A name in ZIP/ that cannot be read is not free: _safe_move REPLACES its target."""
+        there = tw.presence(str(p))
+        if there == "unknown":
+            raise OSError(f"cannot read {p}")
+        return there != "absent"
     try:
+        target = zip_dir / twin.name
+        if taken(target):
+            _name, cand = tw.numbered_name(str(zip_dir), twin.stem, twin.suffix,
+                                           lambda n, p: taken(p))
+            target = Path(cand)
         zip_dir.mkdir(exist_ok=True)
         _safe_move(twin, target)
     except Exception as e:
@@ -2682,7 +2698,9 @@ def run_undo_old_tiffs(cfg: "ConfigManager") -> bool:
     # The backup folders of the backends (OLD_TIFFs, OLD_TIFF), never one nested in another
     # (a backup of a backup: restoring it would put files into a backup folder).
     names = {n.lower() for n in _BACKUP_DIR_NAMES}
-    old_dirs = sorted([d for d in folder.rglob("*") if d.is_dir() and d.name.lower() in names
+    # The name first: is_dir() stats, and a photo that cannot be read raised here up to 3.13.
+    old_dirs = sorted([d for d in folder.rglob("*") if d.name.lower() in names
+                       and tw.presence(str(d)) == "other" and d.is_dir()
                        and not tw.path_excluded(str(d.parent), str(folder), _BACKUP_DIR_NAMES)])
     if not old_dirs:
         _say("No OLD_TIFFs folders found.", "yellow")
@@ -2690,9 +2708,11 @@ def run_undo_old_tiffs(cfg: "ConfigManager") -> bool:
 
     # Count only what the move loop below will actually touch: counting every file made the
     # header promise more than the run delivered whenever sidecars sat in OLD_TIFFs/.
+    # Audit round 38 (checker N-2): tw.presence, as the loop -- a backup that cannot be read
+    # raised here up to Python 3.13 (Path.is_file) and is counted: the loop says FAILED on it.
     def _restorable(od) -> list:
         return [f for f in Path(od).glob("*")
-                if f.is_file() and tw.is_tiff_name(f.name)]
+                if tw.is_tiff_name(f.name) and tw.presence(str(f)) in ("file", "unknown")]
 
     counts = {od: len(_restorable(od)) for od in old_dirs}
     total_files = sum(counts.values())
@@ -2752,12 +2772,24 @@ def run_undo_old_tiffs(cfg: "ConfigManager") -> bool:
             # audit round 16: is_file, not just exists -- a DIRECTORY named "*.tif" made
             # _safe_move raise IsADirectoryError and count as FAILED, and a dangling
             # symlink reported exists()==False yet passed the suffix check.
-            if not f.is_file():
-                continue
+            # Audit round 38: a backup or a place that cannot be read is said and left, never
+            # "not a file" / "nothing there" -- _safe_move REPLACES its target.
             if not tw.is_tiff_name(f.name):
                 continue
+            there = tw.presence(str(f))
+            if there == "unknown":
+                failed += 1
+                _say(f"  FAILED: {f.name} -- cannot read it: left in {old_path.name}", "red")
+                continue
+            if there != "file":
+                continue
             dest = parent / f.name
-            if dest.exists():
+            dest_there = tw.presence(str(dest))
+            if dest_there == "unknown":
+                failed += 1
+                _say(f"  FAILED: {f.name} -- cannot read {dest.name} in the parent folder: "
+                     f"left in {old_path.name}", "red")
+            elif dest_there != "absent":
                 if overwrite:
                     _try_move(f, dest, "OVERWRITE")
                 else:
@@ -4366,12 +4398,20 @@ def _finalize_padded(n: int, total: int, result: PaddedResult, failed: list) -> 
     # a kill left the place empty or holding a truncated file, and nothing
     # reported it. Now: see _land_padded_conversion.
     backup_dir = parent / tw.PADDED_BACKUP_DIR
+
+    def taken(p: Path) -> bool:
+        """Without a hard link the original is RENAMED onto the backup name, replacing what
+        is there: a name that cannot be read is not free (audit round 38)."""
+        there = tw.presence(str(p))
+        if there == "unknown":
+            raise OSError(f"cannot read {p.name}")
+        return there != "absent"
     try:
         backup_dir.mkdir(exist_ok=True)
         backup_path = backup_dir / name
-        if backup_path.exists():
+        if taken(backup_path):
             v = 2
-            while (backup_dir / f"{final_dst.stem}_v{v}{final_dst.suffix}").exists():
+            while taken(backup_dir / f"{final_dst.stem}_v{v}{final_dst.suffix}"):
                 v += 1
             backup_path = backup_dir / f"{final_dst.stem}_v{v}{final_dst.suffix}"
     except Exception as e:
@@ -4474,7 +4514,9 @@ def _purge_counterpart(backup: Path) -> Path:
         if m:
             places += [backup.parent.parent / (m.group("base") + e) for e in (".tif", ".tiff")]
     for place in places:
-        if os.path.isfile(tw.long_path(str(place))):
+        # one that cannot be read is the one compared, and fails there (audit round 38: it was
+        # passed over for the next name)
+        if tw.presence(tw.long_path(str(place))) in ("file", "unknown"):
             return place
     return backup.parent.parent / backup.name
 
@@ -4496,18 +4538,17 @@ def _purge_collect(folder: Path) -> Tuple[List[Path], List[Tuple[Path, Path, int
 def _stamped_sibling(backup: Path) -> Optional[str]:
     """The name of a timestamped backup of `backup`'s stem still in its folder -- read on the
     disk now --, or None. While one is there `backup` is its base and is not deleted: without it
-    the stamped one reads as a photo of its own name, stranded (audit round 34)."""
+    the stamped one reads as a photo of its own name, stranded (audit round 34).
+    Raises OSError when the folder cannot be listed: that is never "no sibling" (audit round
+    38), and a sibling that cannot be read counts as one."""
     if not tw.is_tiff_name(backup.name):
         return None
-    try:
-        names = sorted(os.listdir(tw.long_path(str(backup.parent))), key=str.lower)
-    except OSError:
-        return None
+    names = sorted(os.listdir(tw.long_path(str(backup.parent))), key=str.lower)
     for name in names:
         stem, ext = os.path.splitext(name)
         m = tw.STAMPED_BACKUP_RE.match(stem)
         if m and tw.is_tiff_name(name) and m.group("base").lower() == backup.stem.lower() \
-                and os.path.isfile(tw.long_path(str(backup.parent / name))):
+                and tw.presence(tw.long_path(str(backup.parent / name))) in ("file", "unknown"):
             return name
     return None
 
@@ -4518,9 +4559,13 @@ def _purge_verdict(item) -> Optional[Tuple[Path, Path, str]]:
     sidecar needs an identical copy. No copy at all is _MISSING_PARENT: nothing to compare,
     nothing that may be deleted."""
     old_file, new_file, _ = item
+    # A parent copy that cannot be read is not a missing one (audit round 38): kept, and why.
+    there = tw.presence(str(new_file))
+    if there == "absent":
+        return (old_file, new_file, _MISSING_PARENT)
+    if there == "unknown":
+        return (old_file, new_file, "the parent copy cannot be read")
     if not tw.is_tiff_name(old_file.name):
-        if not new_file.exists():
-            return (old_file, new_file, _MISSING_PARENT)
         # Compare content, not just size: this gate authorises permanent deletion, and a
         # same-size sidecar with different content used to pass.
         try:
@@ -4531,8 +4576,6 @@ def _purge_verdict(item) -> Optional[Tuple[Path, Path, str]]:
         except OSError as e:
             return (old_file, new_file, f"read failed: {e}")
         return None
-    if not new_file.exists():
-        return (old_file, new_file, _MISSING_PARENT)
     match, detail = _compare_tiff_metadata(old_file, new_file)
     if not match:
         return (old_file, new_file, detail)
@@ -4657,9 +4700,18 @@ def _purge_delete(folder: Path, old_dirs: list, deletable: list, checked_as: Dic
     # (audit round 34; checked on the disk below, so a sibling kept for any reason keeps it).
     deletable = sorted(deletable, key=lambda it: tw.STAMPED_BACKUP_RE.match(it[0].stem) is None)
     for old_file, new_file, _ in deletable:
-        if not old_file.exists():
+        there = tw.presence(str(old_file))
+        if there == "absent":
             continue
-        sibling = _stamped_sibling(old_file)
+        try:
+            if there == "unknown":
+                raise OSError("cannot read it")
+            sibling = _stamped_sibling(old_file)
+        except OSError as e:
+            # never "no sibling" on a read that failed (audit round 38)
+            changed.append(old_file)
+            _say(f"  KEPT (not checked: {e}): {old_file.relative_to(folder)}", "yellow")
+            continue
         if sibling:
             changed.append(old_file)
             _say(f"  KEPT (its timestamped sibling {sibling} is still here): "

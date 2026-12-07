@@ -294,11 +294,15 @@ the original must still be the file the run read (same size and date):
   version is dropped, and the file is an error:
   `ERROR (the original changed while it was being compressed - left as it is) | <name>`
   (mode 8's delete: `ERROR (source not deleted: it changed after it was compressed) | ...`);
-- **gone** (moved or deleted by another program): the compressed copy is KEPT where it is -- the
-  temp sibling next to the photo, or the staged file in the staging folder -- never put under
-  the photo's name, and the error says where:
+- **gone** (moved or deleted by another program) **or cannot be read now** (access denied, since
+  3.4.0-dev4): the compressed copy is KEPT where it is -- the temp sibling next to the photo, or
+  the staged file in the staging folder -- never put under the photo's name, and the error says
+  where:
   `ERROR (the original is gone - the compressed copy was kept) | <name> | <path>` (modes 0/9:
-  `ERROR (keep original) | <name> | the original is gone - the compressed copy was kept: <path>`).
+  `ERROR (keep original) | <name> | the original is gone - the compressed copy was kept: <path>`);
+  for an original that cannot be read the text is `the original cannot be read now - the
+  compressed copy was kept`. Mode 8 asks the same right before its pixel check (3.4.0-dev4:
+  until then such an original was "gone" and the copy was dropped).
   No later run removes it while its photo is missing; move it where you want it by hand.
 
 A compressed copy that is gone before it could land is an error too (`ERROR (not landed) |
@@ -309,9 +313,16 @@ is replaced only after the new file is written and checked: it is written to a t
 beside it first. Until 3.4.0-dev1 it was written over directly, and a source ImageMagick could
 not read (a damaged file) left the destination deleted.
 
+A destination that exists but cannot be read (access denied) is never written over, with or
+without `--overwrite`: `ERROR (the destination cannot be read - nothing written) | <name> |
+<path>` (since 3.4.0-dev4; until then it read as "nothing there", and mode 1 deleted it when the
+write failed). The same holds in modes 0/9 and in the copy modes.
+
 A **read-only** original keeps the attribute after its compressed copy takes its place (mode 8,
 modes 0/9, mode 2/5 in place), as it keeps its date; and `IMG.TIF` stays `IMG.TIF` (a `.tiff`
-written as `.tif` in mode 8 still changes its extension).
+written as `.tif` in mode 8 still changes its extension). When the original's read-only
+attribute cannot be read right before the swap, the swap goes on and the line says
+`[read-only not checked]`: the new file is not read-only (owner's decision, 3.4.0-dev4).
 
 Before round 26 these modes moved **every** original of the run to `OLD_TIFFs/` while planning,
 before compressing a single file, so for the whole run their places were empty.
@@ -392,7 +403,7 @@ Files are written to staging with UUID names, then moved to final destination af
 
 Mode 8 deletes the original TIFF after successful ZIP compression. **Mode 8 always requires a staging directory** to avoid overwriting the original before verification. If `--staging-dir` is not provided, a temporary `_cs8_<8 hex>` folder is used -- inside the input folder when there is one input root (same volume, so the final move is a rename), else under `%TEMP%` -- and you are prompted to confirm.
 
-The staged ZIP is **always verified** -- every Deflate strip inflated to its end with its checksum (since 3.4.0-dev3: a strip damaged in its middle still decodes), `magick <file> null:` (full pixel decode) and a pixel compare -- before the move — including the `[no thumb]` fallback. A staged ZIP whose metadata restore failed never replaces the original: `ERROR (metadata restore failed - source preserved)` (round 28; it used to be a `WARN` with the file without EXIF moved over the original). If the integrity check fails, times out, or cannot be determined, the staged file is discarded, an error is logged (exit code 1), and the original is preserved. The error names the check that failed (since 3.4.0-dev2): `ERROR (ZIP integrity check failed - source preserved)`, `ERROR (pixel check failed - source preserved)`, `ERROR (the original is gone - source preserved)`; a file that does not carry its original's metadata never gets that far (see "What a rewritten file carries").
+The staged ZIP is **always verified** -- every Deflate strip inflated to its end with its checksum (since 3.4.0-dev3: a strip damaged in its middle still decodes), `magick <file> null:` (full pixel decode) and a pixel compare -- before the move — including the `[no thumb]` fallback. A staged ZIP whose metadata restore failed never replaces the original: `ERROR (metadata restore failed - source preserved)` (round 28; it used to be a `WARN` with the file without EXIF moved over the original). If the integrity check fails, times out, or cannot be determined, the staged file is discarded, an error is logged (exit code 1), and the original is preserved. The error names the check that failed (since 3.4.0-dev2): `ERROR (ZIP integrity check failed - source preserved)`, `ERROR (pixel check failed - source preserved)`, `ERROR (the original is gone - the compressed copy was kept) | <name> | <path>` or `ERROR (the original cannot be read now - the compressed copy was kept) | ...` (3.4.0-dev4: the verified copy is kept, never deleted); a file that does not carry its original's metadata never gets that far (see "What a rewritten file carries").
 
 Deletion only happens if:
 1. ZIP file was created successfully in staging

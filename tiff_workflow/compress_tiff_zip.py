@@ -474,6 +474,8 @@ def report_stranded(run, input_roots):
 
 #: The verdicts of tw.source_state right before a swap or a delete (audit round 35).
 SOURCE_CHANGED = "the original changed while it was being compressed - left as it is"
+#: A destination tw.presence cannot read: it may hold a file (audit round 38).
+_UNREADABLE_DESTINATION = "the destination cannot be read - nothing written"
 
 
 def _kept_copy_text(state):
@@ -559,7 +561,17 @@ def complete_keep_original(run, written, src, final_dst, keep_dir, src_length, s
     run.moved_originals.remove(track)
     if was_read_only:
         tw.set_read_only(final_dst)
+    elif was_read_only is None:
+        _read_only_unchecked(run, src)
     return None
+
+
+def _read_only_unchecked(run, src):
+    """A swap whose original's read-only attribute could not be read went on (owner's decision
+    for audit round 38): its line, already counted, gets READ_ONLY_UNCHECKED in a line of its
+    own. On the caller's thread."""
+    run.log(f"  {tw.READ_ONLY_UNCHECKED} | {os.path.basename(src)} - the original's read-only "
+            f"attribute could not be read before the swap: the new file is not read-only", "WARN")
 
 
 # -- Output path per mode -------------------------------------------
@@ -834,8 +846,14 @@ def _compress_job(run, t, load, own):
     if skip_line:
         return res(skip_line)
 
-    if os.path.exists(final_dst) and not opt["overwrite"] and not tw.same_path(final_dst, src):
-        return res(f"SKIP (exists) | {name}")
+    if not tw.same_path(final_dst, src):
+        # A destination that cannot be read is not "nothing there" (audit round 38): magick
+        # would write straight onto it, and a failed write then removes what it wrote.
+        there = tw.presence(final_dst)
+        if there == "unknown":
+            return res(f"ERROR ({_UNREADABLE_DESTINATION}) | {name} | {final_dst}")
+        if there != "absent" and not opt["overwrite"]:
+            return res(f"SKIP (exists) | {name}")
 
     if opt["safe_mode"] and not t.safe_checked:
         pc = tw.tiff_page_count(src, timeout)
@@ -940,7 +958,7 @@ def _compress_job(run, t, load, own):
         in_place_final = write_dst
         write_dst = tw.new_temp_sibling_path(write_dst, run.run_id)
         run.temp_files.add(write_dst)
-    elif tw.same_path(write_dst, final_dst) and os.path.exists(final_dst):
+    elif tw.same_path(write_dst, final_dst) and tw.presence(final_dst) != "absent":
         # An earlier run's output at the destination (--overwrite, no staging) is never
         # written over directly: magick failing on a damaged source deleted that good copy
         # (audit round 35, F1-1-05). A temp sibling, the gates, then one rename.
@@ -950,7 +968,7 @@ def _compress_job(run, t, load, own):
     # A temp sibling or a staged file carries this run's id: it is this job's from here on,
     # also half written. So is an output written straight to a destination where nothing
     # is yet. (Nothing is written straight onto a destination that exists: see above.)
-    if not tw.same_path(write_dst, final_dst) or not os.path.exists(write_dst):
+    if not tw.same_path(write_dst, final_dst) or tw.presence(write_dst) == "absent":
         own.append(write_dst)
 
     no_thumb_note = ""
@@ -1152,6 +1170,9 @@ def _compress_job(run, t, load, own):
                 return res(f"ERROR (in-place replace failed) | {name} | {e}")
             if was_read_only:
                 tw.set_read_only(in_place_final)
+            elif was_read_only is None:
+                # it could not be read: the swap went on, the line says so (audit round 38)
+                date_note += f" {tw.READ_ONLY_UNCHECKED}"
 
     if overwrite_final:
         # --overwrite of an earlier output: it is replaced only now, after the gates.
@@ -1176,10 +1197,20 @@ def _compress_job(run, t, load, own):
             integrity_reason = "metadata restore failed"
         elif not tw.zip_integrity(verify, timeout, load):
             integrity_reason = "ZIP integrity check failed"
-        elif not os.path.exists(src):
-            integrity_reason = "the original is gone"
-        elif not pixels_match(verify):
-            integrity_reason = "pixel check failed"
+        else:
+            # The source must still be the file this job read (audit round 38: until then
+            # os.path.exists, False also when it cannot be read, and its verified copy was
+            # dropped as "the original is gone"). A source that is gone or cannot be read keeps
+            # the copy where it is, named (owner's decision 42); one that changed keeps its
+            # place and the copy goes.
+            state = tw.source_state(src, src_length, src_mtime_ns)
+            if state == "changed":
+                integrity_reason = SOURCE_CHANGED
+            elif state != "same":
+                return res(f"ERROR ({_kept_copy_text(state)}) | {name} | {verify}",
+                           kept_copy=verify)
+            elif not pixels_match(verify):
+                integrity_reason = "pixel check failed"
         if integrity_reason:
             integrity_failed = True
         else:
@@ -1351,9 +1382,16 @@ def _keep_original_job(run, f, final_dst, write_dst, pre_comp, comp_map):
             return None
         safe_checked = True
 
-    if os.path.exists(final_dst) and not overwrite and not tw.same_path(final_dst, f.path):
-        run.count(f"SKIP (exists) | {f.name}")
-        return None
+    if not tw.same_path(final_dst, f.path):
+        # the copy lands on final_dst with a rename that replaces (audit round 38: an
+        # unreadable file there read as "nothing there")
+        there = tw.presence(final_dst)
+        if there == "unknown":
+            run.count(f"ERROR ({_UNREADABLE_DESTINATION}) | {f.name} | {final_dst}")
+            return None
+        if there != "absent" and not overwrite:
+            run.count(f"SKIP (exists) | {f.name}")
+            return None
 
     keep_dir = None
     src_length = src_mtime_ns = 0
@@ -1646,6 +1684,8 @@ def _move_staged(run, group_tasks, group_dir, outcome):
             if failure is None:
                 if was_read_only:
                     tw.set_read_only(dest_path)
+                elif was_read_only is None:
+                    _read_only_unchecked(run, t.src)
                 moved += 1
                 continue
             state = seen.get("state", "same")
@@ -1749,7 +1789,9 @@ def _delete_sources(run, outcome):
     if mode == 8 and not dry:
         deleted = 0
         for t, r in results:
-            if not r.can_delete or not os.path.exists(t.src):
+            # nothing to delete when it is gone; one that cannot be read is said below, by
+            # tw.source_state (audit round 38: os.path.exists skipped it without a word)
+            if not r.can_delete or tw.presence(t.src) == "absent":
                 continue
             if tw.same_path(t.src, t.final_dst):
                 # in place: the original was already replaced by the compressed file

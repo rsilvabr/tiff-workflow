@@ -124,6 +124,12 @@ starts it.
   restored when the swap fails; a hard link shares the attribute with the original
   (`_land_padded_conversion` in the wizard). A read-only original gets it back after the swap,
   after its date (owner's decision 6), and keeps the spelling of its name (`IMG.TIF`, decision 7).
+  When the attribute cannot be read (`tw.is_read_only` is None) the swap goes on and the line says
+  `[read-only not checked]` (owner's decision, audit round 38).
+  **A read that failed is not a "no"** (audit round 38): `os.path.exists`/`isfile` say False on
+  any error, pathlib's `exists`/`is_file` raise it up to Python 3.13 and say False from 3.14.
+  Where "nothing there" lets a file be written over, moved or deleted, or a copy be dropped,
+  ask `tw.presence` ("file", "other", "absent", "unknown") and treat "unknown" as there.
   Right before EVERY swap over a source and every delete of one, `tw.source_state` compares the
   source with what the worker read (size + mtime_ns, `JobResult`/`PairResult`): "changed" =
   the copy goes and the source stays; "gone" or "unknown" = the copy is KEPT where it is (never
@@ -279,7 +285,12 @@ starts it.
   copy every scan of a library that lives in a `[FINAL]` folder on another
   drive. There the literal file wins unless a file matching the glob really
   exists, and then the gate compares the wrong file and refuses unless its
-  pixels happen to be equal.
+  pixels happen to be equal. **A plain path globs too when the literal file
+  does not exist** (round 38): with `a[1].tif` gone, `magick identify a[1].tif`
+  reads `a1.tif` (`0014 [FINAL].tif` -> `0014 F.tif`), so a page count of a
+  file that vanished can be the twin's. Never let a magick read of a path that
+  may be gone decide a replace or a delete: the gates read pixels through the
+  alias and integrity/metadata through `open()`.
 - **A wait on a lock cannot be interrupted on Windows**: `run_tasks` polls
   with a timeout so Ctrl+C is seen while files are in flight.
 - **`shutil.which` returns `magick.EXE`**, and ImageMagick prints the name it

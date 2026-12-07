@@ -40,6 +40,7 @@ import time
 import uuid
 from datetime import datetime
 from enum import Enum
+from stat import S_ISREG
 from typing import NamedTuple, Optional
 
 from . import TOOLKIT_NAME, TOOLKIT_URL, TOOLKIT_VERSION  # noqa: F401  (the backends read them here)
@@ -2778,11 +2779,39 @@ def staged_name(run_id, name):
     return f"{run_id}_{_name_hex(run_id)}_{name}"
 
 
+#: The note a swap's line gets when is_read_only could not tell (owner's decision for audit
+#: round 38, 07/12/2026: the swap goes on; it is not refused).
+READ_ONLY_UNCHECKED = "[read-only not checked]"
+
+
 def is_read_only(path):
+    """True when `path` has the read-only attribute, False when it has not, None when it
+    cannot be read (audit round 38: an error read as "not read-only", and a read-only original
+    lost the attribute after its swap without a word -- owner's decision 6). A swap goes on
+    with None and its line says READ_ONLY_UNCHECKED."""
     try:
         return not os.stat(path).st_mode & 0o200
     except OSError:
-        return False
+        return None
+
+
+def presence(path):
+    """What is at `path`: "file", "other" (there, not a regular file -- a folder), "absent"
+    (nothing there) or "unknown" (it cannot be read: access denied, a drive not ready). The
+    three-state read of audit round 38: os.path.exists / isfile say False on an error, and
+    pathlib's exists / is_file RAISE it up to Python 3.13 and say False from 3.14. Where a
+    "no" would let a file be written over, moved or deleted, "unknown" is never "absent"."""
+    try:
+        st = os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return "absent"
+    except ValueError:              # an embedded NUL: no file can have that name
+        return "absent"
+    except OSError as e:
+        if getattr(e, "winerror", None) == 123:     # ERROR_INVALID_NAME: no file can either
+            return "absent"
+        return "unknown"
+    return "file" if S_ISREG(st.st_mode) else "other"
 
 
 def move_file_replacing(src, dst):

@@ -650,6 +650,11 @@ def _move_staged(run, group_files, staging_map, dest_names, write_dir, final_dir
                     pass
             if was_read_only:
                 tw.set_read_only(dest_path)
+            elif was_read_only is None:
+                # it could not be read: the swap went on (owner's decision, audit round 38)
+                run.log(f"  {tw.READ_ONLY_UNCHECKED} | {tif.name} - the TIFF's read-only "
+                        f"attribute could not be read before the swap: the new file is not "
+                        f"read-only", "WARN")
             moved += 1
         else:
             if line is not None:

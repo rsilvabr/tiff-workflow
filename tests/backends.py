@@ -105,3 +105,32 @@ def run_backend(lane, script, args, cwd, timeout=300, env=None):
         backend_cmd(lane, script, args), cwd=str(cwd), stdin=subprocess.DEVNULL,
         capture_output=True, text=True, encoding="utf-8", errors="replace",
         timeout=timeout, env=env)
+
+
+# --- a REAL "access denied" (audit round 38) ------------------------------------------------
+
+def _user_sid():
+    out = subprocess.run(["whoami", "/user", "/fo", "csv", "/nh"], capture_output=True,
+                         text=True, check=True).stdout.strip()
+    return out.rsplit(",", 1)[-1].strip().strip('"')
+
+
+def deny_read(path):
+    """Make `path` a file Windows refuses to describe: this user is denied ReadAttributes on it
+    and ListDirectory on its folder (os.stat falls back to listing the folder when the file's
+    own attributes are denied). os.stat then raises PermissionError -- WinError 5, the real
+    one, not a double -- and os.path.exists says False. Undo with allow_read, ALWAYS (a
+    finally): the folder cannot be listed meanwhile, and pytest cannot clean it up."""
+    sid = _user_sid()
+    path = Path(path)
+    for target, right in ((path, "(RA)"), (path.parent, "(RD)")):
+        subprocess.run(["icacls", str(target), "/deny", f"*{sid}:{right}"], capture_output=True,
+                       check=True)
+
+
+def allow_read(path):
+    """Undo deny_read: this user's deny entries on `path` and its folder go."""
+    sid = _user_sid()
+    path = Path(path)
+    for target in (path.parent, path):
+        subprocess.run(["icacls", str(target), "/remove:d", f"*{sid}"], capture_output=True)

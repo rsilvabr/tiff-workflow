@@ -500,6 +500,228 @@ class TestAuditRound37Gates:
         assert tools.thumb_page_args == (256, False), r.result
 
 
+windows_only = pytest.mark.skipif(sys.platform != "win32", reason="Windows access control")
+
+
+def stat_denied_once_after_source_state(monkeypatch, target):
+    """The os.stat double of audit round 38: right after tw.source_state said what it says of
+    `target`, the NEXT os.stat of `target` raises PermissionError -- once, that file only. What
+    a file the system stops describing between the comparison and the swap looks like."""
+    real_stat, real_state = os.stat, tw.source_state
+    armed = {"on": False, "hits": 0}
+
+    def state(path, *a, **k):
+        result = real_state(path, *a, **k)
+        if tw.same_path(str(path), str(target)):
+            armed["on"] = True
+        return result
+
+    def fake_stat(path, *a, **k):
+        if armed["on"] and isinstance(path, (str, os.PathLike)) \
+                and tw.same_path(os.fspath(path), str(target)):
+            armed["on"] = False
+            armed["hits"] += 1
+            raise PermissionError(errno.EACCES, "Access is denied (test)", os.fspath(path))
+        return real_stat(path, *a, **k)
+    monkeypatch.setattr(tw, "source_state", state)
+    monkeypatch.setattr(os, "stat", fake_stat)
+    return armed
+
+
+class TestAuditRound38ThreeStates:
+    """Audit round 38 (38.1): a read that FAILED is not a "no". tw.presence and tw.is_read_only
+    say "unknown" / None; the worker's mode 8 gate asks tw.source_state. Real access-denied
+    reads (icacls: tests/backends.py deny_read) where the step allows it; the os.stat double
+    only for the read-only attribute, which is read right after the source compared "same"."""
+
+    @windows_only
+    def test_a_real_access_denied_read_is_unknown_never_absent(self, tmp_path):
+        from backends import allow_read, deny_read
+        d = tmp_path / "伊豆沼 [FINAL] 50%"
+        d.mkdir()
+        p = d / "photo (2).tif"
+        p.write_bytes(b"ORIGINAL")
+        os.chmod(p, stat.S_IREAD)
+        st = os.stat(p)
+        assert (tw.presence(str(p)), tw.is_read_only(str(p))) == ("file", True)
+        deny_read(p)
+        try:
+            with pytest.raises(PermissionError):
+                os.stat(p)
+            assert not os.path.exists(p), "the trap itself: exists() says False"
+            assert tw.presence(str(p)) == "unknown"
+            assert tw.is_read_only(str(p)) is None
+            assert tw.source_state(str(p), st.st_size, st.st_mtime_ns) == "unknown"
+        finally:
+            allow_read(p)
+            os.chmod(p, stat.S_IWRITE | stat.S_IREAD)
+        assert tw.presence(str(p)) == "file" and tw.is_read_only(str(p)) is False
+        assert tw.presence(str(d)) == "other"
+        assert tw.presence(str(d / "nothing.tif")) == "absent"
+        assert tw.presence(str(d / "no folder" / "x.tif")) == "absent"
+        assert tw.presence(str(d / "bad\0name.tif")) == "absent"
+
+    @windows_only
+    def test_an_unreadable_destination_is_never_written_over(self, tools, photo, tmp_path):
+        """Mode 1: os.path.exists said False of a destination it could not read, and magick
+        wrote straight onto it (a failed write then removes what it wrote)."""
+        from backends import allow_read, deny_read
+        out = tmp_path / "ZIP [x] 伊豆" / photo.name
+        out.parent.mkdir()
+        out.write_bytes(b"ANOTHER PHOTO")
+        deny_read(out)
+        try:
+            r = job(compress_run("--mode", "1"), photo, write_dst=out, final_dst=out)
+        finally:
+            allow_read(out)
+        assert r.result == f"ERROR ({cz._UNREADABLE_DESTINATION}) | {photo.name} | {out}"
+        assert tools.magick_calls == [] and out.read_bytes() == b"ANOTHER PHOTO"
+        assert photo.read_bytes() == b"ORIGINAL"
+
+    @windows_only
+    def test_modes_0_and_9_never_plan_onto_an_unreadable_destination(self, tools, tmp_path):
+        """photo.tiff -> photo.tif: the copy lands with a rename that REPLACES what is there."""
+        from backends import allow_read, deny_read
+        d = tmp_path / "伊豆沼 [FINAL] x"
+        d.mkdir()
+        src = d / "photo 50%off.tiff"
+        src.write_bytes(b"ORIGINAL")
+        place = d / "photo 50%off.tif"
+        place.write_bytes(b"ANOTHER PHOTO")
+        run = compress_run("--mode", "9")
+        f = SimpleNamespace(path=str(src), name=src.name, dir=str(d))
+        deny_read(place)
+        try:
+            planned = cz._keep_original_job(run, f, str(place), str(place), "Uncompressed", {})
+        finally:
+            allow_read(place)
+        assert planned is None
+        assert any(f"ERROR ({cz._UNREADABLE_DESTINATION}) | {src.name}" in m
+                   for _, m in run.log.lines), run.log.lines
+        assert run.err == 1 and place.read_bytes() == b"ANOTHER PHOTO"
+
+    @pytest.fixture
+    def mode8(self, tools, photo, tmp_path, monkeypatch):
+        """A mode 8 job of `photo` (a .tif: it replaces itself) written to a staging folder.
+        go(during_gate): `during_gate` runs right after the ZIP check, before the source is
+        compared with what the worker read (another program at work meanwhile)."""
+        stg = tmp_path / "stg 一時 [x]"
+        stg.mkdir()
+        run = compress_run("--mode", "8", "--staging-dir", str(stg))
+        staged = stg / tw.staged_name(run.run_id, photo.name)
+
+        def go(during_gate):
+            def integrity(path, timeout=30, load_factor=1.0):
+                tools.events.append("integrity")
+                during_gate()
+                return True
+            monkeypatch.setattr(tw, "zip_integrity", integrity)
+            return job(run, photo, write_dst=staged, final_dst=photo)
+        return go, staged
+
+    def test_mode8_a_source_gone_during_the_job_keeps_its_verified_copy(self, mode8, photo, tools):
+        """Owner's decision 42 also at the worker's gate: until round 38 os.path.exists said
+        "the original is gone", the result failed its gate and the staged copy -- the only copy
+        of the photo left -- was dropped by _move_staged."""
+        go, staged = mode8
+        r = go(lambda: photo.unlink())
+        assert r.result == (f"ERROR (the original is gone - the compressed copy was kept) | "
+                            f"{photo.name} | {staged}")
+        assert r.kept_copy == str(staged) and staged.read_bytes() == b"COMPRESSED"
+        assert not r.integrity_failed and not r.can_delete and r.staging_name is None
+        assert "pixels" not in tools.events
+
+    @windows_only
+    def test_mode8_a_source_that_cannot_be_read_keeps_its_copy_and_says_so(self, mode8, photo, tools):
+        from backends import allow_read, deny_read
+        go, staged = mode8
+        try:
+            r = go(lambda: deny_read(photo))
+        finally:
+            allow_read(photo)
+        assert r.result == (f"ERROR (the original cannot be read now - the compressed copy was "
+                            f"kept) | {photo.name} | {staged}")
+        assert r.kept_copy == str(staged) and staged.exists()
+        assert photo.read_bytes() == b"ORIGINAL" and "pixels" not in tools.events
+
+    def test_mode8_a_source_saved_again_during_the_job_stays_and_the_copy_goes(self, mode8, photo, tools):
+        go, staged = mode8
+        r = go(lambda: photo.write_bytes(b"SAVED AGAIN BY ANOTHER PROGRAM"))
+        assert r.integrity_failed and r.integrity_reason == cz.SOURCE_CHANGED
+        assert r.kept_copy is None and not r.can_delete
+        assert "pixels" not in tools.events, "a changed source is not compared"
+
+    def test_mode8_the_normal_case_is_unchanged(self, mode8, photo, tools):
+        go, staged = mode8
+        r = go(lambda: None)
+        assert r.result == f"OK (Uncompressed -> ZIP) | {photo.name}"
+        assert not r.integrity_failed and r.kept_copy is None and "pixels" in tools.events
+
+    def test_in_place_an_unreadable_read_only_attribute_is_said_not_refused(self, tools, photo,
+                                                                            monkeypatch):
+        """Owner's decision (07/12/2026): the swap goes on; the line gets the note. Until round
+        38 is_read_only said False on the error, without a word."""
+        os.chmod(photo, stat.S_IREAD)
+        try:
+            armed = stat_denied_once_after_source_state(monkeypatch, photo)
+            r = job(compress_run(*IN_PLACE), photo)
+        finally:
+            os.chmod(photo, stat.S_IWRITE | stat.S_IREAD)
+        assert armed["hits"] == 1
+        assert r.result == f"OK (Uncompressed -> ZIP) [read-only not checked] | {photo.name}"
+        assert photo.read_bytes() == b"COMPRESSED", "the swap went on"
+
+    def test_in_place_the_normal_line_has_no_note(self, tools, photo):
+        r = job(compress_run(*IN_PLACE), photo)
+        assert r.result == f"OK (Uncompressed -> ZIP) | {photo.name}"
+
+    def test_mode9_landing_says_the_read_only_attribute_was_not_checked(self, tmp_path, monkeypatch):
+        d = tmp_path / "伊豆沼 [FINAL] x"
+        d.mkdir()
+        src = d / "p (1).tif"
+        src.write_bytes(b"ORIGINAL")
+        written = d / "w.tif"
+        written.write_bytes(b"COMPRESSED")
+        st = os.stat(src)
+        run = compress_run("--mode", "9")
+        armed = stat_denied_once_after_source_state(monkeypatch, src)
+        err = cz.complete_keep_original(run, str(written), str(src), str(src), str(d / "OLD_TIFFs"),
+                                        st.st_size, st.st_mtime_ns)
+        assert err is None and armed["hits"] == 1
+        assert src.read_bytes() == b"COMPRESSED"
+        assert (d / "OLD_TIFFs" / src.name).read_bytes() == b"ORIGINAL"
+        assert ("WARN", f"  [read-only not checked] | {src.name} - the original's read-only "
+                        f"attribute could not be read before the swap: the new file is not "
+                        f"read-only") in run.log.lines
+
+    @windows_only
+    def test_mode8_delete_source_says_a_source_it_cannot_read(self, tools, tmp_path):
+        """_delete_sources skipped a source os.path.exists could not see, without a word."""
+        from backends import allow_read, deny_read
+        d = tmp_path / "伊豆沼 [FINAL] x"
+        d.mkdir()
+        src = d / "p (1).tiff"
+        src.write_bytes(b"ORIGINAL")
+        final = tmp_path / "out [x]" / "p (1).tif"
+        final.parent.mkdir()
+        final.write_bytes(b"COMPRESSED")
+        st = os.stat(src)
+        run = compress_run("--mode", "8", "--delete-source")
+        t = cz.Job(src=str(src), write_dst=str(final), final_dst=str(final), name=src.name)
+        r = cz.JobResult(f"OK (Uncompressed -> ZIP) | {src.name}", src.name, str(src),
+                         can_delete=True, src_length=st.st_size, src_mtime_ns=st.st_mtime_ns)
+        outcome = cz._GroupOutcome({}, set(), set(), [(t, r)])
+        deny_read(src)
+        try:
+            cz._delete_sources(run, outcome)
+        finally:
+            allow_read(src)
+        assert src.read_bytes() == b"ORIGINAL"
+        assert run.err == 1
+        assert ("ERROR", f"ERROR (source not deleted: it cannot be read now) | {src.name} | its "
+                         f"compressed copy {final.name} is in place, both files are there") in run.log.lines
+
+
 class TestInPlaceReplace:
     """An in-place write goes over the only copy of the image. It is written to a temp
     sibling, proven (metadata restored, decodes, pixel-identical) and only then renamed onto

@@ -12,6 +12,111 @@ This document tracks critical and significant bug fixes applied to the TIFF Work
 > that way now. Rounds 8-14 shipped after v2.2 and make up **v2.3**. Rounds 15-16 make up **v2.4**,
 > rounds 17-22 **v2.5**.
 
+## v3.4.0-dev4 - Audit round 38: three-state reads, and the `[ ]` twin (R2, second part)
+
+Items 10 and 7 of section 4.2 of the full audit of 01/12/2026 (the three-state reads, the `[ ]`
+twin), rebuilt from the code of dev3 (`AI_tools/261207_Opus_plan_R2p2-R3.md`, round 38; the
+audit's own findings were lost). The rule of round 35's `tw.source_state` -- "it cannot be read"
+is not "it is not there" -- applied to the other reads where a "no" lets a file be written over,
+moved or deleted, or a copy be dropped. Every call of `exists()` / `is_file()` / `isfile()` in
+compress (23) and the wizard (40) was asked that question; those below were the ones where it
+did. The trap: `os.path.exists`/`isfile` say False on any error, and pathlib's `exists`/`is_file`
+RAISE a `PermissionError` up to Python 3.13 and say False from 3.14. All reproduced with a REAL
+access-denied read (icacls: ReadAttributes denied on the file, ListDirectory on its folder;
+`os.stat` raises WinError 5) and proved failing on the code of dev3, on 3.12 and on 3.14.
+
+### HIGH - mode 8 deleted the verified copy of a source it could not read, as "the original is gone"
+**Issue:** the worker's mode 8 gate asked `os.path.exists(src)` before the pixel check. A source
+that could not be read at that moment (another program holding it, access denied) -- or that had
+really vanished -- failed the gate as `the original is gone`, and `_move_staged` dropped the
+staged copy: the copy that had passed the stream check, possibly the only one of the photo left.
+Owner's decision 42 (a copy whose original is gone or cannot be read is KEPT and named) held at
+the landing since round 35, not here. Reproduced end to end (real tools, source denied right
+after the ZIP check): `ERROR (the original is gone - source preserved)`, the copy gone.
+- **Fix:** the gate asks `tw.source_state` with what the worker read: "gone"/"unknown" return
+  `ERROR (the original is gone|cannot be read now - the compressed copy was kept) | name | path`
+  with `kept_copy` (never removed by the clean-up); "changed" is `SOURCE_CHANGED` and the copy
+  goes, without a pixel compare of a file that is not the one read. `_delete_sources` no longer
+  skips, silently, a source `os.path.exists` could not see: one that is absent is skipped, one
+  that cannot be read reaches `source_state` and is `ERROR (source not deleted: it cannot be
+  read now)`.
+- **Files:** `tiff_workflow/compress_tiff_zip.py`
+
+### HIGH - compress wrote onto a destination it could not read, as onto an empty name
+**Issue:** `process_job` decided "SKIP (exists)" and "write through a temp sibling" with
+`os.path.exists(final_dst)`; modes 0/9's plan the same. A destination that could not be read
+(an earlier mode 1 copy edited since, a file of that name in a flat output) was "nothing there":
+no `SKIP (exists)`, and magick was told to write straight onto it; modes 0/9 would land the copy
+with a rename that replaces. Reproduced in mode 1 (real tools, the earlier copy denied):
+magick could not open it (`ERROR (magick) ... Permission denied`) and the job's clean-up of its
+own failed output then DELETED it -- the earlier copy was gone.
+- **Fix:** `tw.presence(path)` ("file", "other", "absent", "unknown"; one function, in
+  `common.py`). A destination that is "unknown" is `ERROR (the destination cannot be read -
+  nothing written) | name | path`, with or without `--overwrite` -- in the worker and in the
+  plan of modes 0/9; nothing is written.
+- **Files:** `tiff_workflow/common.py`, `tiff_workflow/compress_tiff_zip.py`
+
+### MEDIUM - Restore and Delete OLD_TIFFs took a file they could not read for no file
+**Issue:** in the wizard, on Python 3.14 (`Path.exists`/`is_file` say False): Restore moved the
+compressed twin onto a name in `ZIP\` it could not read (`_safe_move` replaces), and "Move all
+back" without overwrite moved a backup over a photo it could not read; the padded conversion
+chose an `OLD_PADDED` name it could not read and, without a hard link, renamed the original over
+that earlier backup. On every version (`os.path.isfile` and a listing that failed): Delete
+OLD_TIFFs read a folder it could not list as "no timestamped sibling" and deleted the base
+backup (round 34's rule), and compared a backup with the NEXT counterpart name when the first one
+could not be read. Up to 3.13 the same reads raised and stopped the wizard mid-Restore.
+- **Fix:** the same `tw.presence`. Restore: a twin that cannot be read is `KEPT BESIDE IT (cannot
+  read it)`; a name in `ZIP\` that cannot be read is not free (`KEPT BESIDE IT (cannot read
+  ...)`); a backup or a place that cannot be read is `FAILED ... left in OLD_TIFFs` (the run
+  returns False). Delete OLD_TIFFs: `_stamped_sibling` raises when the folder cannot be listed
+  and counts a sibling it cannot read; `_purge_delete` keeps the backup (`KEPT (not checked:
+  ...)`); a parent copy that cannot be read is the one compared and is kept with "the parent copy
+  cannot be read". Padded: an `OLD_PADDED` name that cannot be read fails the file, original
+  preserved. "Move all back" also finds its `OLD_TIFFs` folders by name before it stats, and
+  counts with `tw.presence` (checker N-2): up to 3.13 one photo or backup that could not be read
+  stopped it before the first move; now the backup is counted and said `FAILED`.
+- **Files:** `tiff_workflow/wizard.py`
+
+### LOW - a read-only attribute that could not be read was "not read-only", without a word
+**Issue:** `tw.is_read_only` returned False on an `OSError`: a read-only original whose attribute
+could not be read right before its swap lost it (owner's decision 6), and nothing said so.
+- **Fix:** it returns None. Owner's decision for this round (07/12/2026): the swap goes on, it is
+  not refused, and the file's line says `[read-only not checked]` -- on the worker's own line
+  for an in-place swap, as a WARN line right after the landing in modes 0/9, the staging loop and
+  copy-exif.
+- **Files:** `tiff_workflow/common.py`, `tiff_workflow/compress_tiff_zip.py`,
+  `tiff_workflow/copy_exif_to_tiff.py`
+
+### Reproduced, no code change - the `[ ]` twin (item 7)
+The plan's hypothesis ("magick reads `a[1].tif` as page 1 of `a.tif`") was worded wrong, and the
+coder's first test pinned `a.tif`, which proves nothing; the round 38 checker found the real twin.
+ImageMagick does not strip `[1]` out of a name: it GLOBS `[...]`, so `a[1].tif` matches `a1.tif`
+and `0014 [FINAL].tif` matches `0014 F.tif`. A plain path (no `[n]` selector) globs too when the
+literal file does not exist.
+- **Measured** (ImageMagick 7.1.2-27 Q16-HDRI, hostile folder; the literal 1 page of 30x20, its
+  glob twin 2 pages of 30x25, both ZIP TIFFs): with the literal MISSING, `magick identify <plain
+  path>`, `tw.tiff_page_count` and the wizard's `_tiff_page_count` read the twin (2 pages). With
+  the literal locked (opened without sharing) or denied (icacls), they fail. With the literal
+  present, they read the literal.
+- **Impact:** a wrong count in a message. Every gate that decides a replace or a delete fails
+  closed in every state: `tw.pixel_identical` and `_tiff_dimensions`/`_compare_tiff_metadata`
+  (bracket-free alias), `tw.zip_integrity` (tiffraw, `open()`), and the round 36 metadata gate
+  (`open()`). A compress run whose `0014 [FINAL].tif` is moved away right before magick, with
+  `0014 F.tif` beside it, ends in `ERROR (metadata not carried ...)` in modes 1 and 8 (checker).
+  Nothing is written with the twin's pixels.
+- **Not changed this round:** routing every magick read through a bracket-free input
+  (`tw.magick_input`) is the owner's decision, left for later.
+- **Test:** `tests/test_audit_round38.py` `test_the_glob_twin_of_a_bracketed_name` (normal /
+  locked / denied / missing, for `a[1].tif` + `a1.tif` and `0014 [FINAL].tif` + `0014 F.tif`),
+  and the Restore twin of a `[FINAL]` name judged on its own pixels (the wizard's alias).
+
+Not in `known_issues.md` (decision 47): none of these changed the content of a file the toolkit
+wrote; what they did was write over, move or delete another file, or drop a copy, and none
+leaves a mark to search for.
+
+Tests: `tests/test_audit_round38.py` (real tools, real access-denied reads, hostile folders) and
+`tests/test_backend_invariants.py` `TestAuditRound38ThreeStates`.
+
 ## v3.4.0-dev3 - Audit round 37: what the gates see (R2, second part)
 
 R2 part 2 of the fixes of the full audit of 01/12/2026, items 5, 6 and 9 of section 4.2 (the

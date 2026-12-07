@@ -10,6 +10,23 @@ the [GitHub Releases page](https://github.com/rsilvabr/tiff-workflow/releases).
 
 ---
 
+## v3.4.0-dev4
+
+Development version, not published (tag only). Audit round 38: a file the system cannot read
+right now is never taken for "no file there". Nothing changes when every file can be read.
+
+- **Mode 8 keeps the copy of a source it cannot read**: when the original cannot be read (or is gone) right before the pixel check, the verified compressed copy is kept where it is and the `ERROR` names it, as at the landing since 3.4.0-dev1. Until now the line said "the original is gone" and the copy was deleted (the only copy left when the original really was gone). A source saved again meanwhile is said as such (`the original changed while it was being compressed`)
+- **No file is written over because it could not be read**: compress refuses a destination it cannot read (`ERROR (the destination cannot be read - nothing written)`), instead of writing onto it as onto an empty name; the same in the plan of modes 0/9
+- **The read-only attribute**: when it cannot be read right before a swap, the swap still happens and the file's line says `[read-only not checked]` (owner's decision); until now it was taken as "not read-only" without a word. compress and copy-exif
+- **The wizard's Restore and Delete OLD_TIFFs**: a compressed twin, a name in `ZIP\`, a place in the parent folder, a parent copy, a timestamped sibling or a backup folder that cannot be read is said and left alone. Until now such a file read as absent -- on Python 3.14 the twin went onto a name in `ZIP\` it could not read and a backup over a photo; on every version a base backup was deleted when its folder could not be listed -- or, up to Python 3.13, stopped the wizard with an error. The padded conversion never renames an original onto an `OLD_PADDED` name it cannot read
+- The `[ ]` twin the audit suspected is real, for a file that no longer exists: ImageMagick globs `[...]` in a name (`a[1].tif` matches `a1.tif`, `0014 [FINAL].tif` matches `0014 F.tif`), and a plain path globs too when the literal file is missing. Then the page counters (`tw.tiff_page_count`, the wizard's `_tiff_page_count`) count the twin's pages: a wrong message at worst. Every check that decides a replace or a delete (pixels, dimensions, ZIP integrity, the metadata gate) fails closed, so no file is touched; a locked or unreadable literal is an error, never the twin. No code change this round; the behaviour is pinned by a test
+
+For the release notes:
+- A file that cannot be read (another program's lock, access denied, a drive not ready) is never treated as absent: compress refuses to write onto it, mode 8 keeps the compressed copy of a source it cannot read (and names it), Restore and Delete OLD_TIFFs leave such files alone and say so
+- `[read-only not checked]` on a line: the read-only attribute of that original could not be read before the swap; the new file is not read-only
+
+---
+
 ## v3.4.0-dev3
 
 Development version, not published (tag only). Audit round 37: what the gates see of the file
