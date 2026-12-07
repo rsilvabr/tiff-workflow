@@ -2834,114 +2834,6 @@ def _image_page_indices(geo: List[Tuple[str, int, int]]) -> List[int]:
     return keep
 
 
-# Structural TIFF tags a lossless recompress legitimately rewrites (new strip layout,
-# new compression, magick's own stamps). Excluded from the EXIF-presence check below so
-# a healthy uncompressed -> ZIP pair still passes the purge gate.
-_METADATA_STRUCTURAL_TAGS = frozenset({
-    "SubfileType", "ImageWidth", "ImageHeight", "BitsPerSample", "Compression",
-    "PhotometricInterpretation", "FillOrder", "StripOffsets", "RowsPerStrip",
-    "StripByteCounts", "PlanarConfiguration", "SamplesPerPixel", "PageNumber",
-    "Predictor", "TileWidth", "TileLength", "TileOffsets", "TileByteCounts",
-    "ThumbnailOffset", "ThumbnailLength", "JPEGTables",
-    "ModifyDate", "DateTime", "Software",
-})
-
-
-def _tiff_metadata_signature(path) -> Optional[Dict]:
-    """Key metadata of a TIFF for the purge gate, or None when it cannot be read.
-
-    audit round 16: the purge verified PIXELS only, so a conversion that dropped
-    metadata (a lost per-page SubfileType, an EXIF block or ICC profile that never
-    landed) purged the last good backup. Captured per file:
-      - per-IFD SubfileType (exiftool -n, parsed by tw._parse_subfile_types),
-      - EXIF PRESENCE per page (whether a page's IFD carries any non-structural tag),
-        plus presence of non-IFD metadata groups file-wide. Identity is impossible
-        here: a bare `magick -compress zip` rewrites IFD0 and does not carry user EXIF
-        tags across (verified live), so the comparison is presence, not equality of
-        values. Per page because an added/regenerated thumbnail page legitimately
-        carries tags page 0 never had,
-      - the ICC profile, as a SHA-256 of its raw bytes (identity; verified to survive
-        a magick ZIP recompress byte-for-byte),
-      - audit round 28: every XMP and IPTC value (identity). The gate read EXIF only, so a
-        kept file that had lost its keywords and captions -- or held them as '???' after a
-        trip through the MIE container -- still purged the last good copy. The only XMP
-        a rewrite by this toolkit changes is xmpMM:History (one entry appended; checked on
-        real mode-9 rewrites of Lightroom and Capture One exports), so those keys are
-        left out and nothing else is,
-      - audit round 28: the per-page sample layout (_tiff_sample_layout): a neutral RGB
-        page magick collapsed to one gray channel is pixel-identical through magick's own
-        decode, so the RMSE compare passed it.
-    None means "cannot know" -- missing exiftool, unreadable tags -- and the caller
-    must treat it as a refusal, never as "metadata matches". Fail closed.
-    """
-    try:
-        timeout = _work_timeout(30, path)
-        r = _run_exiftool(
-            ["-a", "-G1", "-s", "-s", "-n", "-SubfileType", str(path)],
-            timeout, text=True,
-        )
-        if r.returncode != 0:
-            return None
-        subfile = {}
-        for line in (r.stdout or "").splitlines():
-            m = re.match(r"^\[IFD(\d+)\]\s+SubfileType:\s*(\d+)\s*$", line.strip())
-            if m:
-                subfile[int(m.group(1))] = int(m.group(2))
-
-        r = _run_exiftool(
-            ["-a", "-G1", "-s", "-EXIF:all", str(path)],
-            timeout, text=True,
-        )
-        if r.returncode != 0:
-            return None
-        exif_pages: Dict[int, bool] = {}
-        exif_other = set()
-        for line in (r.stdout or "").splitlines():
-            m = re.match(r"^\[([^\]]+)\]\s+(\S+)\s*:\s*(.*)$", line.strip())
-            if not m or m.group(2) in _METADATA_STRUCTURAL_TAGS:
-                continue
-            ifd = re.fullmatch(r"IFD(\d+)", m.group(1))
-            if ifd:
-                exif_pages[int(ifd.group(1))] = True
-            else:
-                exif_other.add(m.group(1))
-
-        r = _run_exiftool(
-            ["-q", "-q", "-b", "-ICC_Profile", str(path)],
-            timeout,
-        )
-        if r.returncode != 0:
-            return None
-        icc = r.stdout
-        if isinstance(icc, str):  # mocked subprocess results are str
-            icc = icc.encode()
-        icc_hash = hashlib.sha256(icc).hexdigest() if icc else None
-
-        r = _run_exiftool(
-            ["-a", "-G1", "-s", "-j", "-XMP:all", "-IPTC:all", str(path)],
-            timeout, text=True,
-        )
-        if r.returncode != 0:
-            return None
-        rows = json.loads(r.stdout or "[]")
-        if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
-            return None
-        # XMP-x:XMPToolkit: a source without XMP gets a packet when the History entry is
-        # written, and its header names the writer (exiftool).
-        xmp_iptc = {k: v for k, v in rows[0].items()
-                    if k not in ("SourceFile", "XMP-x:XMPToolkit")
-                    and not k.startswith("XMP-xmpMM:History")}
-
-        layout = _tiff_sample_layout(path)
-        if layout is None:
-            return None
-    except Exception:
-        return None
-    return {"subfile": subfile, "exif_pages": exif_pages,
-            "exif_other": exif_other, "icc": icc_hash,
-            "xmp_iptc": xmp_iptc, "layout": layout}
-
-
 def _compare_output(result) -> str:
     """What a finished `magick compare` printed: the metric goes to stderr."""
     return result.stdout.strip() if result.stdout else result.stderr.strip() if result.stderr else ""
@@ -3007,54 +2899,152 @@ def _pages_identical(old_path: Path, new_path: Path, pairs) -> tuple[bool, str]:
     return True, ""
 
 
-def _metadata_matches(old_path: Path, new_path: Path, pairs) -> tuple[bool, str]:
-    """audit round 16: pixel equality alone does not prove the backup is redundant --
-    a conversion can drop metadata (a per-page SubfileType, the EXIF block, the ICC
-    profile) while leaving every pixel intact, and this gate authorises permanently
-    deleting the original. Compared on the same page pairs that were pixel-compared:
-    per-IFD SubfileType (absent == 0 per the TIFF spec), EXIF presence per group,
-    and ICC profile identity. Missing exiftool or unreadable tags refuse the purge.
-    """
-    old_meta = _tiff_metadata_signature(old_path)
-    new_meta = _tiff_metadata_signature(new_path)
-    if old_meta is None or new_meta is None:
-        return False, "metadata unreadable (exiftool) -- refusing purge"
-    for old_page, new_page in pairs:
-        old_st = old_meta["subfile"].get(old_page, 0)
-        new_st = new_meta["subfile"].get(new_page, 0)
-        if old_st != new_st:
-            return False, f"SUBFILETYPE_MISMATCH page {old_page}: {old_st} vs {new_st}"
-        # EXIF presence on the compared page: an added/regenerated thumbnail page
-        # legitimately carries tags page 0 never had, so only aligned pages compare.
-        if old_meta["exif_pages"].get(old_page, False) != new_meta["exif_pages"].get(new_page, False):
-            return False, f"EXIF_MISMATCH page {old_page} (metadata block present on only one side)"
-    if old_meta["exif_other"] != new_meta["exif_other"]:
-        return False, ("EXIF_MISMATCH (metadata groups differ: "
-                       f"{sorted(old_meta['exif_other'])} vs {sorted(new_meta['exif_other'])})")
-    if old_meta["icc"] != new_meta["icc"]:
-        return False, "ICC_PROFILE_MISMATCH"
-    old_x, new_x = old_meta.get("xmp_iptc"), new_meta.get("xmp_iptc")
-    if old_x is None or new_x is None:
-        return False, "XMP/IPTC unreadable -- refusing purge"
-    if old_x != new_x:
-        diff = sorted(k for k in set(old_x) | set(new_x) if old_x.get(k) != new_x.get(k))
-        return False, f"XMP_IPTC_MISMATCH ({', '.join(diff[:5])}{' ...' if len(diff) > 5 else ''})"
-    layout_diff = _sample_layout_diff(old_meta.get("layout"), new_meta.get("layout"),
-                                      pages=list(pairs))
+#: The verdict of a pair whose tags differ (audit round 40): _purge_verdict adds _KEEP_IT to it.
+_METADATA_MISMATCH = "METADATA_MISMATCH"
+#: Owner's decision 4 of 07/12/2026: a backup whose copy lost something is the only full copy of
+#: it, and the purge says so -- "keep it" and where the affected versions are listed.
+_KEEP_IT = ("its copy lost metadata this backup holds: keep the backup "
+            "(docs/known_issues.md)")
+#: A copy that lost nothing but differs -- a value changed, or the copy has something the
+#: backup has not: edited after it was written, not a bug of an old version (checker M-4).
+_DIFFERS = ("its copy differs from this backup without having lost anything to it (edited "
+            "after it was written?): the backup is kept -- compare the two")
+#: What a thumbnail page holds that is no one's data (checker M-1): how its pixels are stored,
+#: what ImageMagick adds to one, its SubfileType. A removed thumbnail page that holds anything
+#: else is a loss.
+_THUMBNAIL_PAGE_OWN = tw.STRUCTURAL_TAGS | tw.THUMBNAIL_PAGE_MAY_CHANGE | {254}
+#: The sentence of tw.tiff_metadata_diff that loses the source's History entries.
+_HISTORY_NOT_KEPT = "XMP-xmpMM:History: the source's entries are not all kept"
+
+
+def _is_loss(sentence: str) -> bool:
+    """A sentence of the metadata gate that says the copy LOST something the backup holds."""
+    return sentence.endswith(" lost") or sentence == _HISTORY_NOT_KEPT
+
+
+def _metadata_refusal(diff: List[str]) -> str:
+    """The verdict of a metadata gate that found `diff`: METADATA_UNREADABLE when a reader
+    could not read, else METADATA_MISMATCH (<first difference>; +N more), a loss first --
+    _lost_something reads it back."""
+    if diff[0].startswith(("the tags cannot be read", "the metadata cannot be read")):
+        return f"METADATA_UNREADABLE ({diff[0]}) -- refusing purge"
+    diff = sorted(diff, key=lambda s: not _is_loss(s))
+    more = f"; +{len(diff) - 1} more" if len(diff) > 1 else ""
+    return f"{_METADATA_MISMATCH} ({diff[0]}{more})"
+
+
+def _lost_something(detail: str) -> bool:
+    """True when a METADATA_MISMATCH verdict (_metadata_refusal) names a loss: its first
+    difference, where a loss is put, is one."""
+    head = f"{_METADATA_MISMATCH} ("
+    if not detail.startswith(head) or not detail.endswith(")"):
+        return False
+    return _is_loss(re.sub(r"; \+\d+ more$", "", detail[len(head):-1]))
+
+
+def _copy_additions(old_path: Path, new_path: Path, pairs, timeout) -> List[str]:
+    """What the copy has and the backup does not, where it changes what the backup is
+    (checker M-2; the two-way rule of the purge gate since round 16/28): an ICC profile or a
+    SubfileType other than 0 (absent is 0) on a compared page, an XMP field or IPTC dataset
+    anywhere but what a rewrite writes on purpose (tw._DIFF_OWN: its History entry, the XMP
+    toolkit's name). tw.tiff_metadata_diff answers the other way, what the copy lost or
+    changed. Raises when a reader cannot read -- the caller refuses."""
+    s = tw.tiffraw.read_structure(str(old_path))
+    d = tw.tiffraw.read_structure(str(new_path))
+    out = []
+    for sp, dp in pairs:
+        a, b = s.pages[sp].tags, d.pages[dp].tags
+        if 34675 in b and 34675 not in a:
+            out.append(f"page {sp}: tag 34675 (ICC profile) added")
+        if 254 in b and 254 not in a and tw.tiffraw.numbers(b[254], d.byteorder) != [0]:
+            out.append(f"page {sp}: tag 254 (SubfileType) added")
+    data = json.loads(tw.exiftool(["-j", "-n", "-G0:1", "-a", "-struct", str(old_path),
+                                   str(new_path)], timeout=timeout))
+    if len(data) != 2:
+        raise ValueError(f"{len(data)} answers for 2 files")
+    old_keys, new_keys = (tw._diff_keys(x) for x in data)
+    for key, value in new_keys.items():
+        if (key.startswith(("XMP-", "IPTC:")) and not key.startswith(tw._DIFF_OWN)
+                and key not in old_keys and value not in ("", [], {})):
+            out.append(f"{key} added")
+    return out
+
+
+def _removed_thumbnail_losses(old_path: Path, pages) -> List[str]:
+    """The tags of the backup's thumbnail `pages` -- pages its copy does not have -- that are
+    not _THUMBNAIL_PAGE_OWN: what removing them lost (checker M-1). Raises when tiffraw cannot
+    read the backup."""
+    s = tw.tiffraw.read_structure(str(old_path))
+    return [f"page {i} (a thumbnail page the copy does not have): tag {code} lost"
+            for i in pages for code in sorted(s.pages[i].tags) if code not in _THUMBNAIL_PAGE_OWN]
+
+
+def _is_padded_copy(old_layout: List[Dict], new_layout: List[Dict], pairs) -> bool:
+    """True when, on the compared pages, `new` differs from `old` only by the depth the padded
+    conversion changes: every page whose BitsPerSample differs goes from 16 to 8 bits per
+    sample, and at least one does. The caller has already proven the pixels identical (magick
+    scales both to its own quantum, so only padded 16-bit values equal an 8-bit page) and the
+    rest of the layout the same. Only such a pair is judged with tw.PADDED_MAY_CHANGE."""
+    changed = False
+    for sp, dp in pairs:
+        a, b = str(old_layout[sp]["bits"]).split(), str(new_layout[dp]["bits"]).split()
+        if a == b:
+            continue
+        if len(a) != len(b) or any(x != "16" or y != "8" for x, y in zip(a, b)):
+            return False
+        changed = True
+    return changed
+
+
+def _metadata_gate(old_path: Path, new_path: Path, pairs, thumb_page: bool) -> Tuple[bool, str]:
+    """The metadata half of the purge gate, for pages whose pixels are already proven equal
+    (audit round 40, the plan's R3b): the sample layout of the compared `pairs`, then
+    tw.tiff_metadata_diff -- the gate every rewrite of the backends and the padded conversion
+    passes (every tag of every page by value, XMP/IPTC/EXIF/GPS/Interop/Photoshop/maker notes),
+    with `thumb_page` when a thumbnail page was added, removed or regenerated (page 0 alone),
+    and tw.PADDED_MAY_CHANGE for a padded copy (_is_padded_copy). No other list. A difference
+    or a file either reader cannot read refuses (fail closed). (ok, "" or a note for the
+    verdict | the refusal)."""
+    old_layout = _tiff_sample_layout(old_path)
+    new_layout = _tiff_sample_layout(new_path)
+    # The layout stays here: magick can write a neutral RGB page as one gray channel and keep
+    # every pixel equal through its own decode (round 28); the tags carry no trace of it.
+    layout_diff = _sample_layout_diff(old_layout, new_layout, pages=list(pairs), compare_bits=False)
     if layout_diff:
         return False, f"SAMPLE_LAYOUT_MISMATCH ({layout_diff})"
-    return True, ""
+    assert old_layout is not None and new_layout is not None
+    padded = _is_padded_copy(old_layout, new_layout, pairs)
+    if not padded:
+        layout_diff = _sample_layout_diff(old_layout, new_layout, pages=list(pairs))
+        if layout_diff:
+            return False, f"SAMPLE_LAYOUT_MISMATCH ({layout_diff})"
+    timeout = _work_timeout(60, old_path, new_path)
+    try:
+        diff = tw.tiff_metadata_diff(str(old_path), str(new_path), thumb_page=thumb_page,
+                                     may_change=tw.PADDED_MAY_CHANGE if padded else frozenset(),
+                                     timeout=timeout)
+        if not diff:
+            diff = _copy_additions(old_path, new_path, pairs, timeout)
+    except Exception as e:      # a refusal, never a pass
+        diff = [f"the metadata cannot be read ({tw.one_line(str(e))[:200]})"]
+    if diff:
+        return False, _metadata_refusal(diff)
+    return True, ", padded 16 -> 8-bit" if padded else ""
 
 
 @_scoped_magick_aliases
 def _compare_tiff_metadata(old_path: Path, new_path: Path) -> tuple[bool, str]:
-    """
-    Compare two TIFFs pixel-by-pixel using RMSE.
-    Returns (match, details).
-    - If RMSE = 0 (within tolerance), images are pixel-identical
-    - If dimensions differ, returns False immediately
-    - If RMSE > 0, images differ
-    """
+    """The gate of Delete OLD_TIFFs (it authorises deleting the backup `old_path`) and of
+    Restore's compressed twin: (match, details). Dimensions, page count, every page's pixels
+    (RMSE through magick, _pages_identical), then the sample layout and the tags
+    (_metadata_gate: tw.tiff_metadata_diff, the one metadata gate of the toolkit -- audit
+    round 40, the plan's R3b; it replaced the wizard's own presence checks, which never saw a
+    private tag, an EXIF value or a maker note) and what the copy adds (_copy_additions). A
+    thumbnail page added, removed or regenerated is excused only next to page 0, the one image
+    page a --generate-thumbnail output has, and never when every page kept its pixels (each
+    page is then judged with its own tags); a removed one only when it held nothing of its own
+    (_removed_thumbnail_losses). Strict (owner's decision 4 of 07/12/2026): a copy that lost a tag does not
+    match, whoever wrote it -- docs/known_issues.md lists the versions that did."""
 
     old_w, old_h = _tiff_dimensions(old_path)
     new_w, new_h = _tiff_dimensions(new_path)
@@ -3084,10 +3074,15 @@ def _compare_tiff_metadata(old_path: Path, new_path: Path) -> tuple[bool, str]:
     if old_pages == new_pages:
         strict_ok, strict_detail = _pages_identical(old_path, new_path, [(i, i) for i in range(old_pages)])
         if strict_ok:
-            meta_ok, meta_detail = _metadata_matches(old_path, new_path, [(i, i) for i in range(old_pages)])
-            if not meta_ok:
-                return False, meta_detail
-            return True, f"IDENTICAL ({old_w}x{old_h}, {old_pages} page(s))"
+            meta_ok, meta_detail = _metadata_gate(old_path, new_path,
+                                                  [(i, i) for i in range(old_pages)], False)
+            if meta_ok:
+                return True, f"IDENTICAL ({old_w}x{old_h}, {old_pages} page(s){meta_detail})"
+            # Every page's pixels are equal: nothing was regenerated, every page was judged with
+            # its own tags, and a loss on a preview page keeps the backup (checker B-1 of round
+            # 40: falling to the thumbnail rule below compared page 0 alone and let a copy
+            # v3.3.0 wrote, without its preview page's 35244, delete the backup).
+            return False, meta_detail
     else:
         strict_ok, strict_detail = False, f"PAGE_COUNT_MISMATCH {old_pages} vs {new_pages}"
 
@@ -3113,12 +3108,27 @@ def _compare_tiff_metadata(old_path: Path, new_path: Path) -> tuple[bool, str]:
     if len(old_img) == old_pages and len(new_img) == new_pages:
         # No thumbnail on either side -- nothing to excuse, the strict verdict stands.
         return False, strict_detail
+    if old_img != [0] or new_img != [0]:
+        # Audit round 40: compress writes a thumbnail only next to page 0 and drops every other
+        # page that is not one (tw.thumbnail_safe_source); the metadata gate with a thumbnail
+        # page compares page 0 alone. Another image page next to a thumbnail is not excused.
+        return False, strict_detail
 
     img_ok, _img_detail = _pages_identical(old_path, new_path, list(zip(old_img, new_img)))
     if not img_ok:
         return False, strict_detail
 
-    meta_ok, meta_detail = _metadata_matches(old_path, new_path, list(zip(old_img, new_img)))
+    if new_pages < old_pages:
+        # A thumbnail page removed: excused only when it held nothing but what a thumbnail page
+        # is made of (checker M-1, owner's decision 4 -- what it held is lost otherwise).
+        try:
+            lost = _removed_thumbnail_losses(old_path, range(1, old_pages))
+        except Exception as e:  # a refusal, never a pass
+            lost = [f"the tags cannot be read ({tw.one_line(str(e))[:200]})"]
+        if lost:
+            return False, _metadata_refusal(lost)
+
+    meta_ok, meta_detail = _metadata_gate(old_path, new_path, [(0, 0)], True)
     if not meta_ok:
         return False, meta_detail
 
@@ -3128,7 +3138,7 @@ def _compare_tiff_metadata(old_path: Path, new_path: Path) -> tuple[bool, str]:
         note = "thumbnail removed"
     else:
         note = "thumbnail regenerated"
-    return True, f"IDENTICAL ({old_w}x{old_h}, {len(old_img)} image page(s), {note})"
+    return True, f"IDENTICAL ({old_w}x{old_h}, {len(old_img)} image page(s), {note}{meta_detail})"
 
 
 @_scoped_magick_aliases
@@ -4445,6 +4455,8 @@ def _purge_verdict(item) -> Optional[Tuple[Path, Path, str]]:
         return None
     match, detail = _compare_tiff_metadata(old_file, new_file)
     if not match:
+        if detail.startswith(_METADATA_MISMATCH):
+            detail = f"{detail} -- {_KEEP_IT if _lost_something(detail) else _DIFFERS}"
         return (old_file, new_file, detail)
     return None
 
@@ -4519,6 +4531,21 @@ def _purge_report(folder: Path, old_dirs: list, items: list, orphans: list, mism
         _say(f"\n{head}", "red")
         for old_file, _new_file, reason in mismatches:
             _say(f"  ! {old_file.relative_to(folder)}: {reason}", "red")
+        lost = sum(1 for m in mismatches if m[2].endswith(_KEEP_IT))
+        differ = sum(1 for m in mismatches if m[2].endswith(_DIFFERS))
+        if lost:
+            # Owner's decision 4 of 07/12/2026 (audit round 40): said, not only "MISMATCH".
+            _say(f"\n{lost} backup(s) hold metadata their copy in the parent folder does not "
+                 f"have. compress before 3.4.0-dev2 and the padded conversion before 3.4.0-dev5 "
+                 f"wrote copies that lost tags (and compress 3.4.0-dev2 to dev4 a camera's maker "
+                 f"note): such a backup is the only full copy of them. Keep it -- "
+                 f"docs/known_issues.md says how to find those files and what to do.", "red")
+        if differ:
+            # checker M-4 of round 40: an edited copy is not the bug of an old version.
+            _say(f"\n{differ} backup(s) differ from their copy in the parent folder without "
+                 f"having lost anything to it: a value changed, or the copy has something the "
+                 f"backup has not -- edited after it was written? Both are kept: compare them "
+                 f"and keep the one you want.", "red")
 
     if orphans:
         note = (f"{len(orphans)} file(s) have no counterpart in the parent folder and will be "

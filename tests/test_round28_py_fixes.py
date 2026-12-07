@@ -32,7 +32,9 @@ from test_presets import _cfg as _preset_cfg, _compress_entry, calls  # noqa: E4
 from test_diagnose_preset import (  # noqa: E402,F401
     _cfg as _diag_cfg, _entry as _diag_entry, _padded, _settings, _tree, home)
 
-FIXTURES = Path(os.environ.get("TW_FIXTURES") or r"E:\TESTE\TIFF_scans_varied")
+# TW_FIXTURES is the fixture ROOT, as for the battery and test_round28_backends.py (it named
+# TIFF_scans_varied itself here, and a run with TW_FIXTURES=E:\TESTE skipped these: round 40)
+FIXTURES = Path(os.environ.get("TW_FIXTURES", r"E:\TESTE")) / "TIFF_scans_varied"
 NEUTRAL_RGB = FIXTURES / "rgb16_photoshop_noicc__000015990010.tif"
 NEUTRAL_RGBI = FIXTURES / "rgbi16_vuescan_srgb__0019.tif"
 HOSTILE = Path("190815_Film_伊豆沼_夏 [FINAL]") / "NORITSU"
@@ -178,7 +180,9 @@ def test_purge_gate_sees_a_gray_collapse_and_lost_xmp_iptc(tmp_path):
 
     _exif_write(new, "-XMP:all=", "-IPTC:all=")          # keywords and captions lost
     ok, detail = ct._compare_tiff_metadata(old, new)
-    assert not ok and "XMP_IPTC" in detail, detail
+    assert not ok and detail.startswith("METADATA_MISMATCH ("), detail
+    lost = ct.tw.tiff_metadata_diff(str(old), str(new))  # audit round 40: the purge's comparator
+    assert "IPTC:Keywords lost" in lost and "XMP-dc:Subject lost" in lost, lost
 
     rewrite(["-type", "TrueColor"])
     _exif_write(new, "-IPTC:Keywords=???")                # the '???' of finding #3

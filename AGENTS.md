@@ -99,7 +99,8 @@ starts it.
   The wizard's own
   TIFF helpers that remain (`_tiff_sample_layout`, `_magick_spec`, ...) serve the padded
   conversion and the purge gate and are a separate pipeline; the padded conversion's metadata
-  copy and gate are the common module's (`finish_written_tiff`, `tiff_metadata_diff`; round 39).
+  copy and gate are the common module's (`finish_written_tiff`, `tiff_metadata_diff`; round 39),
+  and so is the purge gate's metadata half (`_metadata_gate` -> `tiff_metadata_diff`; round 40).
 - **A worker never logs, counts or lands a file.** `process_job` and
   `process_pair` run on pool threads: they run the tools, apply the gates to
   the file they wrote and RETURN a result. The caller's thread logs it, counts
@@ -178,7 +179,15 @@ starts it.
   same copy and gate since round 39, with `may_change=PADDED_MAY_CHANGE` (BitsPerSample and the
   four sample-value tags, which `padded_sample_values` writes for 8 bits; owner's decision 3 of
   07/12/2026) -- a tag on a may-change list must still be there. The wizard's Delete OLD_TIFFs
-  gate is to use the same function (the plan's R3b); until then it keeps its own checks.
+  gate (`_compare_tiff_metadata`, also Restore's twin) uses the same function since round 40
+  (`_metadata_gate`): no list but `PADDED_MAY_CHANGE`, and that one only for a pair whose depth
+  went 16 -> 8 with equal pixels (`_is_padded_copy`); `thumb_page=True` only for a thumbnail next
+  to page 0, and only when no page pair kept every pixel (equal pixels: every page is judged with
+  its own tags, and that verdict is final); a removed thumbnail page only when it held nothing of
+  its own. What the copy ADDS (ICC, SubfileType, XMP, IPTC) is checked too (`_copy_additions`).
+  Strict (owner's decision 4 of 07/12/2026): a copy an earlier version wrote that lost a tag
+  keeps its backup, and the purge says "keep the backup (docs/known_issues.md)"; a copy that only
+  differs gets its own message (`_DIFFERS`).
   Since v3.1 the tool helpers (`exiftool`, `magick_run`, `ifd0_compression`,
   `tiff_sample_layout`, `backup_tiff_metadata`) RAISE `tw.ToolError` instead of
   returning `(ok, value)`; the yes/no gates still answer False. Catch

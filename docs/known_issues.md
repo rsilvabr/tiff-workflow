@@ -28,6 +28,20 @@ writes (it adds no history entry).
 
 ## The list, newest first
 
+### The wizard's Delete OLD_TIFFs deleted backups whose copy had lost tags -- before 3.4.0-dev6
+
+**What:** Delete OLD_TIFFs deletes a backup in `OLD_TIFFs\` once its copy in the parent folder
+is verified. The check compared the pixels and only some metadata: whether page 0 had EXIF at
+all, the ICC profile, the XMP and IPTC text. A copy that had lost what the entries below
+describe -- a scanner's private tags, PrintIM, Rating, a preview page's tags, exact EXIF values,
+`crs:HealVersion`, a camera's maker note -- passed, and its backup, the only full copy of those
+tags, was deleted.
+**Which files:** the backups Delete OLD_TIFFs deleted with a version before 3.4.0-dev6, next to a
+copy listed by the entries below. They are gone; nothing on disk tells which they were.
+**What to do:** nothing brings a deleted backup back (a backup drive or `tools/move_old_backups.py`'s
+archive may still hold it). Since 3.4.0-dev6 Delete OLD_TIFFs compares every tag and keeps such a
+backup, listed as `MISMATCH (METADATA_MISMATCH ...)` with "keep the backup": keep it.
+
 ### The wizard's padded conversion lost tags -- before 3.4.0-dev5
 
 **What:** the wizard's "convert padded 16-bit files to 8-bit" (Diagnose, workflow 7, a Diagnose

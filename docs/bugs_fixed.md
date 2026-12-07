@@ -12,6 +12,83 @@ This document tracks critical and significant bug fixes applied to the TIFF Work
 > that way now. Rounds 8-14 shipped after v2.2 and make up **v2.3**. Rounds 15-16 make up **v2.4**,
 > rounds 17-22 **v2.5**.
 
+## v3.4.0-dev6 - Audit round 40: Delete OLD_TIFFs judges the tags with tw.tiff_metadata_diff (R3b)
+
+The second half of R3 of the full audit of 01/12/2026 ("the wizard's Delete OLD_TIFFs gate and
+padded conversion are to use the same function and list"), rebuilt from the code of dev5
+(`AI_tools/261207_Opus_plan_R2p2-R3.md`, round 40). Reproduced with the real tools on a scan in a
+hostile folder and proved failing on the code of dev5.
+
+### HIGH - Delete OLD_TIFFs deleted a backup whose copy had lost tags
+**Issue:** `_compare_tiff_metadata`, the gate that authorises DELETING a backup in `OLD_TIFFs/`
+(and decides which file is Restore's compressed twin), proved pixels, dimensions and pages, and
+for the metadata ran `_metadata_matches` over `_tiff_metadata_signature`: per-page SubfileType,
+whether a page "had EXIF" at all, the ICC profile, the XMP/IPTC text and the sample layout. It
+saw no private tag, no EXIF value, no maker note, no tag a writer invented. A copy compress wrote
+before 3.4.0-dev2 -- SilverFast's 35244, PrintIM, Rating, exact EXIF values and
+`crs:HealVersion` lost (`docs/known_issues.md`) -- passed, and its backup, the only full copy of
+those tags, was deleted. Measured: a one-page SilverFast-like scan (35244, Rating, no XMP)
+compressed by v3.3.0 itself (mode 9, `git archive v3.3.0`) in a hostile folder: the copy lacks
+35244 and nothing else, and dev5's gate said `IDENTICAL` and deleted the backup. (A scan with
+retouched Lightroom XMP was already kept by dev5's XMP text check: `crs:HealVersion` lost.)
+- **Fix:** the metadata half of the gate is `_metadata_gate`: the sample layout of the compared
+  pages (kept: a neutral RGB page written as gray has no trace in the tags, round 28), then
+  `tw.tiff_metadata_diff(old, new, thumb_page=..., may_change=...)` -- the gate of every rewrite.
+  The lists: none for a plain copy; `tw.PADDED_MAY_CHANGE` only for a padded copy
+  (`_is_padded_copy`: every page whose depth differs went from 16 to 8 bits per sample, the rest
+  of the layout equal, after the pixels were proven equal); `MAKER_NOTE_OFFSET_TAGS` by presence
+  only, always (inside the comparator). `thumb_page=True` (page 0 alone, as compress's own gate
+  with `--generate-thumbnail`) only on the thumbnail route. A difference is `METADATA_MISMATCH
+  (<first difference>; +N more)`; a file either reader cannot read (or the call failing) is
+  `METADATA_UNREADABLE (...) -- refusing purge`. Pixels and pages are unchanged
+  (`_pages_identical`).
+- **Strict** (owner's decision 4, 07/12/2026): a backup whose copy lost something is not
+  deletable, whoever wrote the copy. The purge's line says `... -- its copy lost metadata this
+  backup holds: keep the backup (docs/known_issues.md)` and, after the list of kept files, which
+  versions wrote such copies and "Keep it". A refusal for another reason (unreadable, pixels,
+  layout) does not point there.
+- **The thumbnail rule:** a thumbnail page added, removed or regenerated is excused next to page 0
+  alone -- the one image page a `--generate-thumbnail` output has (`thumbnail_safe_source` drops no
+  other page). Another full-size page next to a thumbnail (a scanner's IR) used to be excused with
+  its pixels and its "presence of EXIF" compared; with the comparator reading page 0 only there,
+  that pair is now kept. When every page's pixels are equal nothing was regenerated: the pages
+  are judged with their own tags and that verdict is final -- a copy that lost a preview page's
+  tags keeps the backup (the checker's B-1: the first version of this round let such a refusal
+  fall to the thumbnail rule, which compares page 0 alone, and a copy v3.3.0 wrote without its
+  preview page's 35244 deleted the backup: `IDENTICAL (..., thumbnail regenerated)`). A thumbnail
+  page removed is excused only when it held nothing but what a thumbnail page is made of
+  (`STRUCTURAL_TAGS`, `THUMBNAIL_PAGE_MAY_CHANGE`, SubfileType); anything else on it is
+  `METADATA_MISMATCH (page N (a thumbnail page the copy does not have): tag X lost)` (M-1,
+  decision 4; no version of the toolkit removes a thumbnail without writing another).
+- **Both ways** (the checker's M-2): `tw.tiff_metadata_diff` answers what the copy lost or
+  changed. What the copy ADDS is checked as the gate did since round 16/28
+  (`_copy_additions`): an ICC profile or a SubfileType other than 0 on a compared page, an XMP
+  field or IPTC dataset anywhere but the History entry and the XMP toolkit's name a rewrite
+  writes (`tw._DIFF_OWN`). Measured on the first version of the round: a copy with an sRGB
+  profile its backup never had was `IDENTICAL` (dev5: `ICC_PROFILE_MISMATCH`).
+- **Lost or edited** (the checker's M-4): the losses come first in the verdict, and only a loss
+  gets "its copy lost metadata ... (docs/known_issues.md)" and the paragraph on the versions that
+  wrote such copies. A copy that lost nothing but differs (a value changed, something added --
+  edited after it was written) is `... -- its copy differs from this backup without having lost
+  anything to it (edited after it was written?): the backup is kept -- compare the two`.
+- **Behaviour changes** (the checker's M-3 and M-5, kept): a padded pair (a 16-bit backup, an
+  8-bit copy with the same pixels) was always `SAMPLE_LAYOUT_MISMATCH` and is now judged, so
+  such a backup can be deleted; Restore's twin that lost a tag stays beside the original
+  instead of moving into `ZIP\`.
+- **Restore's twin** uses the same gate: a compressed `x.tif` next to a restored `x.tiff` that
+  lost a tag is no longer proven to be its copy -- it stays beside it (`KEPT BESIDE IT: ...
+  (METADATA_MISMATCH ...)`) instead of moving into `ZIP\`. Nothing is deleted on either path.
+- **Not changed:** `tools/move_old_backups.py` does not compare content (it moves backups to
+  another drive, SHA-256-verified, and refuses one whose place is empty); the purge has no dry
+  run of its own -- the review list before the question is the same `_purge_verify`.
+- **Gone from the wizard:** `_metadata_matches`, `_tiff_metadata_signature`,
+  `_METADATA_STRUCTURAL_TAGS`.
+- **Tests:** `tests/test_round28_py_fixes.py` read `TW_FIXTURES` as the `TIFF_scans_varied` folder
+  itself, the battery and every other test as the fixture root: with `TW_FIXTURES=E:\TESTE` its
+  4 real-file tests were skipped (the checker's M-6). It is the root there too now.
+- **Files:** `tiff_workflow/wizard.py`, `docs/known_issues.md` (Delete OLD_TIFFs before
+  3.4.0-dev6, decision 47), `docs/README_convert_tiff_py.md`
+
 ## v3.4.0-dev5 - Audit round 39: the padded conversion through the compress rewrite (R3a)
 
 The first half of R3 of the full audit of 01/12/2026 ("the wizard's Delete OLD_TIFFs gate and

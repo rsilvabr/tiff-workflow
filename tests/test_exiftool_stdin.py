@@ -215,14 +215,16 @@ def test_python_exiftool_calls_survive_a_non_ansi_tempdir(tmp_path, monkeypatch)
     from tiff_workflow import wizard as convert_tiff
     src = tmp_path / HOSTILE / "a.tif"
     tiff(src, h=48, w=64)
-    reference = convert_tiff._tiff_metadata_signature(src)
+    # audit round 40: the purge gate's tags are read by tw.tiff_metadata_diff and the wizard's
+    # layout reader (its own signature is gone)
+    reference = convert_tiff._tiff_sample_layout(src)
     assert reference is not None
     non_ansi = tmp_path / _NON_ANSI
     non_ansi.mkdir()
     monkeypatch.setattr(tempfile, "tempdir", str(non_ansi))
-    sig = convert_tiff._tiff_metadata_signature(src)
-    assert sig is not None, "the purge gate could not read the tags under a non-ANSI TEMP"
-    assert sig["icc"] == reference["icc"]
+    assert convert_tiff._tiff_sample_layout(src) == reference
+    assert convert_tiff._metadata_gate(src, src, [(0, 0)], False) == (True, ""), \
+        "the purge gate could not read the tags under a non-ANSI TEMP"
     px = convert_tiff._image_pixels([src])
     assert list(px.values()) == [64 * 48], px
 

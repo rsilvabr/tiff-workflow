@@ -136,6 +136,16 @@ def allow_read(path):
         subprocess.run(["icacls", str(target), "/remove:d", f"*{sid}"], capture_output=True)
 
 
+def fake_purge_metadata(monkeypatch, ct, diff=()):
+    """The Delete OLD_TIFFs gate's metadata comparator replaced (audit round 40: its metadata
+    half is tw.tiff_metadata_diff, which reads the files with tiffraw -- a test that fakes
+    `subprocess.run` over placeholder bytes cannot serve it). `diff`: its answer. The sample
+    layout is still read through the faked exiftool. The other way, what the copy adds
+    (`_copy_additions`, the checker's M-2 of round 40), answers nothing added."""
+    monkeypatch.setattr(ct.tw, "tiff_metadata_diff", lambda *a, **k: list(diff))
+    monkeypatch.setattr(ct, "_copy_additions", lambda *a, **k: [])
+
+
 def fake_padded_metadata(monkeypatch, ct, metadata=True, markers=True, history=True, lost=(),
                          diff=(), calls=None):
     """The wizard's padded conversion with its metadata step replaced (audit round 39): the
@@ -156,3 +166,5 @@ def fake_padded_metadata(monkeypatch, ct, metadata=True, markers=True, history=T
     monkeypatch.setattr(tw, "finish_written_tiff", lambda *a, **k: note("finish") or tw.Finished(
         metadata, markers, history, tuple(lost)))
     monkeypatch.setattr(tw, "tiff_metadata_diff", lambda *a, **k: note("diff") or list(diff))
+    # the purge gate's other half (round 40, M-2) reads the files too: nothing added
+    monkeypatch.setattr(ct, "_copy_additions", lambda *a, **k: [])

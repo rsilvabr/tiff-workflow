@@ -63,7 +63,8 @@ from tiff_workflow.wizard import (
 )
 
 REPO = Path(__file__).resolve().parent.parent
-from backends import (BACKENDS, LANES, backend_cmd, fake_padded_metadata, run_backend,  # noqa: E402
+from backends import (BACKENDS, LANES, backend_cmd, fake_padded_metadata, fake_purge_metadata,
+                      run_backend,  # noqa: E402
                       stdin_bytes)
 
 PS_SCRIPTS = list(BACKENDS)
@@ -1706,6 +1707,7 @@ class TestPurgeKeepsOrphansInsteadOfAborting:
             return SimpleNamespace(returncode=0, stdout="10 10", stderr="")
 
         monkeypatch.setattr(subprocess, "run", fake_run)
+        fake_purge_metadata(monkeypatch, convert_tiff)    # audit round 40: placeholder bytes
         monkeypatch.setattr(convert_tiff, "step_folder", lambda cfg, prompt: folder)
         if convert_tiff.RICH_AVAILABLE:
             monkeypatch.setattr(convert_tiff.Confirm, "ask",
@@ -1743,6 +1745,7 @@ class TestPurgeKeepsOrphansInsteadOfAborting:
             return SimpleNamespace(returncode=0, stdout="10 10", stderr="")
 
         monkeypatch.setattr(subprocess, "run", fake_run)
+        fake_purge_metadata(monkeypatch, convert_tiff)    # audit round 40: placeholder bytes
         monkeypatch.setattr(convert_tiff, "step_folder", lambda cfg, prompt: folder)
         convert_tiff.run_purge_old_tiffs(SimpleNamespace(config=ToolConfig()))
         return folder, old_dir
@@ -1836,6 +1839,7 @@ class TestPurgeKeepsOrphansInsteadOfAborting:
             return SimpleNamespace(returncode=0, stdout="10 10", stderr="")
 
         monkeypatch.setattr(subprocess, "run", fake_run)
+        fake_purge_metadata(monkeypatch, convert_tiff)    # audit round 40: placeholder bytes
         monkeypatch.setattr(convert_tiff, "_purge_verdict", verdict)
         monkeypatch.setattr(convert_tiff, "step_folder", lambda cfg, prompt: folder)
         monkeypatch.setattr(convert_tiff, "_purge_confirm", lambda: True)
@@ -2291,6 +2295,9 @@ class TestPurgeAcceptsRegeneratedThumbnails:
         subprocess.run(["exiftool", "-q", "-overwrite_original", "-IFD0:SubfileType=",
                         "-IFD1:SubfileType#=1", str(out)],
                        capture_output=True, check=True, timeout=120)
+        # audit round 40: the purge holds the copy to every tag of page 0 (tw.tiff_metadata_diff);
+        # magick drops Make and Artist, which compress carries byte for byte
+        assert tw.carry_missing_tags(str(main), str(out), thumb_page=True) == ()
         thumb.unlink()
         return out
 
@@ -2675,6 +2682,8 @@ class TestPythonMagickSpec:
         # Plain INPUT stays literal, OUTPUT is escaped -- the rule the backends follow.
         subprocess.run(["magick", str(src), "-compress", "zip", magick_spec(new)],
                        capture_output=True, check=True, timeout=120)
+        # audit round 40: the purge holds the copy to every tag (magick dropped Make and Artist)
+        assert tw.carry_missing_tags(str(src), str(new)) == ()
 
         match, detail = ct._compare_tiff_metadata(src, new)
         assert match, f"the purge gate could not read a '%' name: {detail}"
@@ -2719,62 +2728,36 @@ class TestPythonMagickSpec:
 class TestAuditRound16PurgeMetadataGate:
     """The purge verified PIXELS only, so a conversion that dropped metadata (a lost
     per-page SubfileType, an EXIF block, an ICC profile) purged the last good backup.
-    _compare_tiff_metadata now refuses unless the metadata signatures match too."""
+    _compare_tiff_metadata refuses unless the tags match too -- since audit round 40 by
+    tw.tiff_metadata_diff (the wizard's own signature, which these tests faked, is gone)."""
 
     @staticmethod
-    def _fake_run(subfile_by_name):
-        def fake_run(cmd, **kwargs):
-            r28 = _fake_round28_exiftool(cmd, kwargs)
-            if r28:
-                return r28
-            cmd = [str(a) for a in cmd]
-            if cmd[0] == "exiftool" and "-@" in cmd:
-                # _run_exiftool sends everything as a UTF-8 argfile on stdin (`-@ -`); read it back
-                assert cmd[cmd.index("-@") + 1] == "-", "the argfile must go on stdin, not by path"
-                lines = stdin_bytes(kwargs).decode("utf-8").splitlines()
-                cmd = ["exiftool"] + [a for a in lines if a not in ("-charset", "filename=utf8")]
-            if cmd[0] == "exiftool":
-                name = cmd[-1]
-                if "-SubfileType" in cmd:
-                    out = subfile_by_name.get(name, "")
-                    return SimpleNamespace(returncode=0, stdout=out, stderr="")
-                if "-EXIF:all" in cmd:
-                    return SimpleNamespace(returncode=0, stdout="", stderr="")
-                return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
-            if "compare" in cmd:
-                return SimpleNamespace(returncode=0, stdout="0 (0)", stderr="")
-            fmt = cmd[cmd.index("-format") + 1] if "-format" in cmd else ""
-            if fmt == "%n\n":
-                return SimpleNamespace(returncode=0, stdout="1\n", stderr="")
-            return SimpleNamespace(returncode=0, stdout="64 64", stderr="")
-        return fake_run
+    def _pair(tmp_path):
+        old = tmp_path / "伊豆沼 [x] 50%" / "OLD_TIFFs" / "scan.tif"
+        old.parent.mkdir(parents=True)
+        plain = make_tiff(tmp_path / "plain.tif")
+        subprocess.run(["exiftool", "-q", "-overwrite_original", "-IFD0:SubfileType#=1",
+                        str(plain)], capture_output=True, check=True, timeout=120)
+        shutil.move(str(plain), str(old))
+        new = old.parent.parent / "scan.tif"
+        shutil.copyfile(old, new)
+        return old, new
 
-    def test_lost_subfiletype_refuses_the_purge(self, tmp_path, monkeypatch):
-        old = tmp_path / "OLD_TIFFs" / "scan.tif"
-        old.parent.mkdir()
-        old.write_bytes(b"old")
-        new = tmp_path / "scan.tif"
-        new.write_bytes(b"new")
-        monkeypatch.setattr(subprocess, "run", self._fake_run({
-            str(old): "[IFD0] SubfileType: 1\n",
-            str(new): "",
-        }))
-
+    @requires_tools
+    def test_lost_subfiletype_refuses_the_purge(self, tmp_path):
+        old, new = self._pair(tmp_path)
+        plain = tmp_path / "rw.tif"
+        shutil.copyfile(new, plain)
+        subprocess.run(["exiftool", "-q", "-overwrite_original", "-IFD0:SubfileType=", str(plain)],
+                       capture_output=True, check=True, timeout=120)
+        shutil.move(str(plain), str(new))
         match, detail = convert_tiff._compare_tiff_metadata(old, new)
         assert not match, "the new file lost its SubfileType tag and the purge still passed"
-        assert "SUBFILETYPE_MISMATCH" in detail, detail
+        assert detail == "METADATA_MISMATCH (page 0: tag 254 lost)", detail
 
-    def test_matching_subfiletypes_pass(self, tmp_path, monkeypatch):
-        old = tmp_path / "OLD_TIFFs" / "scan.tif"
-        old.parent.mkdir()
-        old.write_bytes(b"old")
-        new = tmp_path / "scan.tif"
-        new.write_bytes(b"new")
-        monkeypatch.setattr(subprocess, "run", self._fake_run({
-            str(old): "[IFD0] SubfileType: 1\n",
-            str(new): "[IFD0] SubfileType: 1\n",
-        }))
-
+    @requires_tools
+    def test_matching_subfiletypes_pass(self, tmp_path):
+        old, new = self._pair(tmp_path)
         match, detail = convert_tiff._compare_tiff_metadata(old, new)
         assert match, f"identical metadata was refused: {detail}"
 
@@ -2800,7 +2783,12 @@ class TestAuditRound16PurgeMetadataGate:
         monkeypatch.setattr(subprocess, "run", fake_run)
         match, detail = convert_tiff._compare_tiff_metadata(old, new)
         assert not match
-        assert "metadata unreadable" in detail, detail
+        assert "unreadable" in detail, detail
+        # and the comparator itself, past a readable layout: unreadable files, never a pass
+        monkeypatch.setattr(convert_tiff, "_tiff_sample_layout", lambda p: [
+            {"cls": "rgb", "spp": 3, "alpha": (), "bits": "8 8 8", "fmt": "1"}])
+        match, detail = convert_tiff._compare_tiff_metadata(old, new)
+        assert not match and detail.startswith("METADATA_UNREADABLE (the tags cannot be read"), detail
 
 
 def _read_tags_utf8(path, *tags):

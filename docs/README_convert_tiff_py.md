@@ -164,7 +164,18 @@ what to do instead.
 
 ### Delete OLD_TIFFs (option 6)
 
-Verify each TIFF in OLD_TIFFs matches the parent copy (via RMSE), then delete if identical.
+Verify each TIFF in OLD_TIFFs matches the parent copy, then delete if identical: the same
+dimensions and pages, every page's pixels (RMSE), the sample layout, and -- since 3.4.0-dev6 --
+every tag and metadata field read back by the check every rewrite passes (`tw.tiff_metadata_diff`:
+every tag of every page by value, XMP, IPTC, EXIF, GPS, Photoshop, maker notes), and that the
+copy added no ICC profile, SubfileType, XMP or IPTC entry. A thumbnail page added or regenerated
+next to page 0 is allowed, and one removed when it held nothing of its own; the padded
+conversion's 8-bit copy of a 16-bit backup may differ only in the depth and the sample values.
+Anything else keeps the backup: `MISMATCH` with the reason. A copy that lost metadata (what
+compress wrote before 3.4.0-dev2, the padded conversion before 3.4.0-dev5) never lets its backup
+go -- it is the only full copy of those tags; the run says so and points to
+[known_issues.md](known_issues.md) ("keep it"). A copy that lost nothing but differs (edited
+after it was written) keeps its backup too, said as such: compare the two.
 
 ### Diagnose TIFFs (option 7)
 

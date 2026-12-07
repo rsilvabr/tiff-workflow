@@ -10,6 +10,23 @@ the [GitHub Releases page](https://github.com/rsilvabr/tiff-workflow/releases).
 
 ---
 
+## v3.4.0-dev6
+
+Development version, not published (tag only). Audit round 40 (R3b): the wizard's Delete
+OLD_TIFFs judges the tags of a backup's copy with the same check every rewrite passes.
+
+- **Delete OLD_TIFFs keeps a backup whose copy lost something**: every tag of every page by value, every XMP/IPTC/EXIF/GPS/Photoshop field and the maker notes of the copy in the parent folder are read back against the backup (the gate compress, copy-exif and the padded conversion pass since 3.4.0-dev2/dev5). Until now it checked only that page 0 "had EXIF", the ICC profile and the XMP/IPTC text: a copy compress wrote before 3.4.0-dev2, which lost a scanner's private tags (SilverFast's 35244), PrintIM, Rating, exact EXIF values or `crs:HealVersion`, let its backup be DELETED -- the only copy of those tags. Strict (owner's decision): such a backup is kept, listed as `MISMATCH` with the first difference, and the run says why and points to [known_issues.md](known_issues.md): keep it
+- A copy this version writes lets its backup go, also with a thumbnail added or regenerated (page 0 is compared). A copy whose pages all have the same pixels is judged page by page, a preview page's own tags included (a copy that lost them keeps its backup). A thumbnail page removed is excused only when it held nothing of its own (a private tag, a description: the backup is kept). A thumbnail next to another full-size page (a scanner's IR) is no longer excused: compress never writes that
+- What the copy has and the backup has not keeps the backup too: an ICC profile, a SubfileType, an XMP field or IPTC dataset (besides the History entry a rewrite adds) -- as before this version. A copy that lost nothing but differs (edited after it was written) is said as such, not as a copy an old version damaged
+- **Behaviour change -- a padded copy can let its 16-bit backup go:** the padded conversion's 8-bit copy of a 16-bit backup (compress mode 0/9, then the padded conversion of the copy) is now judged instead of refused for its depth: equal pixels, and it may differ only in the depth and the sample values that describe it, as in the conversion itself. Until this version every pair whose depth differed was kept (`SAMPLE_LAYOUT_MISMATCH`). The padded conversion's own backups (`OLD_PADDED\`) are not in Delete OLD_TIFFs' reach
+- **Behaviour change -- Restore** moves the compressed twin of a restored `.tiff` into `ZIP\` only when the same gate proves it is that copy; a copy that lost a tag (what compress wrote before 3.4.0-dev2) stays beside the original, said (`KEPT BESIDE IT: ... (METADATA_MISMATCH ...)`) -- it was moved into `ZIP\` until this version; never deleted either way. The next compress of that folder finds the `.tif` where its output goes
+
+For the release notes:
+- Delete OLD_TIFFs compares every tag and metadata field of the compressed copy with its backup and keeps the backup when anything is missing or different -- also when an earlier version wrote that copy (`docs/known_issues.md`: keep those backups). Before, it checked only some of them and deleted backups whose copy had lost tags
+- A 16-bit backup whose copy the padded conversion made 8-bit can now be deleted when the pixels are the same; Restore leaves a compressed copy that lost tags next to the restored original instead of moving it into `ZIP\`
+
+---
+
 ## v3.4.0-dev5
 
 Development version, not published (tag only). Audit round 39 (R3a): the wizard's padded
