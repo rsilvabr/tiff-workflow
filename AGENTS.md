@@ -354,7 +354,7 @@ themselves had stopped running on 3.9).
   timeout, against about 35 min in one process. Without the two variables every
   magick takes all the cores and the workers time out. pytest-xdist (`-n`) is in
   every Python 3.9-3.15 here; without it, drop `-n 8` and the run is serial. The
-  battery stays one process. It drives the backends end to end
+  battery stays one process. The suite drives the backends end to end
   as subprocesses with real TIFFs, once per LANE (`tests/backends.py`:
   `parallel` and `sequential` -- what the two PowerShell shells were).
   `tests/test_backend_invariants.py` runs the backends' code with the tools
