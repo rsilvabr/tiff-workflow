@@ -376,15 +376,19 @@ def other_volume(monkeypatch, record=None):
     volume" there too, so the pre-fix proof shows the missing content check itself.)"""
     if hasattr(tw, "_same_volume"):
         monkeypatch.setattr(tw, "_same_volume", lambda a, b: False)
-    real = tw.move_file_replacing
-
-    def replacing(src, dst):
-        if record is not None:
-            record.append((src, dst))
-        if not tw.same_path(os.path.dirname(os.path.abspath(src)), os.path.dirname(os.path.abspath(dst))):
-            raise OSError(errno.EXDEV, "Invalid cross-device link (test)")
-        return real(src, dst)
-    monkeypatch.setattr(tw, "move_file_replacing", replacing)
+    def across(real):
+        def rename(src, dst):
+            if record is not None:
+                record.append((src, dst))
+            if not tw.same_path(os.path.dirname(os.path.abspath(src)),
+                                os.path.dirname(os.path.abspath(dst))):
+                raise OSError(errno.EXDEV, "Invalid cross-device link (test)")
+            return real(src, dst)
+        return rename
+    # both renames a landing makes: the one that replaces and the one that never does (round 42)
+    monkeypatch.setattr(tw, "move_file_replacing", across(tw.move_file_replacing))
+    if hasattr(tw, "move_file_to_empty"):
+        monkeypatch.setattr(tw, "move_file_to_empty", across(tw.move_file_to_empty))
 
 
 def corrupting_copy(monkeypatch):
@@ -412,13 +416,13 @@ def test_a_bad_copy_from_another_volume_never_takes_the_place_of_a_file(tmp_path
     dst.write_bytes(b"THE ORIGINAL")
     other_volume(monkeypatch)
     corrupting_copy(monkeypatch)
-    err = tw.move_file_into_place(str(src), str(dst), "abcd1234")
+    err = tw.move_file_into_place(str(src), str(dst), "abcd1234", replace=True)
     assert err == "copy does not match the staged file"
     assert dst.read_bytes() == b"THE ORIGINAL" and src.exists(), "the staged file is still there"
     assert os.listdir(lib_) == ["photo (2).tif"], "the bad temp sibling stayed"
     # a new name, the bytes asked for by the caller (a landing before a delete)
     third = lib_ / "third 新.tif"
-    assert tw.move_file_into_place(str(src), str(third), "abcd1234", verify=True) \
+    assert tw.move_file_into_place(str(src), str(third), "abcd1234", replace=False, verify=True) \
         == "copy does not match the staged file"
     assert not third.exists() and src.exists()
 
@@ -432,7 +436,7 @@ def test_a_good_copy_from_another_volume_lands(tmp_path, monkeypatch):
     src.write_bytes(data)
     dst.write_bytes(b"THE ORIGINAL")
     other_volume(monkeypatch)
-    assert tw.move_file_into_place(str(src), str(dst), "abcd1234") is None
+    assert tw.move_file_into_place(str(src), str(dst), "abcd1234", replace=True) is None
     assert dst.read_bytes() == data and not src.exists()
     assert os.listdir(lib_) == ["photo (2).tif"]
 
@@ -451,7 +455,7 @@ def test_a_rename_that_fails_for_another_reason_copies_nothing(tmp_path, monkeyp
     copies = []
     monkeypatch.setattr(tw, "move_file_replacing", denied)
     monkeypatch.setattr(tw.shutil, "copy2", lambda *a, **k: copies.append(a))
-    err = tw.move_file_into_place(str(src), str(dst), "abcd1234")
+    err = tw.move_file_into_place(str(src), str(dst), "abcd1234", replace=True)
     assert err.startswith("move failed: ") and "Access is denied" in err
     assert copies == [] and dst.read_bytes() == b"OLD" and src.read_bytes() == b"NEW"
 
@@ -464,17 +468,18 @@ def test_the_volume_is_found_by_the_rename_not_by_the_drive_letter(tmp_path, mon
     lib_.mkdir()
     src, dst = stg / "s.tif", lib_ / "photo.tif"
     src.write_bytes(b"NEW DATA")
-    real = tw.move_file_replacing
+    real = tw.move_file_to_empty
     tried = []
 
-    def replacing(a, b):
+    def to_empty(a, b):
         tried.append((os.path.basename(a), os.path.basename(b)))
         if len(tried) == 1:
             # Windows' own error: winerror 17, ERROR_NOT_SAME_DEVICE
             raise OSError(0, "The system cannot move the file to a different disk drive", b, 17)
         return real(a, b)
-    monkeypatch.setattr(tw, "move_file_replacing", replacing)
-    assert tw.move_file_into_place(str(src), str(dst), "abcd1234") is None
+    # the destination is empty: both renames are the one that never replaces (round 42)
+    monkeypatch.setattr(tw, "move_file_to_empty", to_empty)
+    assert tw.move_file_into_place(str(src), str(dst), "abcd1234", replace=False) is None
     assert dst.read_bytes() == b"NEW DATA" and not src.exists()
     assert tried[0] == ("s.tif", "photo.tif") and tried[1][1] == "photo.tif" \
         and tw.LEFTOVER_NAME_RE.search(tried[1][0]), tried
@@ -558,17 +563,20 @@ def test_the_landing_asks_its_caller_again_right_before_each_rename(tmp_path, mo
     def recheck():
         asked.append(sorted(os.listdir(lib_)))
         return None if len(asked) == 1 else "the source is not the file that was read"
-    err = tw.move_file_into_place(str(src), str(dst), "abcd1234", verify=True, recheck=recheck)
+    err = tw.move_file_into_place(str(src), str(dst), "abcd1234", replace=True, verify=True,
+                                  recheck=recheck)
     assert err == "the source is not the file that was read"
     assert len(asked) == 2 and asked[0] == ["photo (2).tif"], asked
     assert len(asked[1]) == 2, "the second question comes after the copy was made and compared"
     assert dst.read_bytes() == b"THE ORIGINAL" and src.exists()
     assert os.listdir(lib_) == ["photo (2).tif"], "the temp sibling stayed"
-    assert tw.land_staged_file(str(src), str(dst), "abcd1234", recheck=lambda: "no") == ("error", "no")
+    assert tw.land_staged_file(str(src), str(dst), "abcd1234", replace=True, recheck=lambda: "no") \
+        == ("error", "no")
     # refused before the first rename: nothing is copied at all
     copies = []
     monkeypatch.setattr(tw.shutil, "copy2", lambda *a, **k: copies.append(a))
-    assert tw.move_file_into_place(str(src), str(dst), "abcd1234", recheck=lambda: "no") == "no"
+    assert tw.move_file_into_place(str(src), str(dst), "abcd1234", replace=True,
+                                   recheck=lambda: "no") == "no"
     assert copies == [] and dst.read_bytes() == b"THE ORIGINAL" and src.exists()
 
 

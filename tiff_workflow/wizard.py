@@ -1524,7 +1524,8 @@ def _safe_move(src: Path, dst: Path) -> None:
     """
     if dst.exists() and dst.is_dir():
         raise IsADirectoryError(f"refusing to replace directory with file: {dst}")
-    error = tw.move_file_into_place(str(src), str(dst), tw.new_run_id())
+    # replace=True: Restore and the padded landing replace as before (audit round 42, P-1)
+    error = tw.move_file_into_place(str(src), str(dst), tw.new_run_id(), replace=True)
     if error:
         raise OSError(f"{error}: {src} -> {dst}")
 

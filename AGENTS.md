@@ -118,7 +118,13 @@ starts it.
   on the same volume, and the swap is a rename: modes 0/9 land through
   `complete_keep_original` (never move originals while planning again), every staging loop
   through `move_file_into_place` (never a copy from another drive onto a file).
-  The rename itself is `move_file_replacing` (`os.replace`, MoveFileEx REPLACE_EXISTING),
+  A landing replaces only what it may (audit round 42, owner's answer Q1): the file's own
+  source, and with `--overwrite` what the run SAW at the destination (`dst_seen`); anywhere
+  else a file lands with `tw.move_file_to_empty`, the rename that never replaces
+  (`FileExistsError` -> `ERROR (the destination appeared during the run - not replaced)`).
+  `move_file_into_place` / `land_staged_file` take `replace` as a keyword with no default, and
+  every call names it (an AST rule).
+  The rename that replaces is `move_file_replacing` (`os.replace`, MoveFileEx REPLACE_EXISTING),
   the only place `os.replace` appears; `shutil.move` appears nowhere (round 28: a delete
   followed by a rename left a photo's place empty).
   The rename refuses a READ-ONLY destination: the attribute is cleared for the swap and

@@ -19,7 +19,8 @@ Rules this module keeps (docs/bugs_fixed.md has the history of each):
   - A gate that authorises replacing or deleting a file fails closed: a timeout, a
     non-zero exit or output that cannot be parsed is a failure.
   - The swap that replaces a file is one rename on one volume and comes last
-    (move_file_replacing, move_file_into_place).
+    (move_file_replacing, move_file_into_place); a file lands where the run saw nothing only
+    with a rename that never replaces (move_file_to_empty, audit round 42).
 """
 
 import argparse
@@ -2987,6 +2988,28 @@ def move_file_replacing(src, dst):
         raise
 
 
+#: The error of a landing that found something at a destination the run saw empty (audit
+#: round 42, A-1; owner's answer Q1): nothing is replaced, the caller says it.
+DESTINATION_APPEARED = "the destination appeared during the run - not replaced"
+
+
+def move_file_to_empty(src, dst):
+    """Rename `src` onto `dst` only where NOTHING is: never replaces (audit round 42, A-1). The
+    one way a file lands on a place the run saw empty -- a photo another program saved there
+    meanwhile was replaced with an OK until then. Raises FileExistsError when something is at
+    `dst` (a file, a folder, a link), the cross-volume OSError (EXDEV / ERROR_NOT_SAME_DEVICE)
+    when the two are on two volumes, any other OSError as it comes.
+
+    Windows: os.rename (MoveFileEx without REPLACE_EXISTING: one step, refused when `dst`
+    exists). POSIX, where rename replaces: a hard link, refused when `dst` exists, then the
+    unlink of `src`."""
+    if os.name == "nt":
+        os.rename(src, dst)
+    else:
+        os.link(src, dst)
+        os.unlink(src)
+
+
 def set_read_only(path):
     """Give `path` the read-only attribute again (a source that had it keeps it after its
     swap: owner's decision 6, audit round 35). False when it cannot be set."""
@@ -3039,9 +3062,22 @@ def _other_volume(e):
     return e.errno == errno.EXDEV or getattr(e, "winerror", None) == 17
 
 
-def move_file_into_place(src, dst, run_id, verify=None, recheck=None):
+def move_file_into_place(src, dst, run_id, *, replace, dst_is_temp=False, verify=None,
+                         recheck=None):
     """Put `src` at `dst` so that `dst` is never a half-written file. Returns None, or the
     error text.
+
+    `replace` (a keyword with no default, audit round 42, the plan's P-1: every caller says
+    it): True only where the caller may replace what is at `dst` -- the run's own source, or
+    a destination the run SAW occupied and may overwrite (--overwrite, owner's answer Q1(a)),
+    Restore and the padded conversion (the wizard's _safe_move). False everywhere else: every
+    rename onto `dst` is then move_file_to_empty, and something at `dst` -- a photo another
+    program or another run saved there since the run looked (A-1) -- stays as it is and the
+    result is DESTINATION_APPEARED.
+
+    `dst_is_temp` (A-4): `dst` is already a temp sibling of the real destination (modes 0/9's
+    step 1). A copy from another volume then goes straight into it: no temp sibling OF the
+    temp sibling (a name 52 characters longer that the sweep never matched).
 
     The rename is tried first: when it works, both were on one volume (audit round 35: the
     drive letter decided before, and a junction to another disk failed every landing while
@@ -3063,20 +3099,33 @@ def move_file_into_place(src, dst, run_id, verify=None, recheck=None):
     over a source passes its tw.source_state comparison here: the copy and its MD5 take
     seconds for a large file, and a source saved again in that time was replaced by the copy
     of its old version when the comparison ran only before this call (review of audit round
-    35)."""
+    35). With `dst_is_temp` there is no rename after the copy: it is asked once the copy is
+    checked.
+
+    The temp file of the copy route is removed on ANY exception, a Ctrl+C during the copy
+    included (E-5), and the exception goes on."""
     if verify is None:
         verify = os.path.lexists(dst)
     if recheck is not None:
         refused = recheck()
         if refused:
             return refused
+
+    def land(a, b):
+        # looked up at the call: the tests' doubles of either function see every rename
+        if replace:
+            move_file_replacing(a, b)
+        else:
+            move_file_to_empty(a, b)
     try:
-        move_file_replacing(src, dst)
+        land(src, dst)
         return None
+    except FileExistsError as e:
+        return DESTINATION_APPEARED if not replace else f"move failed: {e}"
     except OSError as e:
         if not _other_volume(e):
             return f"move failed: {e}"
-    tmp = new_temp_sibling_path(dst, run_id)
+    tmp = dst if dst_is_temp else new_temp_sibling_path(dst, run_id)
     try:
         size = os.stat(src).st_size
         shutil.copy2(src, tmp)
@@ -3093,26 +3142,37 @@ def move_file_into_place(src, dst, run_id, verify=None, recheck=None):
             if refused:
                 remove_quietly(tmp)
                 return refused
-        move_file_replacing(tmp, dst)
+        if not dst_is_temp:
+            land(tmp, dst)
+    except FileExistsError:
+        remove_quietly(tmp)
+        if not replace:
+            return DESTINATION_APPEARED
+        return f"copy failed: {dst} exists"
     except OSError as e:
         remove_quietly(tmp)
         return f"copy failed: {e}"
+    except BaseException:
+        remove_quietly(tmp)
+        raise
     remove_quietly(src)
     return None
 
 
-def land_staged_file(stage_path, dest_path, run_id, verify=None, recheck=None):
+def land_staged_file(stage_path, dest_path, run_id, *, replace, verify=None, recheck=None):
     """Move a staged file to its destination and check that it is there: the one way a
     staging loop lands a file. Never a copy straight onto the destination (a staging folder
-    on another volume): move_file_into_place, with `verify` and `recheck` (see there; what
-    `recheck` refuses comes back as ("error", its text)). Returns None when
+    on another volume): move_file_into_place, with `replace`, `verify` and `recheck` (see
+    there; what `recheck` refuses, and DESTINATION_APPEARED, come back as ("error", the
+    text)). Returns None when
     `dest_path` now holds the staged file, else (kind, detail): ("missing", "") -- the move
     reported success and nothing is there; ("size", "") -- what is there has another size
     than the staged file; ("error", text) -- the move, or reading either file, failed. The
     caller words the error line. The destination folder is the caller's to make."""
     try:
         stage_size = os.stat(stage_path).st_size
-        err = move_file_into_place(stage_path, dest_path, run_id, verify=verify, recheck=recheck)
+        err = move_file_into_place(stage_path, dest_path, run_id, replace=replace, verify=verify,
+                                   recheck=recheck)
         if err:
             raise OSError(err)
         if not os.path.exists(dest_path):

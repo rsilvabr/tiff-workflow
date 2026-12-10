@@ -12,6 +12,69 @@ This document tracks critical and significant bug fixes applied to the TIFF Work
 > that way now. Rounds 8-14 shipped after v2.2 and make up **v2.3**. Rounds 15-16 make up **v2.4**,
 > rounds 17-22 **v2.5**.
 
+## v3.4.0-dev8 - Audit round 42: a file lands only where the run saw nothing, or on what it may replace
+
+The second round of the fixes for the audit of 2026-12-10 (the unified report's U-01 for
+compress and the shared code, U-36's double temp sibling; auditor A's A-1 and A-4), from the plan
+`261211_Fable_plan_audit-fixes.md`, round 42. Owner's answers of 2026-12-11: Q1's defaults --
+(a) `--overwrite` replaces only what the run SAW at the destination, (b) the second run that
+finds a name taken gets an ERROR, not a `_v2` name. Plan decisions P-1 (`replace` is a keyword
+with no default) and P-2 (whoever finds the destination taken at landing time gets the ERROR).
+Reproduced with auditor A's scripts; every new test proved failing on dev7.
+
+### HIGH - A photo saved at the destination during the run was replaced without a word
+**Issue:** the destination was looked at once -- when the file was planned (modes 0/9) or when
+its worker started -- and the landing, minutes later on a real folder (a group lands when all its
+files are done), was `os.replace`. A photo another program saved under that name meanwhile was
+replaced, the run said OK, exit 0. Three routes of compress (auditor A's `a01`): mode 8
+`--delete-source` of a `.tiff` (it lands on `<stem>.tif` through mode 8's own staging folder, and
+the `.tiff` was then deleted), mode 9 of a `.tiff` (the swap of `complete_keep_original`), and
+every copy mode with `--staging-dir`. The everyday form (`a01b`): two mode-2 runs at the same
+time, two rolls of film numbered the same way, into ONE flat `--output-dir` -- each planned
+`0001.tif` while nothing was there, and the later landing replaced the earlier run's photo: six
+photos went in, three came out, both runs OK.
+- **Fix:** `tw.move_file_to_empty`, a rename that NEVER replaces (`os.rename` on Windows;
+  `os.link` + `os.unlink` elsewhere), raising `FileExistsError` when something is there: the one
+  way a file lands where the run saw nothing. `move_file_into_place` and `land_staged_file` take
+  `replace` as a keyword with no default (P-1; an AST rule checks every call names it):
+  `replace=False` uses the new rename for the rename tried first AND for the one that ends the
+  copy from another volume. Only two landings replace: a file's own source (in place) and, with
+  `--overwrite`, what the run SAW at the destination (`Job.dst_seen` from the plan of modes 0/9,
+  `JobResult.dst_seen` from the worker's look). `complete_keep_original` asks `tw.presence` of
+  the destination of a `.tiff` again right before the original moves to `OLD_TIFFs` ("unknown"
+  is "there"), and its last rename never replaces; a `FileExistsError` there puts the original
+  back. The file is `ERROR (the destination appeared during the run - not replaced) | <name> |
+  <path>`, its OK taken back, exit 1; the other file stays byte for byte, the source in its
+  place, nothing in `OLD_TIFFs`; the compressed copy goes while its source is a file, else it is
+  kept and named (decision 42). The wizard's `_safe_move` (Restore, the padded landing) passes
+  `replace=True`, and copy-exif's landing too in this round (round 43 tightens it).
+- **Measured:** `a01` on dev7: the other program's photo GONE on all three routes; dev8: still
+  there on all three, one ERROR line each, exit 1. `a01b` with `--staging-dir`: dev7 three of
+  six photos with no copy in the output, both runs exit 0; dev8 every output is one roll's photo
+  whole, the run that lost the names exits 1.
+- **Not in this round:** the copy modes WITHOUT a staging folder (magick writes straight to the
+  final name: E-4 and A-1's no-staging variant, round 50) and copy-exif's own landings (round 43).
+- **Files:** `tiff_workflow/common.py`, `tiff_workflow/compress_tiff_zip.py`,
+  `tiff_workflow/copy_exif_to_tiff.py`, `tiff_workflow/wizard.py`
+
+### MEDIUM - Modes 0/9 with a staging folder on another volume wrote a temp sibling OF a temp sibling; Ctrl+C during that copy left a full-size temp
+**Issue:** `complete_keep_original`'s temp sibling (`X.tif.<id>_<hex>.tif`) was the destination of
+a landing that, across volumes, made its OWN temp sibling for the copy:
+`X.tif.<id>_<hex>.tif.<id>_<hex>.tif`, 26 characters more next to a path near the 260-character
+limit, and a leftover shape the next run's sweep does not know (auditor A's `a06` part b). The
+copy route removed its temp on an `OSError` only: a Ctrl+C during the copy of a large scan left
+it next to the photo.
+- **Fix:** `move_file_into_place(..., dst_is_temp=True)`: `dst` is already a temp sibling, so the
+  copy goes straight into it; modes 0/9 pass it. The copy route removes its temp on ANY exception
+  (`except BaseException`: remove, re-raise).
+- **Files:** `tiff_workflow/common.py`, `tiff_workflow/compress_tiff_zip.py`
+
+### For the release notes
+- A file saved under the output's name while a run works (another program, or a second run into
+  the same flat output folder) is no longer replaced: `ERROR (the destination appeared during
+  the run - not replaced) | <name> | <path>`, exit 1, the source left as it is. `--overwrite`
+  replaces what was there when the run looked, never a file saved after that.
+
 ## v3.4.0-dev7 - Audit round 41: Delete OLD_TIFFs on v3.3.0's IPTC copies; three deletes by name or path
 
 The first round of the fixes for the audit of 2026-12-10 (the unified report's U-13 purge half,

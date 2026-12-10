@@ -313,6 +313,14 @@ is replaced only after the new file is written and checked: it is written to a t
 beside it first. Until 3.4.0-dev1 it was written over directly, and a source ImageMagick could
 not read (a damaged file) left the destination deleted.
 
+A file saved at the destination while the run works -- another program, or a second run
+writing into the same flat output folder -- is never replaced (since 3.4.0-dev8): `ERROR (the
+destination appeared during the run - not replaced) | <name> | <path>`, exit 1. The other file
+stays as it was, the source in its place (nothing goes to `OLD_TIFFs`), and the compressed copy
+is dropped. `--overwrite` replaces what was at the destination when the run looked at it, never
+a file saved after that. (Until 3.4.0-dev8 it was replaced and the run said OK; the copy modes
+without `--staging-dir` still write straight to the output's name.)
+
 A destination that exists but cannot be read (access denied) is never written over, with or
 without `--overwrite`: `ERROR (the destination cannot be read - nothing written) | <name> |
 <path>` (since 3.4.0-dev4; until then it read as "nothing there", and mode 1 deleted it when the

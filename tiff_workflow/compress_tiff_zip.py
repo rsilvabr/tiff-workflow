@@ -493,13 +493,19 @@ class KeptCopy(str):
     path = ""
 
 
-def complete_keep_original(run, written, src, final_dst, keep_dir, src_length, src_mtime_ns):
+class Appeared(str):
+    """complete_keep_original's error when something appeared at final_dst during the run
+    (audit round 42, A-1): nothing was replaced, the original is in its place."""
+
+
+def complete_keep_original(run, written, src, final_dst, keep_dir, src_length, src_mtime_ns,
+                           dst_seen=False):
     """Modes 0/9: land a verified compressed copy and only THEN archive the original in
     OLD_TIFFs/. Returns None on success, else the error text (the original is left, or put
     back, in its place).
 
       1. the output is brought next to its destination as a temp sibling (a copy from
-         another volume is size- and MD5-checked first);
+         another volume goes straight into it, `dst_is_temp`, and is size- and MD5-checked);
       2. the original must be the one read (tw.source_state: size + write time) -- one that
          changed keeps its place and the copy goes; one that is gone, or cannot be read now,
          keeps the copy where it is (the temp sibling), never on the final name (owner's
@@ -509,12 +515,20 @@ def complete_keep_original(run, written, src, final_dst, keep_dir, src_length, s
          original just left, so only the two renames on one volume ever leave it empty. A
          read-only original's copy gets the attribute back (owner's decision 6).
     A failure in 4 puts the original back. An interrupt between 3 and 4 is undone from
-    run.moved_originals; a kill in that instant is what find_stranded_originals reports."""
+    run.moved_originals; a kill in that instant is what find_stranded_originals reports.
+
+    The rename of 4 never replaces (tw.move_file_to_empty, audit round 42): for a .tif source
+    the place was just vacated, for a .tiff source the plan saw final_dst empty -- unless it
+    saw a file there and --overwrite lets it go (`dst_seen`, owner's answer Q1(a)). For a .tiff
+    source final_dst is looked at again before 3, so the original is not moved for nothing
+    ("unknown" is "there"). Something there is an Appeared error: nothing replaced, the copy
+    goes, the original stays (or is put back)."""
     if not os.path.exists(written):
         return f"compressed file missing: {written}"
     tmp = tw.new_temp_sibling_path(final_dst, run.run_id)
     run.temp_files.add(tmp)
-    err = tw.move_file_into_place(written, tmp, run.run_id, verify=True)
+    err = tw.move_file_into_place(written, tmp, run.run_id, replace=False, dst_is_temp=True,
+                                  verify=True)
     if err:
         return err
     state = tw.source_state(src, src_length, src_mtime_ns)
@@ -527,6 +541,13 @@ def complete_keep_original(run, written, src, final_dst, keep_dir, src_length, s
         kept = KeptCopy(f"{_kept_copy_text(state)}: {tmp}")
         kept.path = tmp
         return kept
+    replace = False
+    if not tw.same_path(final_dst, src):
+        if dst_seen:
+            replace = True          # what the plan saw there, with --overwrite
+        elif tw.presence(final_dst) != "absent":
+            tw.remove_quietly(tmp)
+            return Appeared(tw.DESTINATION_APPEARED)
     was_read_only = tw.is_read_only(src)
     os.makedirs(keep_dir, exist_ok=True)
     src_name = os.path.basename(src)
@@ -548,12 +569,17 @@ def complete_keep_original(run, written, src, final_dst, keep_dir, src_length, s
         tw.remove_quietly(tmp)
         return f"could not move the original to OLD_TIFFs: {e}"
     try:
-        tw.move_file_replacing(tmp, final_dst)
+        if replace:
+            tw.move_file_replacing(tmp, final_dst)
+        else:
+            tw.move_file_to_empty(tmp, final_dst)
     except OSError as e:
         try:
             os.rename(backup, src)
             run.moved_originals.remove(track)
             tw.remove_quietly(tmp)
+            if isinstance(e, FileExistsError) and not replace:
+                return Appeared(tw.DESTINATION_APPEARED)
             return f"could not put the compressed file in place ({e}) - original restored"
         except OSError:
             return (f"could not put the compressed file in place ({e}) - "
@@ -621,6 +647,9 @@ class Job:
     keep_dir: Optional[str] = None      # modes 0/9: where the original is archived
     src_length: int = 0                 # modes 0/9: the original as it was when planned
     src_mtime_ns: int = 0
+    # modes 0/9: the plan SAW something at final_dst (not the source) and --overwrite lets it
+    # be replaced; else the landing never replaces (audit round 42, owner's answer Q1(a))
+    dst_seen: bool = False
 
 
 @dataclass(frozen=True)
@@ -646,6 +675,9 @@ class JobResult:
     src_mtime_ns: Optional[int] = None
     kept_copy: Optional[str] = None     # the source vanished before the in-place swap: the
                                         # compressed copy stays at this path (decision 42)
+    # The worker SAW something at final_dst (not the source) and --overwrite lets it be
+    # replaced: only then may the staged file's landing replace it (audit round 42, Q1(a)).
+    dst_seen: bool = False
 
 
 class ThumbWrite(NamedTuple):
@@ -806,10 +838,12 @@ def _compress_job(run, t, load, own):
     generate_thumb = opt["generate_thumbnail"]
     src_length = src_mtime_ns = None
 
+    dst_seen = False
+
     def res(line, fd=False, **extra):
         return JobResult(result=line, name=name, src=src,
                          final_dst=final_dst if fd else None, src_length=src_length,
-                         src_mtime_ns=src_mtime_ns, **extra)
+                         src_mtime_ns=src_mtime_ns, dst_seen=dst_seen, **extra)
 
     # The source as it is before the first read by a tool (audit round 35): every swap over
     # it and every delete of it compares with this first (tw.source_state). Modes 0/9 planned
@@ -854,6 +888,8 @@ def _compress_job(run, t, load, own):
             return res(f"ERROR ({_UNREADABLE_DESTINATION}) | {name} | {final_dst}")
         if there != "absent" and not opt["overwrite"]:
             return res(f"SKIP (exists) | {name}")
+        # what the run saw: only this may be replaced, with --overwrite (audit round 42)
+        dst_seen = there != "absent"
 
     if opt["safe_mode"] and not t.safe_checked:
         pc = tw.tiff_page_count(src, timeout)
@@ -1392,6 +1428,10 @@ def _keep_original_job(run, f, final_dst, write_dst, pre_comp, comp_map):
         if there != "absent" and not overwrite:
             run.count(f"SKIP (exists) | {f.name}")
             return None
+        # only what the plan saw may be replaced, with --overwrite (audit round 42, Q1(a))
+        dst_seen = there != "absent"
+    else:
+        dst_seen = False
 
     keep_dir = None
     src_length = src_mtime_ns = 0
@@ -1413,7 +1453,7 @@ def _keep_original_job(run, f, final_dst, write_dst, pre_comp, comp_map):
         src_mtime_ns = st.st_mtime_ns
     return Job(src=f.path, write_dst=write_dst, final_dst=final_dst, name=f.name,
                comp=comp, safe_checked=safe_checked, keep_dir=keep_dir,
-               src_length=src_length, src_mtime_ns=src_mtime_ns)
+               src_length=src_length, src_mtime_ns=src_mtime_ns, dst_seen=dst_seen)
 
 
 def _warn_flat_output_in_the_input(run, files):
@@ -1679,8 +1719,11 @@ def _move_staged(run, group_tasks, group_dir, outcome):
             # (owner's decision 9); a read-only original keeps the attribute (decision 6).
             was_read_only = replaces and tw.is_read_only(t.src)
             verify = True if (replaces or opt["mode"] == 8 or opt["delete_source"]) else None
-            failure = tw.land_staged_file(stage_path, dest_path, run.run_id, verify=verify,
-                                          recheck=recheck)
+            # Replaced: the own source, or what the worker SAW there with --overwrite (audit
+            # round 42, owner's answer Q1(a)). A file saved there since is never replaced.
+            may_replace = replaces or (r is not None and r.dst_seen and bool(opt["overwrite"]))
+            failure = tw.land_staged_file(stage_path, dest_path, run.run_id,
+                                          replace=may_replace, verify=verify, recheck=recheck)
             if failure is None:
                 if was_read_only:
                     tw.set_read_only(dest_path)
@@ -1710,6 +1753,9 @@ def _move_staged(run, group_tasks, group_dir, outcome):
             elif kind == "size":
                 run.error(f"ERROR (size mismatch after move) | {dest_name} | what is there has "
                           f"another size than the file written: check it")
+            elif detail == tw.DESTINATION_APPEARED:
+                # audit round 42 (A-1): another program or run saved a file there meanwhile
+                run.error(f"ERROR ({tw.DESTINATION_APPEARED}) | {t.name} | {dest_path}")
             else:
                 # A failed move leaves the destination whole (one rename, or a copy to a temp
                 # sibling first): what is there is what was there.
@@ -1765,14 +1811,18 @@ def _archive_originals(run, group_tasks, outcome):
                 continue
             # the values the worker checked the source against (the plan's: modes 0/9)
             k_err = complete_keep_original(run, written, t.src, t.final_dst, t.keep_dir,
-                                           t.src_length, t.src_mtime_ns)
+                                           t.src_length, t.src_mtime_ns, dst_seen=t.dst_seen)
             if k_err:
                 if not isinstance(k_err, KeptCopy):
                     tw.remove_quietly(written)
                 run.recompressed.pop(key_dst, None)
                 if id(t) in counted:
                     run.uncount(counted[id(t)])     # it did not land (audit round 34)
-                run.error(f"ERROR (keep original) | {t.name} | {k_err}")
+                if isinstance(k_err, Appeared):
+                    # audit round 42 (A-1): a file saved there during the run is never replaced
+                    run.error(f"ERROR ({k_err}) | {t.name} | {t.final_dst}")
+                else:
+                    run.error(f"ERROR (keep original) | {t.name} | {k_err}")
             else:
                 kept += 1
         if kept > 0:

@@ -230,14 +230,18 @@ mark1, mark2, victim = sys.argv[2], sys.argv[3], sys.argv[4]
 backup = os.path.join(os.path.dirname(victim), "OLD_TIFFs", os.path.basename(victim))
 state = {"armed": False, "slept": False}
 real_replacing, real_remove = tw.move_file_replacing, tw.remove_quietly
+# step 4 lands where the original was: since audit round 42 with the rename that never replaces
+real_to_empty = getattr(tw, "move_file_to_empty", None)
 
-def replacing(src, dst):
-    # step 4 of complete_keep_original: the original is in OLD_TIFFs, its copy not yet in place
-    if not state["armed"] and tw.same_path(dst, victim) and os.path.exists(backup):
-        state["armed"] = True
-        open(mark1, "w").write("between steps 3 and 4")
-        time.sleep(600)                  # the first Ctrl+C lands here
-    return real_replacing(src, dst)
+def step4(real):
+    def rename(src, dst):
+        # step 4 of complete_keep_original: the original is in OLD_TIFFs, its copy not yet in place
+        if not state["armed"] and tw.same_path(dst, victim) and os.path.exists(backup):
+            state["armed"] = True
+            open(mark1, "w").write("between steps 3 and 4")
+            time.sleep(600)                  # the first Ctrl+C lands here
+        return real(src, dst)
+    return rename
 
 def remove_quietly(path):
     # the first file the clean-up removes after that Ctrl+C
@@ -247,7 +251,9 @@ def remove_quietly(path):
         time.sleep(6)                    # the second Ctrl+C lands here
     return real_remove(path)
 
-tw.move_file_replacing, tw.remove_quietly = replacing, remove_quietly
+tw.move_file_replacing, tw.remove_quietly = step4(real_replacing), remove_quietly
+if real_to_empty is not None:
+    tw.move_file_to_empty = step4(real_to_empty)
 sys.exit(cz.main(sys.argv[5:]))
 '''
 

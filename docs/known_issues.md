@@ -28,6 +28,25 @@ writes (it adds no history entry).
 
 ## The list, newest first
 
+### A file saved where a run was about to land was replaced -- before 3.4.0-dev8
+
+**What:** `compress` looked at the destination of a file once, when it planned or started it,
+and put the compressed file there minutes later with a rename that replaces. A photo another
+program saved under that name in between -- or a second run writing into the same flat output
+folder -- was replaced by the run's file, and the run said OK. Routes: mode 8 `--delete-source`
+and mode 9 of a `.tiff` (the output is `<stem>.tif`), and modes 1-7 with `--staging-dir`.
+**Which files:** the files saved in that window are gone; what is there is a correct compressed
+copy of the run's own source, so nothing on disk tells which they were. The one case you can
+check: two runs at the same time into ONE flat `--output-dir` from folders whose files have the
+same names (two rolls a scanner numbered the same way) -- the output holds fewer files than the
+two sources together.
+**What to do:** for two runs into one flat output, run the second roll again on its own (its
+sources were never touched; with the default `--duplicate-action Numbered` its files get `_v2` names). A file
+another program saved during a run is lost unless that program or a backup still has it. Since
+3.4.0-dev8 such a file is never replaced: the run says `ERROR (the destination appeared during
+the run - not replaced)`. Not yet covered: the copy modes without `--staging-dir`, and
+`copy-exif` (later rounds).
+
 ### `tools/move_old_backups.py` deleted backups when `--dest` was the source -- before 3.4.0-dev7
 
 **What:** `move_old_backups.py --go` copies each backup of `OLD_TIFFs\` or `OLD_PADDED\` to the

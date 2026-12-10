@@ -623,7 +623,9 @@ def _move_staged(run, group_files, staging_map, dest_names, write_dir, final_dir
         # Never a copy straight onto the photo's name (a --staging-dir on another drive):
         # copied next to it, its bytes compared when it replaces the TIFF (owner's decision 9),
         # then swapped with one rename.
-        failure = tw.land_staged_file(stage_path, dest_path, run.run_id,
+        # replace=True: today's behaviour (audit round 42, the plan's P-1 names it); round 43
+        # lands copy-exif on an empty place where it did not look.
+        failure = tw.land_staged_file(stage_path, dest_path, run.run_id, replace=True,
                                       verify=True if in_place else None, recheck=recheck)
         state = seen.get("state", "same")
         if failure is not None and state != "same":

@@ -313,13 +313,16 @@ def other_volume(monkeypatch):
     rename is tried first and the drive letter decides nothing (tw._same_volume is gone).
     Install it AFTER any spy on move_file_replacing: the spy then sees only the renames that
     happen."""
-    real = tw.move_file_replacing
-
-    def replacing(src, dst):
-        if not tw.same_path(os.path.dirname(os.path.abspath(src)), os.path.dirname(os.path.abspath(dst))):
-            raise OSError(errno.EXDEV, "Invalid cross-device link (test)")
-        return real(src, dst)
-    monkeypatch.setattr(tw, "move_file_replacing", replacing)
+    def across(real):
+        def rename(src, dst):
+            if not tw.same_path(os.path.dirname(os.path.abspath(src)),
+                                os.path.dirname(os.path.abspath(dst))):
+                raise OSError(errno.EXDEV, "Invalid cross-device link (test)")
+            return real(src, dst)
+        return rename
+    # both renames a landing makes: the one that replaces and the one that never does (round 42)
+    monkeypatch.setattr(tw, "move_file_replacing", across(tw.move_file_replacing))
+    monkeypatch.setattr(tw, "move_file_to_empty", across(tw.move_file_to_empty))
 
 
 # ---------------------------------------------------------------------------
@@ -1345,7 +1348,7 @@ class TestKeepOriginal:
 
     def test_a_failed_swap_puts_the_original_back(self, tmp_path, monkeypatch):
         d, src, written, st = self._setup(tmp_path)
-        real = tw.move_file_replacing
+        real = tw.move_file_to_empty
         calls = []
 
         def failing(a, b):
@@ -1353,7 +1356,8 @@ class TestKeepOriginal:
             if len(calls) == 2:       # 1: written -> temp sibling; 2: temp sibling -> final
                 raise OSError("locked")
             return real(a, b)
-        monkeypatch.setattr(tw, "move_file_replacing", failing)
+        # both renames of modes 0/9 never replace (audit round 42)
+        monkeypatch.setattr(tw, "move_file_to_empty", failing)
         run = compress_run("--mode", "9")
         err = cz.complete_keep_original(run, str(written), str(src), str(src), str(d / "OLD_TIFFs"),
                                         st.st_size, st.st_mtime_ns)
@@ -2398,7 +2402,7 @@ def failing_move(kind):
     """A move_file_into_place that fails in one of the three ways a staging loop tells
     apart: it reports an error; it reports success and nothing is at the destination; it
     reports success and the destination has another size than the staged file."""
-    def move(src, dst, run_id, verify=None, recheck=None):
+    def move(src, dst, run_id, **kw):
         if kind == "error":
             return "move failed: boom"
         if kind == "size":
@@ -2605,7 +2609,7 @@ class TestStagedMoveFailures:
         move: the staged file stays in the staging folder and a WARN names it."""
         real = failing_move(kind)
 
-        def move(src, dst, run_id, verify=None, recheck=None):
+        def move(src, dst, run_id, **kw):
             photo.unlink()
             return real(src, dst, run_id)
         monkeypatch.setattr(tw, "move_file_into_place", move)
@@ -2628,7 +2632,7 @@ class TestStagedMoveFailures:
         photo.with_suffix(".jpg").write_bytes(b"JPEG")
         real = failing_move(kind)
 
-        def move(src, dst, run_id, verify=None, recheck=None):
+        def move(src, dst, run_id, **kw):
             photo.unlink()
             return real(src, dst, run_id)
         monkeypatch.setattr(tw, "move_file_into_place", move)
@@ -2684,6 +2688,39 @@ def modes(*argv):
 
 def said(run, text):
     return [m for _lv, m in run.log.lines if text in m]
+
+
+class TestNoLandingReplaces:
+    """Audit round 42 (A-1): a landing onto a name the run saw EMPTY is the rename that never
+    replaces (tw.move_file_to_empty). Only a file's own source and, with --overwrite, what the
+    run saw at the destination may be replaced: with the destination empty and the source not
+    swapped in place, no run of any route calls move_file_replacing."""
+
+    @pytest.mark.parametrize("argv, ext, where", [
+        (("--mode", "9"), ".tif", "."),
+        (("--mode", "9"), ".tiff", "."),
+        (("--mode", "0"), ".tiff", "."),
+        (("--mode", "1"), ".tif", "ZIP"),
+        (("--mode", "8", "--delete-source"), ".tiff", "."),
+        (("--mode", "2", "--output-dir", "{out}"), ".tif", "{out}"),
+        (("--mode", "2", "--output-dir", "{out}", "--staging-dir", "{stg}"), ".tif", "{out}"),
+        (("--mode", "9", "--staging-dir", "{stg}"), ".tiff", "."),
+        (("--mode", "1", "--staging-dir", "{stg}"), ".tif", "ZIP"),
+    ], ids=["m9-tif", "m9-tiff", "m0-tiff", "m1", "m8-tiff-delete", "m2-out", "m2-out-staged",
+            "m9-tiff-staged", "m1-staged"])
+    def test_a_landing_onto_an_empty_name_never_replaces(self, tools, tmp_path, argv, ext, where):
+        root = tmp_path / "伊豆沼 [FINAL] 50%off x"
+        root.mkdir()
+        src = root / f"0014_14 (2){ext}"
+        src.write_bytes(b"ORIGINAL")
+        out, stg = tmp_path / "out [x] 夏", tmp_path / "stg 一時 [x]"
+        fill = {"out": str(out), "stg": str(stg)}
+        argv = [a.format(**fill) for a in argv]
+        run, rc = modes(*argv, "--input-dir", str(root))
+        assert rc == 0 and run.ok == 1, run.log.lines
+        landed = Path(where.format(**fill)) if where.startswith("{") else root / where
+        assert (landed / "0014_14 (2).tif").exists(), sorted(os.listdir(landed))
+        assert "replace" not in tools.events, "a landing onto an empty name replaced"
 
 
 class TestPlan:
@@ -3159,9 +3196,9 @@ class TestGroupSteps:
         moves = []
         real = tw.move_file_into_place
 
-        def spy(src, dst, run_id, verify=None, recheck=None):
+        def spy(src, dst, run_id, **kw):
             moves.append(os.path.basename(dst))
-            return real(src, dst, run_id, verify=verify, recheck=recheck)
+            return real(src, dst, run_id, **kw)
         monkeypatch.setattr(tw, "move_file_into_place", spy)
         run = compress_run("--mode", "8", "--staging-dir", str(stg))
         # each source as its worker read it: mode 8 lands over a source only while it is that
@@ -4073,7 +4110,7 @@ class TestPathsAndMoves:
             return real(a, b)
         monkeypatch.setattr(tw, "move_file_replacing", spy)
         other_volume(monkeypatch)
-        assert tw.move_file_into_place(str(src), str(dst), "abcd1234") is None
+        assert tw.move_file_into_place(str(src), str(dst), "abcd1234", replace=True) is None
         assert dst.read_bytes() == b"NEW" and not src.exists()
         assert seen == [(str(dst.parent), str(dst), b"OLD")], \
             "the destination must be whole until the one rename from its own folder"
@@ -4086,7 +4123,8 @@ class TestPathsAndMoves:
         dst.write_bytes(b"OLD")
         other_volume(monkeypatch)
         monkeypatch.setattr(tw.shutil, "copy2", lambda a, b: Path(b).write_bytes(b"NE"))
-        assert tw.move_file_into_place(str(src), str(dst), "abcd1234") == "size mismatch after copy"
+        assert tw.move_file_into_place(str(src), str(dst), "abcd1234", replace=True) \
+            == "size mismatch after copy"
         assert dst.read_bytes() == b"OLD" and src.exists()
         assert sorted(os.listdir(tmp_path)) == ["photo.tif", "stg"]
 
@@ -4106,7 +4144,7 @@ class TestPathsAndMoves:
             other_volume(monkeypatch)
         staged, dest = self._staged(tmp_path)
         dest.write_bytes(b"OLD")
-        assert tw.land_staged_file(str(staged), str(dest), "abcd1234") is None
+        assert tw.land_staged_file(str(staged), str(dest), "abcd1234", replace=True) is None
         assert dest.read_bytes() == b"NEW DATA" and not staged.exists()
         assert os.listdir(dest.parent) == ["photo.tif"]
 
@@ -4115,28 +4153,30 @@ class TestPathsAndMoves:
         calls = []
 
         def says(result, leave=None):
-            def move(src, dst, run_id, verify=None, recheck=None):
-                calls.append((src, dst, run_id))
+            def move(src, dst, run_id, **kw):
+                calls.append((src, dst, run_id, kw["replace"]))
                 if leave is not None:
                     Path(dst).write_bytes(leave)
                 return result
             monkeypatch.setattr(tw, "move_file_into_place", move)
         says(None)
-        assert tw.land_staged_file(str(staged), str(dest), "abcd1234") == ("missing", "")
-        assert calls == [(str(staged), str(dest), "abcd1234")]
+        assert tw.land_staged_file(str(staged), str(dest), "abcd1234", replace=False) \
+            == ("missing", "")
+        assert calls == [(str(staged), str(dest), "abcd1234", False)], "replace is passed through"
         says(None, leave=b"NEW DAT")
-        assert tw.land_staged_file(str(staged), str(dest), "abcd1234") == ("size", ""), \
+        assert tw.land_staged_file(str(staged), str(dest), "abcd1234", replace=False) == ("size", ""), \
             "one byte short is not the staged file"
         says("copy failed: disk full")
-        assert tw.land_staged_file(str(staged), str(dest), "abcd1234") == ("error", "copy failed: disk full")
+        assert tw.land_staged_file(str(staged), str(dest), "abcd1234", replace=False) \
+            == ("error", "copy failed: disk full")
         assert staged.read_bytes() == b"NEW DATA", "a failed move keeps the staged file"
 
     def test_land_staged_file_without_a_staged_file_or_a_folder(self, tmp_path, monkeypatch):
         staged, dest = self._staged(tmp_path)
-        kind, detail = tw.land_staged_file(str(staged) + ".gone", str(dest), "abcd1234")
+        kind, detail = tw.land_staged_file(str(staged) + ".gone", str(dest), "abcd1234", replace=False)
         assert kind == "error" and detail and not dest.exists()
         deeper = dest.parent / "new folder" / "photo.tif"
-        kind, detail = tw.land_staged_file(str(staged), str(deeper), "abcd1234")
+        kind, detail = tw.land_staged_file(str(staged), str(deeper), "abcd1234", replace=False)
         assert kind == "error" and staged.exists(), "the destination folder is the caller's to make"
         assert not deeper.parent.exists()
 
@@ -4619,6 +4659,15 @@ class TestSourceRules:
                 assert not (owner == "shutil" and fname == "move"), f"{name}:{node.lineno}"
                 if owner == "os" and fname == "replace":
                     assert fn.name == "move_file_replacing", f"{name}:{node.lineno} in {fn.name}"
+
+    @pytest.mark.parametrize("name", ALL_FILES + ["wizard.py"])
+    def test_every_landing_says_whether_it_may_replace(self, name):
+        """Audit round 42 (P-1): `replace` is a keyword with no default on the two landing
+        functions, and every call names it -- a landing that replaces is a decision written at
+        the call, never a default nobody chose."""
+        for node, _owner, fname in _calls(_tree(name)):
+            if fname in ("move_file_into_place", "land_staged_file"):
+                assert "replace" in {k.arg for k in node.keywords}, f"{name}:{node.lineno}"
 
     @pytest.mark.parametrize("name", ALL_FILES)
     def test_compression_is_read_from_ifd0(self, name):

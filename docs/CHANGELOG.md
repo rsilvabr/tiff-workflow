@@ -10,6 +10,21 @@ the [GitHub Releases page](https://github.com/rsilvabr/tiff-workflow/releases).
 
 ---
 
+## v3.4.0-dev8
+
+Development version, not published (tag only). Audit round 42: a file lands only where the run
+saw nothing, or on what it may replace.
+
+- **A photo saved at the destination during a run is never replaced**: compress looked at the destination once and landed minutes later with a rename that replaces -- a photo another program saved under that name meanwhile was replaced and the run said OK (mode 8 `--delete-source` and mode 9 of a `.tiff`, every copy mode with `--staging-dir`; two runs into one flat output folder replaced each other's photos). Now such a file is `ERROR (the destination appeared during the run - not replaced) | <name> | <path>`, exit 1; the other file stays as it was and the source in its place. [known_issues.md](known_issues.md)
+- **`--overwrite` replaces what was there when the run looked** (owner's answer): a file saved there after that is the same ERROR, never replaced
+- Modes 0/9 with a staging folder on another volume copy straight into the temporary file next to the photo (until now a temporary file of a temporary file, 26 characters longer), and a Ctrl+C during that copy leaves no temporary file
+- Not yet: the copy modes without a staging folder (magick writes straight to the output's name) and copy-exif's landings -- later rounds of the same audit
+
+For the release notes:
+- A file saved under the output's name while a run works is no longer replaced: `ERROR (the destination appeared during the run - not replaced)`, exit 1. `--overwrite` replaces only what was there when the run looked
+
+---
+
 ## v3.4.0-dev7
 
 Development version, not published (tag only). Audit round 41, the first round of the fixes for
