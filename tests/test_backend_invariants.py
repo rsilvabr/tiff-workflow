@@ -4439,12 +4439,19 @@ class TestThumbnails:
         monkeypatch.setattr(tw, "magick_probe", lambda args, timeout=30: result)
         assert gt._own_thumbnail("a_thumb.TIFF", 4096) == (False, "size unreadable")
 
-    def test_remove_does_not_probe_the_other_formats(self, monkeypatch):
-        def never(args, timeout=30):
-            raise AssertionError("only a .tif thumbnail can be mistaken for a photo")
-        monkeypatch.setattr(tw, "magick_probe", never)
-        for name in ("a_thumb.jpg", "a_thumb.PNG", "p [1]_thumb-0.jpeg"):
-            assert gt._own_thumbnail(name, 32) == (True, "")
+    def test_remove_measures_the_other_formats_too(self, monkeypatch):
+        """Audit round 41 (B-3): a hitchhiker_thumb.jpg of 3000x2000 was deleted unread -- this
+        test said 'only a .tif thumbnail can be mistaken for a photo' until then. A JPG/PNG is
+        one image: its plain path, never '[0]' (it would glob '[FINAL]'), never '%' escaped."""
+        seen = []
+
+        def fake(args, timeout=30):
+            seen.append([str(a) for a in args])
+            return tw.MagickResult(False, 0, ["3000 2000"])
+        monkeypatch.setattr(tw, "magick_probe", fake)
+        for name in ("E:\\伊豆沼 [FINAL] 50%\\a_thumb.jpg", "a_thumb.PNG", "p [1]_thumb-0.jpeg"):
+            assert gt._own_thumbnail(name, 256) == (False, "3000x2000 is larger than --size 256")
+            assert seen[-1][0] == "identify" and seen[-1][-1] == name
 
     def test_a_taken_thumbnail_name_is_numbered(self):
         """Round 16: with --output-dir + --recursive the second p_thumb.jpg was reported

@@ -12,6 +12,88 @@ This document tracks critical and significant bug fixes applied to the TIFF Work
 > that way now. Rounds 8-14 shipped after v2.2 and make up **v2.3**. Rounds 15-16 make up **v2.4**,
 > rounds 17-22 **v2.5**.
 
+## v3.4.0-dev7 - Audit round 41: Delete OLD_TIFFs on v3.3.0's IPTC copies; three deletes by name or path
+
+The first round of the fixes for the audit of 2026-12-10 (the unified report's U-13 purge half,
+U-05, U-22, U-04; auditors' C-2, B-1, B-6, B-3), from the plan `261211_Fable_plan_audit-fixes.md`,
+round 41. Owner's answers of 2026-12-11: every default (Q5: the two record versions may be
+ignored; Q21 unknown: the known_issues entry says "check your backup drive"). Reproduced with the
+auditors' scripts and on copies of real Capture One exports; every new test proved failing on
+dev6.
+
+### HIGH - Delete OLD_TIFFs kept every backup of a v3.3.0 copy with IPTC, saying it was edited
+**Issue:** v3.3.0 rewrote the IPTC block of every file that had one, and exiftool added
+`IPTC:EnvelopeRecordVersion` (Capture One writes none: 0 of the 94 fixtures with IPTC carry it,
+84 of them Capture One exports). dev6's purge gate counts what the copy ADDS (`_copy_additions`)
+and refused any added `IPTC:*`: the backup of such a copy was kept for ever with `METADATA_MISMATCH
+(IPTC:EnvelopeRecordVersion added) -- its copy differs from this backup without having lost
+anything to it (edited after it was written?)` -- also where the copy lost nothing at all
+(`DSC0001_srgb.tif`, the Nikon Z f and two more Capture One ZIPs, measured: `tiff_metadata_diff`
+empty). Nobody had edited anything.
+- **Fix:** `tw.IPTC_RECORD_VERSION_TAGS` (`IPTC:EnvelopeRecordVersion`,
+  `IPTC:ApplicationRecordVersion`; the IIM's format version, no data of the photo) in the common
+  module, next to `_DIFF_OWN`; `_copy_additions` does not count an ADDED key that is exactly one
+  of them. A record version the copy lost or changed is still `tiff_metadata_diff`'s to judge
+  (lost: "keep the backup"; changed: "differs"), and every other added IPTC/XMP key is a
+  difference as before. The pair must still pass the pixels, the pages and the lost half.
+- **Measured:** v3.3.0 mode 9 on copies of seven real fixtures in a hostile folder: dev6 kept the
+  four Capture One pairs with the false sentence; dev7 deletes them and keeps the three that
+  lost a tag (254, 35244, `CompressedBitsPerPixel`), each with "keep the backup".
+- **Files:** `tiff_workflow/common.py`, `tiff_workflow/wizard.py`
+
+### HIGH - `move_old_backups.py` deleted the backups when `--dest` was the source
+**Issue:** with `--dest` naming the source tree itself -- the same path, a junction, a `subst`
+letter, a folder inside it -- each backup's "copy already on the backup" was the backup: its
+SHA-256 equalled itself, and the tool removed it, `already on the backup (identical) -- source
+removed`, exit 0. No copy of the uncompressed original was left (auditor B's `b02`).
+- **Fix:** before anything is touched, source and dest are resolved (`os.path.realpath`: a
+  junction, a `subst` letter) and a dest that is, is inside or contains the source is refused
+  with exit 2. Before EVERY delete of a source, `os.path.samefile(src, dst)` (a share onto the same
+  disk, a hard link): the same file is `SKIPPED: the destination IS this file -- source kept`,
+  and a `samefile` that fails counts as the same file. The `.copying` file is `fsync`ed before
+  its SHA-256 read-back.
+- **Files:** `tools/move_old_backups.py`; `docs/known_issues.md` (backups such a run deleted,
+  every version before 3.4.0-dev7: nothing on disk tells which -- check your backup drive)
+
+### MEDIUM - A read-only backup was never deleted, and the purge said "Done." in green
+**Issue:** a scan copied from a CD is read-only, and mode 9 keeps the attribute on its backup.
+Delete OLD_TIFFs deleted with `Path.unlink()`: `ERROR deleting ... Access denied`, then a green
+`Done. Deleted N file(s).` and True -- on every run. `move_old_backups.py --go` copied the backup,
+could not delete it, `FAILED ... source kept`, exit 1, on every run. Nothing was lost.
+- **Fix:** `_purge_delete` deletes with `tw.remove_file` (it clears the attribute; the gate has
+  already passed and the pair was re-checked), counts the deletes that fail and returns them as a
+  third element; a backup it could not delete gets its read-only attribute back. The summary
+  says `Done. Deleted N file(s), FAILED M: ...` in red and `run_purge_old_tiffs` returns False
+  when M > 0. The tool clears the attribute right before its delete (after the SHA-256 matched,
+  set back when the delete fails), and the copy on the backup drive gets the attribute.
+- **Return shape:** `_purge_delete` -> `(deleted, kept, failed)`. Callers: `run_purge_old_tiffs`
+  and `tests/test_audit_round38.py` (updated); no test double replaces it.
+- **Files:** `tiff_workflow/wizard.py`, `tools/move_old_backups.py`
+
+### MEDIUM - `thumbnails --remove` deleted any JPG/PNG named `*_thumb*`
+**Issue:** `--remove` finds thumbnails by NAME. Round 28 kept a `.tif` larger than `--size` (a
+1200x800 `hitchhiker_thumb.tif` was a photo), but any other format was `return True` unread: a
+3000x2000 `hitchhiker_thumb.jpg`, a gallery's `gallery_thumb.png`, `cover_thumb_v2.jpeg` were
+deleted. And `--dry-run` did not ask at all, so it promised to remove the TIFF the real run kept
+(auditor B's `b08`).
+- **Fix:** `_own_thumbnail` measures every format (`magick identify -ping` under a timeout; a JPG
+  or PNG by its plain path -- one image, and no `[0]` to glob a `[FINAL]` folder): larger than
+  `--size` on its long side, or unreadable, is kept with the same `SKIP (not a thumbnail this
+  script wrote ...)` line. The dry run calls it before its `DRY-RUN (would remove)` line, so the
+  preview names what the run removes.
+- **Files:** `tiff_workflow/generate_thumbnails.py`, `docs/README_generate_thumbnails.md`;
+  `tests/test_backend_invariants.py` (the test that pinned "only a .tif is probed" now pins the
+  probe of the other formats)
+
+**Battery:** C13 gains a v3.3.0 Capture One pair (the Nikon Z f export compressed by `git archive
+v3.3.0` in mode 9 with `--recompress-zip`): its backup is deleted, the copy unchanged.
+
+**For the release notes:** Delete OLD_TIFFs now deletes read-only backups, and a run in which a
+delete failed ends with `FAILED N` and counts as failed (a workflow that chains on it stops);
+`thumbnails --remove` keeps a JPG/PNG named `*_thumb*` that is larger than `--size` (pass the
+`--size` the thumbnails were made with); `move_old_backups.py` refuses a `--dest` that is or
+touches the source (exit 2).
+
 ## v3.4.0-dev6 - Audit round 40: Delete OLD_TIFFs judges the tags with tw.tiff_metadata_diff (R3b)
 
 The second half of R3 of the full audit of 01/12/2026 ("the wizard's Delete OLD_TIFFs gate and

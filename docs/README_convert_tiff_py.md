@@ -175,7 +175,15 @@ Anything else keeps the backup: `MISMATCH` with the reason. A copy that lost met
 compress wrote before 3.4.0-dev2, the padded conversion before 3.4.0-dev5) never lets its backup
 go -- it is the only full copy of those tags; the run says so and points to
 [known_issues.md](known_issues.md) ("keep it"). A copy that lost nothing but differs (edited
-after it was written) keeps its backup too, said as such: compare the two.
+after it was written) keeps its backup too, said as such: compare the two. An IPTC record
+version the copy gained (`EnvelopeRecordVersion`, `ApplicationRecordVersion`: the IIM format's
+version, no data of the photo; v3.3.0 added one to every file with IPTC it compressed) is not a
+difference (since 3.4.0-dev7).
+
+A read-only backup (a scan copied from a CD keeps the attribute in `OLD_TIFFs`) is deleted like
+any other once it verified (since 3.4.0-dev7; before, every run failed on it). A delete that
+fails is an `ERROR deleting ...` line, the summary says `Done. Deleted N file(s), FAILED M` in
+red, and the run counts as failed.
 
 ### Diagnose TIFFs (option 7)
 

@@ -2947,7 +2947,9 @@ def _copy_additions(old_path: Path, new_path: Path, pairs, timeout) -> List[str]
     (checker M-2; the two-way rule of the purge gate since round 16/28): an ICC profile or a
     SubfileType other than 0 (absent is 0) on a compared page, an XMP field or IPTC dataset
     anywhere but what a rewrite writes on purpose (tw._DIFF_OWN: its History entry, the XMP
-    toolkit's name). tw.tiff_metadata_diff answers the other way, what the copy lost or
+    toolkit's name), nor an IPTC record version (tw.IPTC_RECORD_VERSION_TAGS: exiftool adds
+    them when it rewrites the block, as v3.3.0 did -- the IIM's version, no data of the photo;
+    audit round 41). tw.tiff_metadata_diff answers the other way, what the copy lost or
     changed. Raises when a reader cannot read -- the caller refuses."""
     s = tw.tiffraw.read_structure(str(old_path))
     d = tw.tiffraw.read_structure(str(new_path))
@@ -2965,6 +2967,7 @@ def _copy_additions(old_path: Path, new_path: Path, pairs, timeout) -> List[str]
     old_keys, new_keys = (tw._diff_keys(x) for x in data)
     for key, value in new_keys.items():
         if (key.startswith(("XMP-", "IPTC:")) and not key.startswith(tw._DIFF_OWN)
+                and key not in tw.IPTC_RECORD_VERSION_TAGS
                 and key not in old_keys and value not in ("", [], {})):
             out.append(f"{key} added")
     return out
@@ -4582,13 +4585,17 @@ def _purge_confirm() -> bool:
     return True
 
 
-def _purge_delete(folder: Path, old_dirs: list, deletable: list, checked_as: Dict) -> Tuple[int, list]:
+def _purge_delete(folder: Path, old_dirs: list, deletable: list,
+                  checked_as: Dict) -> Tuple[int, list, int]:
     """Delete the verified backups -- `deletable`, never every file: an orphaned backup is the
     only copy of that image left, so it is kept even when everything else in the folder
     verified clean -- then the OLD_TIFFs folders left empty. A pair that changed since it was
     checked (size or write time of either file, `checked_as`) is kept and listed (v3.1 phase
-    6, W-O16). (deleted, the backups kept for that)."""
+    6, W-O16). A read-only backup is deleted too (tw.remove_file clears the attribute: the gate
+    has passed; a scan copied from a CD keeps it in OLD_TIFFs -- audit round 41, B-6).
+    (deleted, the backups kept for that, the deletes that FAILED)."""
     deleted = 0
+    failed = 0
     changed = []
     # The timestamped backups first: a base goes only once no stamped sibling of it is left
     # (audit round 34; checked on the disk below, so a sibling kept for any reason keeps it).
@@ -4617,12 +4624,16 @@ def _purge_delete(folder: Path, old_dirs: list, deletable: list, checked_as: Dic
             changed.append(old_file)
             _say(f"  KEPT (changed since it was checked): {old_file.relative_to(folder)}", "yellow")
             continue
+        read_only = tw.is_read_only(str(old_file))
         try:
-            old_file.unlink()
+            tw.remove_file(str(old_file))
             deleted += 1
             _say(f"  DELETED: {old_file.relative_to(folder)}", "green")
         except Exception as e:
-            _say(f"  ERROR deleting {old_file.name}: {e}", "red")
+            failed += 1
+            if read_only and tw.is_read_only(str(old_file)) is False:
+                tw.set_read_only(str(old_file))     # still there: as it was
+            _say(f"  ERROR deleting {old_file.relative_to(folder)}: {e}", "red")
 
     # Try to remove empty directories
     for od in sorted(old_dirs, key=lambda p: len(p.parts), reverse=True):
@@ -4632,7 +4643,7 @@ def _purge_delete(folder: Path, old_dirs: list, deletable: list, checked_as: Dic
                 _say(f"  Removed folder: {od.relative_to(folder)}", "green")
         except Exception:
             pass
-    return deleted, changed
+    return deleted, changed, failed
 
 
 def run_purge_old_tiffs(cfg: "ConfigManager") -> bool:
@@ -4642,7 +4653,8 @@ def run_purge_old_tiffs(cfg: "ConfigManager") -> bool:
     (same filename), confirming content matches (ignoring compression).
     Shows sizes and asks for time confirmation before deleting.
     False when something did not verify: those backups were deliberately kept, and the
-    caller should not read the run as "everything checked out".
+    caller should not read the run as "everything checked out". False too when a delete
+    failed (audit round 41): the summary says FAILED N in red.
     """
     folder = step_folder(cfg, "Root folder to scan for OLD_TIFFs")
     if folder is None:
@@ -4680,12 +4692,17 @@ def run_purge_old_tiffs(cfg: "ConfigManager") -> bool:
     if not _purge_confirm():
         return False
 
-    deleted, changed = _purge_delete(folder, old_dirs, deletable, checked_as)
-    _say(f"\nDone. Deleted {deleted} file(s).", "green")
+    deleted, changed, failed = _purge_delete(folder, old_dirs, deletable, checked_as)
+    if failed:
+        # audit round 41 (B-6): a delete that failed ended in a green "Done." and True
+        _say(f"\nDone. Deleted {deleted} file(s), FAILED {failed}: those backups are still "
+             f"there (the ERROR lines above say why).", "red")
+    else:
+        _say(f"\nDone. Deleted {deleted} file(s).", "green")
     if changed:
         _say(f"{len(changed)} kept: they changed after the check, or a timestamped sibling of "
              "theirs is still there -- run Delete OLD_TIFFs again to check them anew.", "yellow")
-    return not mismatches
+    return not mismatches and not failed
 
 
 

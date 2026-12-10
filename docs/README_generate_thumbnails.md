@@ -98,10 +98,12 @@ Logs are written to `Logs/generate_thumbnails/`.
 Because it does not derive names from source TIFFs, thumbnails whose original was moved or
 deleted are also cleaned up. Combine with `--dry-run` to preview.
 
-A `.tif`/`.tiff` with such a name is only removed when it is no larger than `--size` on its long
-side (round 28): a photo that happens to be called `something_thumb.tif` is kept and reported as
-`SKIP (not a thumbnail this script wrote ...)`, and so is a TIFF that cannot be read. If your
-TIFF thumbnails were made with a larger `--size`, pass the same `--size` to `--remove`.
+A file with such a name, in any of the five formats, is only removed when it is no larger than
+`--size` on its long side (round 28 for TIFF; round 41 for JPG and PNG): a photo that happens to
+be called `something_thumb.tif` or `hitchhiker_thumb.jpg` is kept and reported as
+`SKIP (not a thumbnail this script wrote ...)`, and so is a file that cannot be read. If your
+thumbnails were made with a larger `--size`, pass the same `--size` to `--remove`. `--dry-run`
+makes the same check: it lists as "would remove" only what the real run removes.
 
 ```powershell
 python convert_tiff.py thumbnails --input-dir . --recursive --remove --dry-run

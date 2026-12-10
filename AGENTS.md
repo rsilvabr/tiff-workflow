@@ -184,7 +184,8 @@ starts it.
   went 16 -> 8 with equal pixels (`_is_padded_copy`); `thumb_page=True` only for a thumbnail next
   to page 0, and only when no page pair kept every pixel (equal pixels: every page is judged with
   its own tags, and that verdict is final); a removed thumbnail page only when it held nothing of
-  its own. What the copy ADDS (ICC, SubfileType, XMP, IPTC) is checked too (`_copy_additions`).
+  its own. What the copy ADDS (ICC, SubfileType, XMP, IPTC) is checked too (`_copy_additions`), all but
+  an IPTC record version it gained (`tw.IPTC_RECORD_VERSION_TAGS`, the one list; round 41).
   Strict (owner's decision 4 of 07/12/2026): a copy an earlier version wrote that lost a tag
   keeps its backup, and the purge says "keep the backup (docs/known_issues.md)"; a copy that only
   differs gets its own message (`_DIFFERS`).

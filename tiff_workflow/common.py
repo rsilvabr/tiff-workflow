@@ -1907,6 +1907,12 @@ _DIFF_GROUPS = ("XMP-", "IPTC:", "ExifIFD:", "GPS:", "InteropIFD:", "Photoshop:"
 #: Inside them, what a rewrite writes on purpose: its own History entry (checked apart: the
 #: source's entries, then entries of this toolkit) and the XMP toolkit's name.
 _DIFF_OWN = ("XMP-xmpMM:History", "XMP-x:XMPToolkit")
+#: The two IPTC datasets that hold the IIM format's version and no data of the photo (audit
+#: round 41, owner's answer Q5 of 2026-12-11): exiftool adds them when it rewrites an IPTC block
+#: (v3.3.0 did so for every file with IPTC; Capture One writes no EnvelopeRecordVersion). A copy
+#: that only GAINED one of them has not been edited: the purge's _copy_additions ignores them,
+#: by these exact keys. One that was lost or changed is still tiff_metadata_diff's to judge.
+IPTC_RECORD_VERSION_TAGS = ("IPTC:EnvelopeRecordVersion", "IPTC:ApplicationRecordVersion")
 
 
 #: A whole number as exiftool prints it, and the TIFF types that hold a real number

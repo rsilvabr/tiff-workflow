@@ -28,6 +28,25 @@ writes (it adds no history entry).
 
 ## The list, newest first
 
+### `tools/move_old_backups.py` deleted backups when `--dest` was the source -- before 3.4.0-dev7
+
+**What:** `move_old_backups.py --go` copies each backup of `OLD_TIFFs\` or `OLD_PADDED\` to the
+backup drive, reads the copy back, and deletes the backup. When `--dest` named the source tree
+itself -- the same folder, a folder inside it, a junction or a `subst` letter pointing to it, a
+share mapped onto the same disk -- the "copy already on the backup" WAS the backup: it compared
+equal to itself, and the tool deleted it with `already on the backup (identical) -- source
+removed` and exit 0. No copy of that uncompressed original was left anywhere.
+**Which files:** the backups such a run deleted, with any version before 3.4.0-dev7. They are
+gone, and nothing on disk tells which they were: the tool writes no history entry, and the
+compressed copies in the photo folders look the same either way.
+**What to do:** check your backup drive. If you ever ran the tool with a `--dest` that was, or
+was inside, the folder you gave as `--source` (or a second name of that folder), look on the
+backup drive for the `OLD_TIFFs\` / `OLD_PADDED\` folders of that tree: the backups missing there
+and missing in the photo folders were deleted. Nothing brings them back; the compressed copy in
+the photo's folder is still there (for one an older version wrote, the entries below say which
+tags it may have lost). Since 3.4.0-dev7 the tool refuses such a `--dest` with exit 2 before
+it touches anything, and compares the two files as files before every delete.
+
 ### The wizard's Delete OLD_TIFFs deleted backups whose copy had lost tags -- before 3.4.0-dev6
 
 **What:** Delete OLD_TIFFs deletes a backup in `OLD_TIFFs\` once its copy in the parent folder

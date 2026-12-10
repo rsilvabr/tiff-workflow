@@ -10,6 +10,23 @@ the [GitHub Releases page](https://github.com/rsilvabr/tiff-workflow/releases).
 
 ---
 
+## v3.4.0-dev7
+
+Development version, not published (tag only). Audit round 41, the first round of the fixes for
+the audit of 2026-12-10.
+
+- **Delete OLD_TIFFs lets the backup of a v3.3.0 copy with IPTC go**: v3.3.0 added `IPTC:EnvelopeRecordVersion` to every file with IPTC it compressed (every Capture One export); 3.4.0-dev6 kept those backups for ever, saying the copy was "edited after it was written?". An IPTC record version the copy gained is no difference now (it holds the IIM's format version, no data of the photo); one it lost or changed still is
+- **Delete OLD_TIFFs deletes a read-only backup** (a scan copied from a CD): every run used to fail on it with a green "Done.". A delete that fails is counted: `Done. Deleted N file(s), FAILED M` in red, and the run counts as failed
+- **`tools/move_old_backups.py` never deletes a backup that is its own "copy"**: a `--dest` that is the source, inside it or containing it (a junction and a `subst` letter included) is refused with exit 2 before anything is touched, and before every delete the two files are compared as files. Until now such a run deleted every backup, exit 0 -- [known_issues.md](known_issues.md). Read-only backups are moved too, and keep the attribute on the backup drive
+- **`thumbnails --remove` reads the size of every file named `*_thumb*`**: a JPG or PNG larger than `--size` (a photo that happens to be called `cover_thumb.jpg`) or one that cannot be read is kept, as a TIFF already was; `--dry-run` makes the same check and lists what the run removes
+
+For the release notes:
+- Delete OLD_TIFFs deletes read-only backups, and a run with a failed delete says `FAILED` and counts as failed; it no longer keeps the backups of v3.3.0's copies of Capture One exports
+- `thumbnails --remove` keeps a JPG/PNG thumbnail larger than `--size`: pass the `--size` the thumbnails were made with
+- `tools/move_old_backups.py` refuses a `--dest` that is, is inside or contains the source (exit 2)
+
+---
+
 ## v3.4.0-dev6
 
 Development version, not published (tag only). Audit round 40 (R3b): the wizard's Delete

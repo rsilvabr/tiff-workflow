@@ -670,7 +670,7 @@ def c12(A1):
     check("C12: source TIFF untouched by add + remove", md5(src2) == src2_md5)
 
 
-def c13(A1, A2):
+def c13(A1, A2, fixtures):
     section(f"C13: Restore and Purge (wizard, in-process) [{CURRENT_LANE}]")
     m0 = LANE_DIR / "m0"
     if not m0.is_dir():
@@ -704,6 +704,65 @@ def c13(A1, A2):
     check("C13: every parent has the pre-C1 md5 again",
           bool(pre) and restored == pre,
           "" if restored == pre else str({n: (pre[n], restored.get(n)) for n in pre}))
+    c13_v330_capture_one(fixtures)
+
+
+#: C13 (audit round 41): a Capture One export (IPTC with CodedCharacterSet and
+#: ApplicationRecordVersion, no EnvelopeRecordVersion) that v3.3.0 itself compressed.
+C13_C1_EXPORT = Path("TIFF16_varied") / "NIKONZf_c1deflate_thumb_xpcomment__DSC_8320_ProPhoto-g22_v1.tif"
+_V330: list = []           # [the v3.3.0 entry point, or None], once per battery
+
+
+def _v330_entry():
+    """convert_tiff.py of v3.3.0 (`git archive v3.3.0` of TW_GIT_REPO, else of this checkout),
+    extracted once into the scratch folder; None when git or the tag is not there."""
+    if not _V330:
+        entry = None
+        repo = os.environ.get("TW_GIT_REPO") or str(REPO)
+        arc = SCRATCH / "_v330.zip"
+        if shutil.which("git"):
+            r = subprocess.run(["git", "-C", repo, "archive", "--format=zip", "-o", str(arc),
+                                "v3.3.0"], capture_output=True, timeout=120)
+            if r.returncode == 0:
+                import zipfile
+                with zipfile.ZipFile(arc) as z:
+                    z.extractall(SCRATCH / "_v330")
+                entry = SCRATCH / "_v330" / "convert_tiff.py"
+        _V330.append(entry)
+    return _V330[0]
+
+
+def c13_v330_capture_one(fixtures):
+    """v3.3.0 rewrote the IPTC of every file that had one and added IPTC:EnvelopeRecordVersion:
+    3.4.0-dev6's Delete OLD_TIFFs kept such a backup for ever ("edited after it was written?")
+    though the copy lost nothing. The record version is no difference: the backup goes."""
+    src = fixtures / C13_C1_EXPORT
+    entry = _v330_entry()
+    if not src.is_file() or entry is None:
+        why = f"no {C13_C1_EXPORT}" if not src.is_file() else "no git or no tag v3.3.0 (TW_GIT_REPO)"
+        print(f"(C13 v3.3.0 Capture One pair skipped: {why})")
+        skips.append(f"C13 v3.3.0 Capture One pair skipped [{CURRENT_LANE}]: {why}")
+        return
+    folder = LANE_DIR / "c13 v330 [C1] 伊豆沼 50%"
+    copy = cp(src, folder / src.name)
+    backup = folder / "OLD_TIFFs" / src.name
+    r = subprocess.run([sys.executable, str(entry), "compress", "--mode", "9", "--input-dir",
+                        str(folder), "--recompress-zip", "--workers", "1"], capture_output=True,
+                       stdin=subprocess.DEVNULL, timeout=1800, cwd=str(LANE_DIR))
+    out = r.stdout.decode("utf-8", "replace")
+    (LOGS / f"{CURRENT_LANE}__c13_v330_compress.log").write_text(out, encoding="utf-8")
+    check("C13: v3.3.0 mode 9 rewrote the Capture One export", r.returncode == 0
+          and backup.is_file(), f"rc={r.returncode}")
+    if not backup.is_file():
+        return
+    check("C13: v3.3.0's copy gained IPTC:EnvelopeRecordVersion, the backup has none",
+          exif_tag(copy, "-IPTC:EnvelopeRecordVersion") != ""
+          and exif_tag(backup, "-IPTC:EnvelopeRecordVersion") == "")
+    copy_md5 = md5(copy)
+    ok = _wizard(convert_tiff.run_purge_old_tiffs, folder, "c13_purge_v330_c1")
+    check("C13: purge over v3.3.0's Capture One copy returns True", ok is True, f"{ok!r}")
+    check("C13: the backup of v3.3.0's Capture One copy was deleted", not backup.exists())
+    check("C13: v3.3.0's Capture One copy unchanged (md5)", md5(copy) == copy_md5)
 
 
 def c14(fixtures):
@@ -1135,7 +1194,7 @@ def run_checks_for_lane(lane, fixtures, A1, A2, raw_scan, tiff_scan):
     c10(A1)
     c11(A1, A2)
     c12(A1)
-    c13(A1, A2)
+    c13(A1, A2, fixtures)
     c14(fixtures)
     c15(A1, A2)
     c16(A1, A2)

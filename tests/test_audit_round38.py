@@ -329,11 +329,11 @@ def test_purge_keeps_a_base_backup_whose_folder_cannot_be_listed(tmp_path, capsy
     checked = {(base, parent): (convert_tiff._size_and_time(base), convert_tiff._size_and_time(parent))}
     deny_read(stamped)          # ListDirectory denied on OLD_TIFFs
     try:
-        deleted, kept = convert_tiff._purge_delete(cam, [cam / "OLD_TIFFs"], [(base, parent, 0)],
-                                                   checked)
+        deleted, kept, failed = convert_tiff._purge_delete(cam, [cam / "OLD_TIFFs"],
+                                                           [(base, parent, 0)], checked)
     finally:
         allow_read(stamped)
-    assert deleted == 0 and kept == [base] and base.exists()
+    assert deleted == 0 and kept == [base] and failed == 0 and base.exists()
     assert "KEPT (not checked: " in capsys.readouterr().out
 
 

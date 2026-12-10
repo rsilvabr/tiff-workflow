@@ -393,13 +393,16 @@ def _search_roots(opt, input_roots, recurse):
 def _own_thumbnail(path, size):
     """(True, "") when --remove may delete `path`, else (False, why it is kept).
 
-    A .tif named like a thumbnail can be a real photo (a 1200x800 16-bit
-    "hitchhiker_thumb.tif" was deleted: audit round 28). This script never writes a
-    thumbnail larger than --size, so a bigger or unreadable TIFF is kept and reported."""
-    if not tw.TIFF_EXT_RE.match(os.path.splitext(path)[1]):
-        return True, ""
-    r = tw.magick_probe(["identify", "-ping", "-format", "%w %h\n",
-                         f"{tw.magick_path_spec(path)}[0]"], 120)
+    A file named like a thumbnail can be a real photo (a 1200x800 16-bit
+    "hitchhiker_thumb.tif" was deleted: audit round 28; the same photo as a JPEG or PNG until
+    audit round 41, B-3). This script never writes a thumbnail larger than --size, so a bigger
+    or unreadable file of any format is kept and reported. --dry-run asks the same question."""
+    if tw.TIFF_EXT_RE.match(os.path.splitext(path)[1]):
+        spec = f"{tw.magick_path_spec(path)}[0]"
+    else:
+        # one image: a plain input, read literally (no '[0]' to glob a '[FINAL]' folder)
+        spec = path
+    r = tw.magick_probe(["identify", "-ping", "-format", "%w %h\n", spec], 120)
     w = h = 0
     parts = (r.lines[0] if r.lines else "").split()
     read_ok = (not r.timed_out and r.exit_code == 0 and len(parts) >= 2
@@ -442,14 +445,14 @@ def remove_thumbnails(opt, log, c, input_roots, recurse, size):
     for t in thumbs:
         c.counter += 1
         tag = f"[{c.counter}/{c.total}]"
-        if opt["dry_run"]:
-            c.skip += 1
-            log(f"{tag} DRY-RUN (would remove) | {t.name}")
-            continue
         own, why = _own_thumbnail(t.path, size)
         if not own:
             c.skip += 1
             log(f"{tag} SKIP (not a thumbnail this script wrote: {why} - kept) | {t.name}", "WARN")
+            continue
+        if opt["dry_run"]:      # after the same check: the preview says what the run does
+            c.skip += 1
+            log(f"{tag} DRY-RUN (would remove) | {t.name}")
             continue
         try:
             tw.remove_file(t.path)     # a read-only thumbnail is removed too

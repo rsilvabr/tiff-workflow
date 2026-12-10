@@ -14,6 +14,12 @@ A source is deleted only after its copy on the backup drive reads back byte-iden
 An existing destination with different content is never overwritten: the file is skipped
 and reported. Long paths, Japanese names and brackets are handled (\\\\?\\ paths).
 
+Audit round 41: a --dest that is the source, is inside it or contains it (read through
+junctions and `subst` letters) is refused with exit 2 before anything is touched, and before
+every delete the destination is compared with the source as a FILE (os.path.samefile: a share
+onto the same disk, a hard link): a backup is never "already on the backup" as itself. A
+read-only backup is moved too, and its copy on the backup drive keeps the attribute.
+
 A backup whose ORIGINAL PLACE IS EMPTY is never moved (audit round 25): it is not a spare
 copy but the only one. compress_tiff_zip modes 0/9 move every original of a folder to
 OLD_TIFFs before writing its compressed copy; a run killed in between left 365 originals
@@ -147,6 +153,54 @@ def place_is_empty(backup: Path) -> bool:
     return not any(os.path.isfile(_long(c)) for c in counterparts(backup))
 
 
+def _dest_overlaps_source(source: Path, dest: Path):
+    """How --dest overlaps --source, read through junctions, links and `subst` letters
+    (os.path.realpath): "is", "is inside", "contains" -- or None when they are apart (audit
+    round 41, B-1). A share mapped onto the same disk is not seen here: the per-file
+    os.path.samefile before every delete is what catches it."""
+    s = os.path.normcase(os.path.realpath(str(source)))
+    d = os.path.normcase(os.path.realpath(str(dest)))
+    try:
+        common = os.path.commonpath([s, d])
+    except ValueError:          # another drive
+        return None
+    if s == d:
+        return "is"
+    if common == s:
+        return "is inside"
+    if common == d:
+        return "contains"
+    return None
+
+
+def _same_file(src: Path, dst: Path) -> bool:
+    """True when `dst` IS `src` under another name (a junction, a `subst` letter, a hard link,
+    a share onto the same disk): its "copy" on the backup is the backup itself. A check that
+    fails counts as the same file -- the source is kept (audit round 41, B-1)."""
+    try:
+        return os.path.samefile(_long(src), _long(dst))
+    except OSError:
+        return True
+
+
+def _remove_source(src: Path) -> None:
+    """Delete a backup whose copy on the backup drive was verified: a read-only one too (a scan
+    copied from a CD; audit round 41, B-6) -- its attribute is cleared right before the delete
+    and set back when the delete fails."""
+    path = _long(src)
+    try:
+        os.remove(path)
+    except PermissionError:
+        if not tw.is_read_only(path):
+            raise
+        os.chmod(path, 0o666)
+        try:
+            os.remove(path)
+        except OSError:
+            tw.set_read_only(path)
+            raise
+
+
 def find(source: Path, roots, folder: str):
     jobs = []
     for r in roots:
@@ -181,6 +235,13 @@ def main(argv=None) -> int:
         return 2
     source = Path(a.source)
     dest = Path(a.dest if a.dest else DEFAULT_DESTS[a.folder])
+    overlap = _dest_overlaps_source(source, dest)
+    if overlap:
+        # audit round 41 (B-1): every backup was "already on the backup (identical)" -- it was
+        # itself -- and removed, exit 0.
+        print(f"ERROR: --dest {dest} {overlap} --source {source}: the backups would be "
+              f"compared with themselves and deleted. Give a folder on the backup drive.")
+        return 2
     roots = []
     for r in (x for x in a.roots.split(";") if x):
         if "-" in r and all(part.isdigit() for part in r.split("-", 1)):
@@ -242,8 +303,11 @@ def main(argv=None) -> int:
             else:
                 os.makedirs(_long(dst.parent), exist_ok=True)
                 if os.path.exists(_long(dst)):
-                    if _sha256(dst) == _sha256(src):
-                        os.remove(_long(src))
+                    if _same_file(src, dst):
+                        skipped += 1
+                        status = "SKIPPED: the destination IS this file -- source kept"
+                    elif _sha256(dst) == _sha256(src):
+                        _remove_source(src)
                         moved += 1
                         status = "already on the backup (identical) -- source removed"
                     else:
@@ -254,6 +318,8 @@ def main(argv=None) -> int:
                     with open(_long(src), "rb") as fi, open(_long(tmp), "wb") as fo:
                         for chunk in iter(lambda: fi.read(8 * 2**20), b""):
                             fo.write(chunk)
+                        fo.flush()
+                        os.fsync(fo.fileno())   # on the disk before it is read back
                     st = os.stat(_long(src))
                     os.utime(_long(tmp), ns=(st.st_atime_ns, st.st_mtime_ns))
                     if _sha256(tmp) != _sha256(src):
@@ -262,9 +328,15 @@ def main(argv=None) -> int:
                         status = "FAILED: the copy did not verify -- source kept"
                     else:
                         os.replace(_long(tmp), _long(dst))
-                        os.remove(_long(src))
-                        moved += 1
-                        status = "moved"
+                        if tw.is_read_only(_long(src)):
+                            tw.set_read_only(_long(dst))    # the backup as it was
+                        if _same_file(src, dst):
+                            skipped += 1
+                            status = "SKIPPED: the destination IS this file -- source kept"
+                        else:
+                            _remove_source(src)
+                            moved += 1
+                            status = "moved"
         except OSError as e:
             failed += 1
             status = f"FAILED: {e} -- source kept"
