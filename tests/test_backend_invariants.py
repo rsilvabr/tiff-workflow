@@ -685,7 +685,7 @@ class TestAuditRound38ThreeStates:
             r = job(compress_run("--mode", "1"), photo, write_dst=out, final_dst=out)
         finally:
             allow_read(out)
-        assert r.result == f"ERROR ({cz._UNREADABLE_DESTINATION}) | {photo.name} | {out}"
+        assert r.result == f"ERROR ({tw.UNREADABLE_DESTINATION}) | {photo.name} | {out}"
         assert tools.magick_calls == [] and out.read_bytes() == b"ANOTHER PHOTO"
         assert photo.read_bytes() == b"ORIGINAL"
 
@@ -707,7 +707,7 @@ class TestAuditRound38ThreeStates:
         finally:
             allow_read(place)
         assert planned is None
-        assert any(f"ERROR ({cz._UNREADABLE_DESTINATION}) | {src.name}" in m
+        assert any(f"ERROR ({tw.UNREADABLE_DESTINATION}) | {src.name}" in m
                    for _, m in run.log.lines), run.log.lines
         assert run.err == 1 and place.read_bytes() == b"ANOTHER PHOTO"
 

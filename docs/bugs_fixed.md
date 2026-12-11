@@ -12,6 +12,66 @@ This document tracks critical and significant bug fixes applied to the TIFF Work
 > that way now. Rounds 8-14 shipped after v2.2 and make up **v2.3**. Rounds 15-16 make up **v2.4**,
 > rounds 17-22 **v2.5**.
 
+## v3.4.0-dev9 - Audit round 43: copy-exif lands only where it saw nothing; the wizard waits for the backend after Ctrl+C
+
+The third round of the fixes for the audit of 2026-12-10 (the unified report's U-01 for
+copy-exif, U-20, U-21; auditors' A-1, A-2, E-2), from the plan `261211_Fable_plan_audit-fixes.md`,
+round 43. Owner's answers of 2026-12-11: Q13's default (the wizard waits 60 s for the backend's
+clean-up; a second Ctrl+C stops it at once), Q22's (A-2 is in). Reproduced with auditor A's and
+auditor E's scripts; every new test proved failing on dev8.
+
+### HIGH - copy-exif replaced a photo saved in `--output-dir` during the run
+**Issue:** the last of the four routes of A-1 (round 42 fixed compress's three). copy-exif
+`--output-dir` looked at the destination once, when the pair's worker started, and landed the
+copy -- its EXIF written -- with `os.replace` (`land_copy`); with `--compress-zip` the staged ZIP
+landed through `tw.land_staged_file(replace=True)`. A photo another program, or another
+copy-exif run into the same `--output-dir`, saved under that name meanwhile was replaced, OK,
+exit 0 (auditor A's `a01`, path `cx`).
+- **Fix:** `land_copy` uses round 42's `tw.move_file_to_empty`, and `_move_staged` passes
+  `replace=` by compress's rule: the TIFF itself (in place), or what the worker SAW at the
+  destination with `--overwrite` (`PairResult.dst_seen`, owner's answer Q1(a)). A name taken at
+  the landing is `ERROR (the destination appeared during the run - not replaced) | <name> |
+  <path>`, the OK taken back, exit 1; the other file stays byte for byte, the session's TIFF is
+  untouched (`--output-dir` never writes to it), the temp copy and the staged ZIP go.
+- **Measured:** `a01` on dev8: the other program's photo GONE, exit 0; dev9: still there, the
+  ERROR line, exit 1.
+- **Files:** `tiff_workflow/copy_exif_to_tiff.py`
+
+### MEDIUM - copy-exif took a destination it could not read for an empty one
+**Issue:** `copy_exif_to_tiff.py` asked `os.path.exists` of the copy's destination in
+`--output-dir` (and of the ZIP's, when no copy was made); it says False when the file cannot be
+read -- access denied, a share that dropped. The file there was replaced WITHOUT `--overwrite`,
+OK, exit 0 (auditor A's `a05`, a real deny). compress answers that case since round 38; the
+round-38 coder report had left copy-exif "for later".
+- **Fix:** `tw.presence` at both places; "unknown" is `ERROR (the destination cannot be read -
+  nothing written) | <name> | <path>`, also with `--overwrite`. The text is compress's, now one
+  copy in the common module (`tw.UNREADABLE_DESTINATION`).
+- **Files:** `tiff_workflow/common.py`, `tiff_workflow/compress_tiff_zip.py`,
+  `tiff_workflow/copy_exif_to_tiff.py`
+
+### MEDIUM - Ctrl+C in the wizard killed the backend before its clean-up
+**Issue:** `run_subprocess` answered Ctrl+C with `taskkill /F /T` at once. The backend shares the
+wizard's console and had the same Ctrl+C: its clean-up (`cleanup_after_stop`: originals back,
+Ctrl+C held, temp and staged files removed) was cut short on the path users actually take --
+mode 8 left `_cs8_<id>\` with staged copies, mode 9 temp siblings and `_exiftool_tmp` files
+(auditor E's `repro_E2`, four 12 MP photos: the backend alone cleans up, through the wizard it
+did not). The wizard also stopped printing at that moment, so nothing said what was left.
+- **Fix:** on the first Ctrl+C the wizard says `Stopping: the backend is putting things back -
+  Ctrl+C again to stop it now`, keeps printing the backend's lines and waits for it to end; a
+  second Ctrl+C, or `BACKEND_STOP_GRACE_S` (60, a setting at the top of `wizard.py`) passing,
+  stops it and what it started by force. The timeout and the unexpected-error branches still
+  stop it at once. The return value stays -1 and "Interrupted by user." is still said: the
+  two-step workflows gate on it.
+- **Files:** `tiff_workflow/wizard.py`
+
+### For the release notes
+- copy-exif `--output-dir`: a file saved under a copy's name while the run works is no longer
+  replaced (`ERROR (the destination appeared during the run - not replaced)`, exit 1), nor one
+  that cannot be read (`ERROR (the destination cannot be read - nothing written)`, also with
+  `--overwrite`).
+- Ctrl+C in the wizard waits for the backend to put things back (up to 60 s; a second Ctrl+C
+  stops it at once).
+
 ## v3.4.0-dev8 - Audit round 42: a file lands only where the run saw nothing, or on what it may replace
 
 The second round of the fixes for the audit of 2026-12-10 (the unified report's U-01 for

@@ -106,7 +106,16 @@ alone. `--dry-run` skips the cap entirely (nothing runs).
 1. Scan input folder for TIFF files
 2. For each TIFF, find the matching JPEG or RAF (see Pairing below)
 3. Extract EXIF from the source using exiftool
-4. **If `--output-dir` is specified and different from source folder:** copy TIFF to the output folder first, then write EXIF to the copy (original is preserved). Since 3.4.0-dev1 the copy is made under a temporary name beside its destination (`<name>.<8 hex>_<12 hex>.tif`) and renamed when its EXIF is written: a run killed in between no longer leaves a TIFF without EXIF under the final name, which every later run skipped as `SKIP (exists in OutputDir)`
+4. **If `--output-dir` is specified and different from source folder:** copy TIFF to the output folder first, then write EXIF to the copy (original is preserved). Since 3.4.0-dev1 the copy is made under a temporary name beside its destination (`<name>.<8 hex>_<12 hex>.tif`) and renamed when its EXIF is written: a run killed in between no longer leaves a TIFF without EXIF under the final name, which every later run skipped as `SKIP (exists in OutputDir)`.
+   Since 3.4.0-dev9 the copy (and its ZIP with `--compress-zip`) takes its name only where the
+   run saw nothing: a file another program -- or another copy-exif run into the same
+   `--output-dir` -- saved under that name while the run worked stays as it is, and the TIFF is
+   `ERROR (the destination appeared during the run - not replaced) | <name> | <path>` (exit 1;
+   a next run skips it as `SKIP (exists in OutputDir)`: move the other file away first, or use
+   another `--output-dir`). `--overwrite` replaces only what was there
+   when the run looked. A file there that cannot be read (access denied, a share that dropped)
+   is never taken for an empty place, also with `--overwrite`: `ERROR (the destination cannot be
+   read - nothing written) | <name> | <path>`, as in compress
 5. **Otherwise:** write EXIF directly to the original TIFF
 6. If `--compress-zip` is set, compress the TIFF (with EXIF) to ZIP format; the ZIP replaces the
    TIFF only after it is proven pixel-identical to it. Since 3.4.0-dev1, also only while the TIFF

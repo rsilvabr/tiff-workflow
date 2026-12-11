@@ -158,7 +158,7 @@ def test_mode1_never_writes_onto_a_copy_it_cannot_read(tmp_path, lib, monkeypatc
     finally:
         allow_read(place)
     assert rc == 1, out
-    assert f"ERROR ({cz._UNREADABLE_DESTINATION}) | {VICTIM} | {place}" in out, out
+    assert f"ERROR ({tw.UNREADABLE_DESTINATION}) | {VICTIM} | {place}" in out, out
     assert md5(place) == place_md5, "the earlier copy was written over"
     assert md5(victim) == src_md5
     assert (folder / "ZIP" / OTHER).exists(), "the other file of the folder was compressed"

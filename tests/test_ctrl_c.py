@@ -322,7 +322,8 @@ def _process_script(tmp_path):
 def test_wizard_ctrl_c_kills_the_backend_and_what_it_started(tmp_path, screen):
     """run_subprocess: Ctrl+C at the wizard returns -1, says so, and the process it started
     is gone -- with ITS children (a backend's magick and exiftool), also when they would
-    not have died of the Ctrl+C themselves."""
+    not have died of the Ctrl+C themselves. Since audit round 43 (E-2) the wizard first waits
+    BACKEND_STOP_GRACE_S for the backend's own clean-up: 2 s here, then it is killed."""
     stubborn = _process_script(tmp_path)
     child_pid, grandchild_pid = tmp_path / "child.pid", tmp_path / "grandchild.pid"
     driver = (
@@ -330,6 +331,7 @@ def test_wizard_ctrl_c_kills_the_backend_and_what_it_started(tmp_path, screen):
         "ctypes.windll.kernel32.SetConsoleCtrlHandler(None, False)\n"
         f"sys.path.insert(0, {str(REPO)!r})\n"
         "from tiff_workflow import wizard as ct\n"
+        "ct.BACKEND_STOP_GRACE_S = 2\n"
         + ("ct.RICH_AVAILABLE = False\nct.console = None\n" if screen == "plain" else "")
         + f"rc = ct.run_subprocess([sys.executable, {str(stubborn)!r}, {str(child_pid)!r}, {str(grandchild_pid)!r}])\n"
         "print('RC=%d' % rc, flush=True)\n"

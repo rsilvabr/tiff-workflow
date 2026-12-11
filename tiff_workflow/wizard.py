@@ -47,6 +47,12 @@ PADDED_ZIP_LEVEL = 7
 # 7 is what ImageMagick writes when it is not told; 5 measured 56 % faster for 3 % larger on a
 # 45 MP 8-bit file (AI_tools, 14/11/2026). The pixels are the same at every level.
 
+BACKEND_STOP_GRACE_S = 60
+# Ctrl+C while a backend runs: the backend got the same Ctrl+C and puts things back (originals
+# to their places, its temp and staged files removed). The wizard waits this many seconds for
+# it to end, printing what it says, before it stops it by force; a second Ctrl+C stops it at
+# once (audit round 43, E-2: it was stopped by force at once, and its clean-up never ran).
+
 # Subprocess timeouts (seconds)
 CONVERT_TIMEOUT_S = 60   # magick depth/format conversions
 COMPARE_TIMEOUT_S = 120  # magick compare (RMSE)
@@ -2472,6 +2478,43 @@ def run_subprocess(cmd: List[str], timeout: Optional[int] = None,
                                  "yellow" if " | WARN |" in line or "WARNING" in line else
                                  "blue" if "DRY" in line else "")])
 
+        def _kill_tree_firmly():
+            # a Ctrl+C pressed again while taskkill runs must not leave the backend running
+            for _ in range(3):
+                try:
+                    _kill_tree()
+                    return
+                except KeyboardInterrupt:
+                    continue
+
+        def _wait_for_backend_stop():
+            """Ctrl+C (audit round 43, E-2): the backend shares this console and got the same
+            Ctrl+C; its clean-up puts the originals back and removes its temp and staged files.
+            Killing it at once (taskkill /F, as until then) cut that clean-up short. Wait for it,
+            printing what it says, for BACKEND_STOP_GRACE_S; a second Ctrl+C, or the grace
+            passing, stops it and what it started by force."""
+            grace = BACKEND_STOP_GRACE_S
+            end = time.time() + grace
+            try:
+                _say(f"Stopping: the backend is putting things back - Ctrl+C again to stop it "
+                     f"now (it is stopped anyway after {grace} s).", "yellow")
+                while process.poll() is None:
+                    _drain_lines()
+                    if time.time() >= end:
+                        _say(f"The backend did not stop within {grace} s: stopped now.", "yellow")
+                        _kill_tree_firmly()
+                        return
+                    time.sleep(0.05)
+                # its last lines: the reader may still be queueing them (polled -- a wait on
+                # an event cannot be interrupted on Windows)
+                tail = time.time() + 2
+                while not stop_reader.is_set() and time.time() < tail:
+                    time.sleep(0.05)
+                _drain_lines()
+            except KeyboardInterrupt:
+                _say("Stopped now.", "yellow")
+                _kill_tree_firmly()
+
         try:
             while True:
                 _drain_lines()
@@ -2487,7 +2530,7 @@ def run_subprocess(cmd: List[str], timeout: Optional[int] = None,
 
                 time.sleep(0.05)
         except KeyboardInterrupt:
-            _kill_tree()
+            _wait_for_backend_stop()
             _say("Interrupted by user.", "yellow")
             return -1
         except Exception as e:

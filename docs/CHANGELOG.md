@@ -10,6 +10,21 @@ the [GitHub Releases page](https://github.com/rsilvabr/tiff-workflow/releases).
 
 ---
 
+## v3.4.0-dev9
+
+Development version, not published (tag only). Audit round 43: copy-exif lands only where it
+saw nothing; the wizard waits for the backend after Ctrl+C.
+
+- **copy-exif `--output-dir` never replaces a photo saved there during the run**: the copy (and its ZIP with `--compress-zip`) took its name with a rename that replaces -- a file another program, or another copy-exif run into the same folder, saved there meanwhile was replaced with an OK. Now it is `ERROR (the destination appeared during the run - not replaced) | <name> | <path>`, exit 1; `--overwrite` replaces only what was there when the run looked. [known_issues.md](known_issues.md)
+- **copy-exif never writes onto a file in `--output-dir` it cannot read** (access denied, a share that dropped): it was taken for an empty place and replaced, without `--overwrite`. Now `ERROR (the destination cannot be read - nothing written)`, also with `--overwrite`, as compress since 3.4.0-dev4
+- **Ctrl+C in the wizard lets the backend put things back**: the backend was stopped by force at once and its clean-up never ran (mode 8 left its `_cs8_` staging folder, mode 9 temporary files next to the photos). The wizard now says it is waiting, prints what the backend says and waits up to 60 s (`BACKEND_STOP_GRACE_S`); a second Ctrl+C stops it at once
+
+For the release notes:
+- copy-exif `--output-dir` no longer replaces a file saved there during the run, nor one it cannot read: an ERROR, exit 1
+- Ctrl+C in the wizard waits for the backend to put things back (up to 60 s; Ctrl+C again stops it at once)
+
+---
+
 ## v3.4.0-dev8
 
 Development version, not published (tag only). Audit round 42: a file lands only where the run

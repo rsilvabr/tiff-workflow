@@ -123,7 +123,9 @@ starts it.
   else a file lands with `tw.move_file_to_empty`, the rename that never replaces
   (`FileExistsError` -> `ERROR (the destination appeared during the run - not replaced)`).
   `move_file_into_place` / `land_staged_file` take `replace` as a keyword with no default, and
-  every call names it (an AST rule).
+  every call names it (an AST rule). copy-exif's `--output-dir` follows the same rule since
+  round 43 (`land_copy`, `PairResult.dst_seen`); a destination `tw.presence` cannot read is
+  `ERROR (tw.UNREADABLE_DESTINATION)` in both backends, also with `--overwrite`.
   The rename that replaces is `move_file_replacing` (`os.replace`, MoveFileEx REPLACE_EXISTING),
   the only place `os.replace` appears; `shutil.move` appears nowhere (round 28: a delete
   followed by a rename left a photo's place empty).
@@ -313,6 +315,10 @@ starts it.
   alias and integrity/metadata through `open()`.
 - **A wait on a lock cannot be interrupted on Windows**: `run_tasks` polls
   with a timeout so Ctrl+C is seen while files are in flight.
+- **The backend shares the wizard's console and gets the same Ctrl+C** (round 43, E-2):
+  `run_subprocess` never kills it at once -- that cut its clean-up short. It waits
+  `BACKEND_STOP_GRACE_S`, draining its lines; a second Ctrl+C or the grace passing kills the
+  tree. Never start a backend in a new process group or console.
 - **`shutil.which` returns `magick.EXE`**, and ImageMagick prints the name it
   was started under in every message (`find_tool` lower-cases the extension).
 - Windows' 260-character path limit: staged names in mode 8 blew past it

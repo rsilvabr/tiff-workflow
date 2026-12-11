@@ -28,6 +28,24 @@ writes (it adds no history entry).
 
 ## The list, newest first
 
+### copy-exif replaced a file in `--output-dir` that appeared during the run, or that it could not read -- before 3.4.0-dev9
+
+**What:** `copy-exif --output-dir` copies each session's TIFF into the output folder, writes the
+camera EXIF into the copy and renames it onto its name. Two cases replaced a file that was not
+the run's: (a) a photo another program -- or a second copy-exif run into the same
+`--output-dir` -- saved under that name while the run worked (the run had looked once, when the
+pair started); (b) a file already there that Windows refused to describe (access denied, a
+network share that dropped for a moment): it was taken for "nothing there" and replaced
+WITHOUT `--overwrite`. Both said OK, exit 0. With `--compress-zip` the same, through the ZIP.
+**Which files:** the files replaced are gone; what is there is a correct copy of the run's own
+TIFF with its EXIF, so nothing on disk tells which they were (copy-exif writes no history
+entry). Case (b) needs a folder whose files you could not read at the time.
+**What to do:** the session's TIFFs were never touched by `--output-dir`: if an output looks
+wrong, run copy-exif on that session again. A file another program saved there is lost unless
+that program or your backup drive still has it. Since 3.4.0-dev9 neither file is replaced: the
+run says `ERROR (the destination appeared during the run - not replaced)` or `ERROR (the
+destination cannot be read - nothing written)`.
+
 ### A file saved where a run was about to land was replaced -- before 3.4.0-dev8
 
 **What:** `compress` looked at the destination of a file once, when it planned or started it,
@@ -44,8 +62,8 @@ two sources together.
 sources were never touched; with the default `--duplicate-action Numbered` its files get `_v2` names). A file
 another program saved during a run is lost unless that program or a backup still has it. Since
 3.4.0-dev8 such a file is never replaced: the run says `ERROR (the destination appeared during
-the run - not replaced)`. Not yet covered: the copy modes without `--staging-dir`, and
-`copy-exif` (later rounds).
+the run - not replaced)`. Not yet covered: the copy modes without `--staging-dir` (a later
+round). `copy-exif`: the entry above (since 3.4.0-dev9).
 
 ### `tools/move_old_backups.py` deleted backups when `--dest` was the source -- before 3.4.0-dev7
 

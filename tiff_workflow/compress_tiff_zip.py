@@ -474,8 +474,6 @@ def report_stranded(run, input_roots):
 
 #: The verdicts of tw.source_state right before a swap or a delete (audit round 35).
 SOURCE_CHANGED = "the original changed while it was being compressed - left as it is"
-#: A destination tw.presence cannot read: it may hold a file (audit round 38).
-_UNREADABLE_DESTINATION = "the destination cannot be read - nothing written"
 
 
 def _kept_copy_text(state):
@@ -885,7 +883,7 @@ def _compress_job(run, t, load, own):
         # would write straight onto it, and a failed write then removes what it wrote.
         there = tw.presence(final_dst)
         if there == "unknown":
-            return res(f"ERROR ({_UNREADABLE_DESTINATION}) | {name} | {final_dst}")
+            return res(f"ERROR ({tw.UNREADABLE_DESTINATION}) | {name} | {final_dst}")
         if there != "absent" and not opt["overwrite"]:
             return res(f"SKIP (exists) | {name}")
         # what the run saw: only this may be replaced, with --overwrite (audit round 42)
@@ -1423,7 +1421,7 @@ def _keep_original_job(run, f, final_dst, write_dst, pre_comp, comp_map):
         # unreadable file there read as "nothing there")
         there = tw.presence(final_dst)
         if there == "unknown":
-            run.count(f"ERROR ({_UNREADABLE_DESTINATION}) | {f.name} | {final_dst}")
+            run.count(f"ERROR ({tw.UNREADABLE_DESTINATION}) | {f.name} | {final_dst}")
             return None
         if there != "absent" and not overwrite:
             run.count(f"SKIP (exists) | {f.name}")

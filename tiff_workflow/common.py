@@ -2992,6 +2992,11 @@ def move_file_replacing(src, dst):
 #: round 42, A-1; owner's answer Q1): nothing is replaced, the caller says it.
 DESTINATION_APPEARED = "the destination appeared during the run - not replaced"
 
+#: The error of a destination that cannot be read (tw.presence "unknown": access denied, a share
+#: that dropped): it is never taken for "nothing there", also with --overwrite -- nothing is
+#: written. compress since audit round 38, copy-exif since round 43 (A-2): one text.
+UNREADABLE_DESTINATION = "the destination cannot be read - nothing written"
+
 
 def move_file_to_empty(src, dst):
     """Rename `src` onto `dst` only where NOTHING is: never replaces (audit round 42, A-1). The

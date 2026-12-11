@@ -681,6 +681,14 @@ The wizard runs each backend as a subprocess -- the same Python, `convert_tiff.p
 - No matching folders (AutoFind): stops with "No matching folders found"
 - Mode 8 delete confirmation: requires explicit `y` to proceed
 - Keyboard interrupt: exits cleanly
+- Ctrl+C while a backend runs (since 3.4.0-dev9): the backend gets the same Ctrl+C and puts
+  things back -- originals to their places, its temporary and staged files removed. The wizard
+  says `Stopping: the backend is putting things back - Ctrl+C again to stop it now`, keeps
+  printing what the backend says and waits for it to end. A second Ctrl+C stops it (and the
+  ImageMagick / ExifTool it started) at once; so do `BACKEND_STOP_GRACE_S` seconds (60, a
+  setting at the top of `tiff_workflow/wizard.py`) without an end. Until then the backend was
+  stopped at once and its clean-up never ran. Either way the step counts as interrupted: the
+  next step of a two-step workflow does not start
 
 ---
 
