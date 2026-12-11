@@ -1746,6 +1746,21 @@ REWRITE_MAY_CHANGE = STRUCTURAL_TAGS | frozenset({
 #: On a thumbnail page (a page the source marks REDUCEDIMAGE): ImageMagick adds 72 dpi and
 #: Orientation 1 to a page that had none, and a camera's thumbnail page never had them.
 THUMBNAIL_PAGE_MAY_CHANGE = frozenset({274, 282, 283, 296})
+#: What a thumbnail page holds that is no one's data: how its pixels are stored
+#: (STRUCTURAL_TAGS), what ImageMagick adds to one (THUMBNAIL_PAGE_MAY_CHANGE), its SubfileType,
+#: and what a camera or a writer puts on every page it writes -- FillOrder, X/YPosition and
+#: PageNumber (ImageMagick writes them too: REWRITE_MAY_CHANGE), WhitePoint and
+#: PrimaryChromaticities (the page's colorimetry). The 17 camera thumbnails of the fixtures hold
+#: exactly these six beyond the rest (Fuji Hyper Utility, Nikon E990, NX Studio; audit round 45).
+#: A page holding any other tag -- an ICC profile, a scanner's 35244 -- holds something of its
+#: own. ONE list (audit round 45, moved from the wizard): the thumbnail rule of
+#: --generate-thumbnail (thumbnail_page_refusal) and the purge's removed thumbnail page read it.
+THUMBNAIL_PAGE_OWN = (STRUCTURAL_TAGS | THUMBNAIL_PAGE_MAY_CHANGE
+                      | frozenset({254, 266, 286, 287, 297, 318, 319}))
+#: The longest side of an UNMARKED page that --generate-thumbnail may take for a camera's
+#: thumbnail (owner's answer Q9, audit round 45): the cameras write 160x120 / 107x160. A
+#: safety constant, never a setting.
+THUMBNAIL_UNMARKED_MAX_SIDE = 512
 #: What the wizard's padded conversion (16-bit padded -> 8-bit) may change besides
 #: REWRITE_MAY_CHANGE (audit round 39, owner's decision 3 of 07/12/2026): the depth on purpose
 #: (BitsPerSample) and the sample values that describe it -- Min/MaxSampleValue,
@@ -2337,22 +2352,64 @@ class ThumbSafe(NamedTuple):
     reason: str
 
 
+def marked_thumbnail(marked, w, h, main_w, main_h):
+    """The MARKED half of the thumbnail rule, from facts the caller read: a page marked
+    REDUCEDIMAGE (`marked`) and strictly smaller than page 0 (`main_w` x `main_h`) on both
+    sides. The wizard's purge (_image_page_indices) and padded conversion
+    (_tiff_extra_pages_are_thumbnails) ask this alone; --generate-thumbnail asks the whole rule
+    (thumbnail_page_refusal)."""
+    return bool(marked) and main_w > 0 and main_h > 0 and 0 < w < main_w and 0 < h < main_h
+
+
+def thumbnail_page_refusal(structure, index):
+    """"" when page `index` of a tiffraw structure is a thumbnail --generate-thumbnail may drop
+    (audit round 45, D-1; owner's answer Q9); else what it is, "WxH[, mask][, tags ...]".
+
+    A thumbnail is either MARKED (SubfileType REDUCEDIMAGE and strictly smaller than page 0 on
+    both sides: marked_thumbnail) or a CAMERA's (no MASK marker, strictly smaller, its long side
+    at most THUMBNAIL_UNMARKED_MAX_SIDE), and in both cases holds nothing of its own: no tag
+    outside THUMBNAIL_PAGE_OWN. Read with tiffraw alone (no magick: no [ ] glob). Safe Mode's
+    rule (tiff_has_only_subfile_pages) answers another question and is not this one."""
+    bo = structure.byteorder
+
+    def first(page, code, default=0):
+        t = page.tags.get(code)
+        v = tiffraw.numbers(t, bo) if t is not None else None
+        return int(v[0]) if v else default
+    main, page = structure.pages[0], structure.pages[index]
+    main_w, main_h = first(main, 256), first(main, 257)
+    w, h = first(page, 256), first(page, 257)
+    subfile = first(page, 254)
+    own = sorted(code for code in page.tags if code not in THUMBNAIL_PAGE_OWN)
+    smaller = main_w > 0 and main_h > 0 and 0 < w < main_w and 0 < h < main_h
+    thumb = (marked_thumbnail(subfile & 1, w, h, main_w, main_h)
+             or (not subfile & 4 and smaller and max(w, h) <= THUMBNAIL_UNMARKED_MAX_SIDE))
+    if thumb and not own:
+        return ""
+    return (f"{w}x{h}" + (", mask" if subfile & 4 else "")
+            + (f", tags {' '.join(str(c) for c in own)}" if own else ""))
+
+
 def thumbnail_safe_source(path, timeout=30):
     """Whether --generate-thumbnail may rewrite `path`: the thumbnail path rebuilds the file
-    from page 0 only, so EVERY other page of the source is dropped. Replacing an existing
-    REDUCEDIMAGE thumbnail is the intent (reason "thumb-replaced"); dropping a scanner IR
-    (MASK) page, a layer or a second photo is data loss, and no later gate can see it (a
-    page-short file still decodes). An unreadable page count or page fails closed."""
-    pc = tiff_page_count(path, timeout)
-    if not pc.ok:
-        return ThumbSafe(False, 0, f"page count unreadable ({pc.error})")
-    if pc.count <= 1:
-        return ThumbSafe(True, pc.count, "")
-    if tiff_has_only_subfile_pages(path, pc.count, THUMBNAIL_PAGE_TYPES, timeout):
-        return ThumbSafe(True, pc.count, "thumb-replaced")
-    return ThumbSafe(False, pc.count,
-                     f"would drop {pc.count - 1} extra page(s), not all of them thumbnails "
-                     f"(scanner IR / layers)")
+    from page 0 only, so EVERY other page of the source is dropped. Replacing a thumbnail is
+    the intent (reason "thumb-replaced"); dropping anything else -- a scanner IR (MASK) page, a
+    layer, a second photo, a preview that holds a tag of its own -- is data loss, and no later
+    gate can see it (a page-short file still decodes). Every page after the first must be a
+    thumbnail by thumbnail_page_refusal (audit round 45, D-1: until then Safe Mode's rule, a
+    marker OR a smaller page, let a smaller real image go). Read with tiffraw: a file it cannot
+    read fails closed. `timeout` is no longer used (the signature is the callers')."""
+    try:
+        s = tiffraw.read_structure(path)
+    except tiffraw.TiffRawError as e:
+        return ThumbSafe(False, 0, f"pages unreadable ({e})")
+    if len(s.pages) <= 1:
+        return ThumbSafe(True, len(s.pages), "")
+    for i in range(1, len(s.pages)):
+        what = thumbnail_page_refusal(s, i)
+        if what:
+            return ThumbSafe(False, len(s.pages), f"would drop page {i} ({what}): not a thumbnail")
+    return ThumbSafe(True, len(s.pages), "thumb-replaced")
 
 
 _LAYOUT_LINE = re.compile(

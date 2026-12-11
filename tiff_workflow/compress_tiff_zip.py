@@ -918,6 +918,20 @@ def _compress_job(run, t, load, own):
             what += ", predictor auto"
         return res(f"DRY ({what}){thumb_note} | {name}", fd=True)
 
+    # A Deflate source whose strips do not inflate is not "fine as it is" (audit round 45, D-3;
+    # owner's answer Q11, P-4): rewritten, a strip with one flipped bit came out as valid
+    # Deflate with wrong pixels, OK, and the original -- damaged but recoverable -- was gone.
+    # Every strip is read before anything is written (about 1 s per 200 MB; never in a dry
+    # run). What tiffraw cannot READ (a structure it does not parse) is not "damaged": that
+    # file goes on as before, and the gates after the write decide.
+    if tw.is_zip_compression(comp):
+        try:
+            tw.tiffraw.check_deflate(src)
+        except tw.tiffraw.TiffDamaged as e:
+            return res(f"ERROR (source damaged: {e} - original untouched) | {name}")
+        except (tw.tiffraw.TiffRawError, OSError):     # cannot read: no verdict
+            pass
+
     # magick turned a neutral RGB file into a 1-channel gray one and every pixel gate said
     # OK (audit round 28). The source layout picks the -type that keeps it and is the
     # reference for the gate after the write.

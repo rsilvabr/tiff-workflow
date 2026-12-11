@@ -387,15 +387,17 @@ def test_restore_targets_reads_the_one_rule(tmp_path):
 def test_the_version_filters_of_known_issues_do_not_list_dev10_to_dev19():
     """Every `-if` of docs/known_issues.md matches a version followed by its space (the History's
     SoftwareAgent is "tiff-workflow <version> (<url>)"): `3.4.0-dev1 ` must not read 3.4.0-dev10.
-    A guard for the rounds to come (dev9 passes it: no filter changed)."""
+    A guard for the rounds to come (dev9 passes it: no filter changed). Round 45 lists dev10 on
+    purpose (its bugs were still in dev10): the dev numbers a filter matches run without a
+    gap -- `dev1 ` reading dev10 would be {1, 10} -- and never reach the current version."""
     text = (ROOT / "docs" / "known_issues.md").read_text(encoding="utf-8")
     filters = set(re.findall(r"HistorySoftwareAgent =~ /(.+?)/", text))
     assert filters, "no version filter found"
     agent = "tiff-workflow {} (https://github.com/rsilvabr/tiff-workflow)"
     for f in filters:
         rx = re.compile(f)
-        for n in range(10, 20):
-            assert not rx.search(agent.format(f"3.4.0-dev{n}")), (f, n)
+        hit = {n for n in range(1, 20) if rx.search(agent.format(f"3.4.0-dev{n}"))}
+        assert not hit or hit == set(range(min(hit), max(hit) + 1)), (f, sorted(hit))
         assert not rx.search(agent.format(tw.TOOLKIT_VERSION)), f
     assert any(re.search(f, agent.format("3.4.0-dev1")) for f in filters)
     assert ct._version_key(tw.TOOLKIT_VERSION) == (3, 4, 0, 0)

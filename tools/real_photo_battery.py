@@ -31,13 +31,17 @@ Fixtures (never modified -- everything is copied to a scratch folder first):
 
 A missing optional folder (raw_scan, tiff_scan, fuji_s3s5, TIFF_tagless, TIFF_scans_varied) skips its section
 and the report says so. On the owner's machine the fixtures live in E:\\TESTE.
-TW_SECOND_VOLUME=<a folder on another volume> adds C18's landing from a staging folder there
-(skipped, and said, without it).
+TW_SECOND_VOLUME=<a folder on another volume than the scratch> adds C18's landing from a
+staging folder there (skipped, and said, without it) and is C15's staging folder (else TEMP);
+both check lines say when it is on the scratch's drive. On the owner's machine (round 45):
+scratch and TEMP on E:, TW_SECOND_VOLUME on C: -- real TIFF16 copies, about 0.3 GB at a time.
 
 The scratch folder (default <fixtures drive>\\tw_battery_<YYMMDD_HHMMSS>) is
 deleted at the end unless --keep, or a check failed -- then it is kept and its
 path printed. Every backend run is logged under <scratch>\\_logs\\<lane>__<tag>.log.
-The report is written to AI_tools/<YYMMDD>_battery_report.md and printed.
+The report is written to AI_tools/<YYMMDD>_battery_report.md and printed; a run of one lane
+adds it to the report's name and the default scratch's (_parallel, _sequential), so the two
+lanes can run as two processes started together, each with its own report.
 Exit code 0 when every check passed, 1 otherwise. Needs magick and exiftool.
 """
 import argparse
@@ -933,7 +937,10 @@ def c15(A1, A2):
     m8 = LANE_DIR / "m8xvol"
     f8 = [uncompressed(A1, m8 / A1.name), uncompressed(A2, m8 / A2.name)]
     ref = {f.name: md5(f) for f in f8}
-    stage = Path(tempfile.gettempdir()) / f"tw_c15_{CURRENT_LANE}_{os.getpid()}"
+    # TW_SECOND_VOLUME when set (round 45: the owner's TEMP and scratch both on E:, the second
+    # volume on C:), else TEMP -- the check line says when the two are on one drive.
+    stage = Path(os.environ.get("TW_SECOND_VOLUME") or tempfile.gettempdir()) \
+        / f"tw_c15_{CURRENT_LANE}_{os.getpid()}"
     same_drive = Path(stage).drive.lower() == m8.drive.lower()
     keep = LANE_DIR / "m8xvol_ref"
     for f in f8:
@@ -1090,7 +1097,10 @@ def c18(A1, A2):
                       ["--mode", "8", "--input-dir", str(root), "--staging-dir", str(stg),
                        "--delete-source"])
         landed = src.with_suffix(".tif")
-        check("C18: other volume: rc == 0", rc == 0, f"rc={rc}")
+        same_drive = stg.drive.lower() == root.drive.lower()
+        check("C18: other volume: rc == 0"
+              + (" (NOTE: TW_SECOND_VOLUME is on the scratch's drive here)" if same_drive else ""),
+              rc == 0, f"rc={rc}")
         check("C18: other volume: the .tiff deleted after its copy landed",
               not src.exists() and landed.exists())
         check("C18: other volume: the landed copy is pixel-identical",
@@ -1261,8 +1271,12 @@ def main():
     raw_scan = first_tif(args.fixtures / "raw_scan")
     tiff_scan = first_tif(args.fixtures / "tiff_scan")
 
+    # One process per lane (round 45: two processes started together take 503 s against 917 s
+    # for one): a run of some lanes names them in its default scratch and in its report, or the
+    # two processes would share -- and the second delete -- one folder, and write one report.
+    suffix = "" if set(lanes) == {"parallel", "sequential"} else "_" + "_".join(lanes)
     SCRATCH = args.scratch or (Path(args.fixtures.anchor)
-                               / f"tw_battery_{time.strftime('%y%m%d_%H%M%S')}")
+                               / f"tw_battery_{time.strftime('%y%m%d_%H%M%S')}{suffix}")
     if SCRATCH.exists():
         shutil.rmtree(SCRATCH)
     SCRATCH.mkdir(parents=True)
@@ -1290,7 +1304,7 @@ def main():
                 lines += ["", f"## {sec}", "", "| | Check | Detail |", "|---|---|---|"]
                 cur = sec
             lines.append(f"| {'PASS' if ok else 'FAIL'} | {name} | {d.replace('|', '/')} |")
-        report = REPO / "AI_tools" / f"{time.strftime('%y%m%d')}_battery_report.md"
+        report = REPO / "AI_tools" / f"{time.strftime('%y%m%d')}_battery_report{suffix}.md"
         report.parent.mkdir(exist_ok=True)
         report.write_text("\n".join(lines) + "\n", encoding="utf-8")
         print(f"\n{n_ok}/{len(results)} passed -- report: {report}")

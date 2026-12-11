@@ -10,6 +10,20 @@ the [GitHub Releases page](https://github.com/rsilvabr/tiff-workflow/releases).
 
 ---
 
+## v3.4.0-dev11
+
+Development version, not published (tag only). Audit round 45: what a rewrite may drop or heal.
+
+- **`--generate-thumbnail` drops only a thumbnail**: the file is rebuilt from page 0, and every other page was dropped when it was marked REDUCEDIMAGE OR merely smaller than page 0 -- a second photo, a page of a document, a page marked REDUCEDIMAGE at any size, all replaced by a 256 px thumbnail with `OK ... [thumb replaced]` (in mode 8 the page existed nowhere any more). Now a page goes only when it is a thumbnail: marked REDUCEDIMAGE and smaller than page 0 on both sides, or a camera's unmarked thumbnail (smaller, at most 512 px on its long side), and in both cases it holds nothing of its own (an ICC profile or a scanner's tag keeps it). Anything else: `ERROR (--generate-thumbnail refused) | <name> | would drop page N (WxH[, tags ...]): not a thumbnail`, exit 1, the file untouched. [known_issues.md](known_issues.md)
+- **A damaged Deflate source is never rewritten**: `--recompress-zip` (and `--skip-compressed-with-thumb --generate-thumbnail`) read a Capture One ZIP with one damaged strip through libtiff, which does not check it, and wrote the damaged pixels as a valid ZIP with an OK -- the original, damaged but recoverable, was replaced. Now every strip of a Deflate source is checked before it is rewritten (about 1 s per 200 MB; not in a dry run): `ERROR (source damaged: <reason> - original untouched)`, exit 1 on every run until the file is repaired or excluded. Delete OLD_TIFFs and Restore keep a pair whose backup is damaged (`BACKUP_DAMAGED (the backup is damaged: ... - both kept)`)
+- Development: the real-photo battery run with one lane names it in its report and default scratch, so the two lanes can run as two processes at once; C15 stages on `TW_SECOND_VOLUME` when it is set, and C15/C18 say when that folder is on the scratch's drive (it was, on the owner's machine: C18 never crossed volumes)
+
+For the release notes:
+- `--generate-thumbnail` replaces only a real thumbnail page; a file with any other extra page is refused (an ERROR), never rebuilt without it
+- A Deflate TIFF whose data is damaged is reported (`source damaged`, exit 1) instead of being rewritten over the original; Delete OLD_TIFFs keeps a damaged backup
+
+---
+
 ## v3.4.0-dev10
 
 Development version, not published (tag only). Audit round 44: Restore OLD_TIFFs puts an original

@@ -48,7 +48,11 @@ starts it.
   predictor -- Capture One's exports -- rewritten and kept only when smaller; the files that do
   not shrink are remembered in `.tiff_workflow_no_gain.json` in the profile, env
   `TIFFWORKFLOW_NO_GAIN`, blank = off; a candidate the rewrite refuses before writing is a SKIP
-  with the reason, never an ERROR: it is fine as it is), `--zip-predictor on|auto` (auto: a
+  with the reason, never an ERROR: it is fine as it is -- except a source whose Deflate does not
+  inflate (`tiffraw.check_deflate` raises `tiffraw.TiffDamaged`; round 45, every mode, never in a
+  dry run): that file is not fine, and the line is an ERROR (`source damaged`, exit 1), never
+  remembered as no gain; a plain `TiffRawError`, a structure tiffraw does not read, is no
+  verdict), `--zip-predictor on|auto` (auto: a
   SAMPLE of page 0, `tw.predictor_probe`, decides with or without the predictor before the one
   write -- never the whole TIFF written twice; only where ImageMagick writes the horizontal
   predictor itself, `tw.predictor_choice_applies`: 8/16-bit gray, RGB, CMYK; the choice is
@@ -178,6 +182,16 @@ starts it.
   `zip_integrity` inflates every strip with tiffraw first). The sample layout includes
   SampleFormat (`class/spp/bits/format/alpha`, round 37: magick writes int16 as uint16, uint32 as
   float); with `--generate-thumbnail` page 1 is checked with tiffraw (`thumbnail_page_problem`).
+  **Two page rules, one implementation each** (audit round 45): "may be rewritten with every
+  page kept" is Safe Mode's `tw.tiff_has_only_subfile_pages` (a marker OR smaller: MULTI
+  otherwise); "is a thumbnail that may be dropped" is `tw.thumbnail_page_refusal` (tiffraw, no
+  magick): marked REDUCEDIMAGE and smaller than page 0 on both sides (`tw.marked_thumbnail`,
+  also the wizard's `_image_page_indices` and the padded conversion), or unmarked, not a MASK,
+  smaller and at most `tw.THUMBNAIL_UNMARKED_MAX_SIDE` (a safety constant, never a setting) on
+  its long side -- and holding no tag outside `tw.THUMBNAIL_PAGE_OWN` (the one list, also the
+  purge's for a thumbnail page it removed or regenerated). `--generate-thumbnail` drops a page
+  only when the second rule says so (`thumbnail_safe_source`); anything else is an ERROR.
+  Delete OLD_TIFFs keeps a pair whose Deflate BACKUP is damaged (`BACKUP_DAMAGED`).
   **The metadata gate** (audit round 36, owner's decision 45): every rewrite, in every mode, is
   compared with its source by `tw.tiff_metadata_diff` -- tiffraw for every tag of every page,
   one exiftool reading of both files for XMP/IPTC/EXIF/GPS/Interop/Photoshop -- before the pixel
@@ -366,15 +380,32 @@ themselves had stopped running on 3.9).
   there) and that result answers the question. Say what the long run is for and how
   long it takes (from a real log, never a guess) before starting it. Two long runs
   never side by side (two suites, a suite and the battery, or another repo's suite):
-  they make magick time out.
-- **One suite: `python -m pytest tests`, run with 8 workers and magick on one
-  thread each** (2026-12-07): in PowerShell `$env:MAGICK_THREAD_LIMIT=1;
-  $env:OMP_NUM_THREADS=1; py -3.X -m pytest tests -n 8 -q`. Measured on the owner's
-  machine (32 threads), Python 3.12: 3 min 38 s and 3 min 57 s, 2124 passed, no
-  timeout, against about 35 min in one process. Without the two variables every
-  magick takes all the cores and the workers time out. pytest-xdist (`-n`) is in
-  every Python 3.9-3.15 here; without it, drop `-n 8` and the run is serial. The
-  battery stays one process. The suite drives the backends end to end
+  they make magick time out. The battery's two lanes as two processes (below) are one run.
+- **Where a test run writes** (owner's choice, 2026-12-11, to spare C:): TEMP, TMP and the
+  battery's `--scratch` on E: (`E:\TEMP\...`); `TW_SECOND_VOLUME` on C:
+  (`C:\Users\yhang\tw_second_volume`, never under AppData: this app virtualizes new folders
+  there), holding only the cross-volume test files -- it must be another volume than TEMP and
+  the scratch, or C15/C18 do not cross (their lines then say NOTE). The two disks: C: is a 1 TB
+  Kingston KC3000 NVMe (the fast, expensive one), E: a 512 GB BIWIN NV7400 NVMe (DRAM-less).
+  E: is the default by the owner's choice, to save C:. Measured in round 45, each run alone: the
+  suite at `-n 24` takes 227 s with TEMP on E: against 218 s on C: (+4%) and puts at most 21 KB
+  on C:; the two-process battery takes 507 s with TEMP on E: against 503 s and 505 s on C: (one
+  E: run took 715 s and its rerun 507 s: the battery's time varies, 821-1116 s in one process
+  over rounds 38-44, so compare two runs before you blame a disk). E: was never the bottleneck
+  (busy 8% on average). The battery's C15 and C18 put about 0.3 GB at a time on C: (real TIFF16
+  copies; 325 MB peak).
+- **One suite: `python -m pytest tests`, run with 24 workers and magick on one
+  thread each** (2026-12-07; workers measured again in round 45, 2026-12-11): in PowerShell
+  `$env:MAGICK_THREAD_LIMIT=1; $env:OMP_NUM_THREADS=1; py -3.X -m pytest tests -n 24 -q`.
+  Measured on the owner's machine (32 threads), Python 3.12, alone, 2277 passed, no timeout:
+  `-n 24` 218 s and 229 s, `-n 16` 276 s, `-n 8` 391 s and 406 s, against about 35 min in one
+  process. It is CPU-bound (median 89% at `-n 24`); the disks stay idle. Without the two
+  variables every magick takes all the cores and the workers time out. pytest-xdist (`-n`) is in
+  every Python 3.9-3.15 here; without it, drop `-n 24` and the run is serial. The
+  battery runs as TWO processes started together, one lane each: `--lanes parallel` and
+  `--lanes sequential`, each with its own `--scratch` (round 45: 503 s against 917 s in one
+  process, the same 528 checks, all PASS; each writes its own report,
+  `<YYMMDD>_battery_report_<lane>.md`). The suite drives the backends end to end
   as subprocesses with real TIFFs, once per LANE (`tests/backends.py`:
   `parallel` and `sequential` -- what the two PowerShell shells were).
   `tests/test_backend_invariants.py` runs the backends' code with the tools
@@ -390,7 +421,8 @@ themselves had stopped running on 3.9).
   --fixtures <folder>` (or `TW_FIXTURES`) runs the backends unattended on COPIES
   of real photos in both lanes and checks the files on disk. Run it before
   every release and after any change to what magick/exiftool read or write, to a
-  delete or in-place path, or to discovery. Paste its summary into the report.
+  delete or in-place path, or to discovery. Paste its summary into the report (both
+  lanes' when it ran as two processes).
 - **Prove every regression test FAILS against the pre-fix code** (mutation
   check): extract the old file and run the test against it, then compare the
   restored file's hash with the original bytes.

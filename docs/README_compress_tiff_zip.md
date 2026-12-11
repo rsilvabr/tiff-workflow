@@ -133,9 +133,21 @@ a thumbnail that actually looks like the photo. The sRGB profile is auto-detecte
 none is found the run logs a single `WARN` and the thumbnails come out with shifted colours --
 pass `--srgb-profile <path.icc>` to fix it.
 
-**`--generate-thumbnail` never drops pages.** It rebuilds the file from page 0 plus a new thumbnail,
-so it replaces an existing embedded preview but **refuses** any file whose extra pages are real
-(scanner IR, Photoshop layers) instead of discarding them.
+**`--generate-thumbnail` drops only a thumbnail.** It rebuilds the file from page 0 plus a new
+thumbnail, so it replaces an existing thumbnail page -- and only that. A page goes when it is a
+thumbnail: marked REDUCEDIMAGE and smaller than page 0 on both sides (Capture One's), or a
+camera's unmarked thumbnail (smaller than page 0, not a mask, at most 512 px on its long side:
+Fuji Hyper Utility's 160x120, NX Studio's), and in both cases holding nothing of its own -- a page
+with an ICC profile or a scanner's private tag (SilverFast's film name) is not a thumbnail. Any
+other extra page (a second photo, the page of a document, a scanner's IR or preview, Photoshop
+layers) refuses the file, also in a dry run:
+
+```
+ERROR (--generate-thumbnail refused) | scan.tif | would drop page 1 (1438x1043, tags 34675): not a thumbnail
+```
+
+The file is not touched and the run exits 1. Before 3.4.0-dev11 every page marked REDUCEDIMAGE
+or merely smaller than page 0 was dropped ([known_issues.md](known_issues.md)).
 
 **`--thumb-page 0` is refused.** Every page classifier in this toolkit -- safe mode, the
 thumbnail-safety gate, the Copy EXIF backend and the wizard's own classifier -- treats page 0 as the
@@ -458,6 +470,13 @@ So the gain is real but not the same for every image, and on some the predictor 
   predictor](#choosing-the-predictor---zip-predictor-auto)): when it is clearly smaller without
   the predictor, nothing is written at all -- `SKIP (no gain expected: sample -23.2% without it -
   original kept)` -- and the file is remembered;
+- first checks every strip of the source (not in a dry run; about 1 s per 200 MB): a strip
+  that does not inflate or fails its checksum means the file is damaged, and ImageMagick would
+  read it without a word and write the damaged pixels as a valid ZIP. Such a file is never
+  rewritten nor remembered: `ERROR (source damaged: page 0: a strip does not inflate (...) -
+  original untouched)`, and the run exits 1 every time until the file is repaired or excluded.
+  The same check runs before `--skip-compressed-with-thumb` rewrites a compressed file, and
+  Delete OLD_TIFFs keeps a pair whose backup is damaged;
 - keeps the new file only when it is at least `--recompress-min-saving` percent smaller (default
   1). Otherwise the new file is dropped before any pixel check and the line says
   `SKIP (no gain: 18.0 MB -> 25.1 MB, +39.4% - original kept)`: the original is not touched;

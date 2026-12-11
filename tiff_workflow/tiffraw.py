@@ -50,6 +50,15 @@ class TiffRawError(Exception):
     """The file is not a TIFF this module can vouch for (or the write was refused)."""
 
 
+class TiffDamaged(TiffRawError):
+    """check_deflate read the structure and a strip or tile of it does not give back its bytes:
+    it lies outside the file, is cut short, does not inflate (a bad Adler-32 included), has no
+    end, or inflates to another size than its page says. The FILE is damaged (audit round 45,
+    D-3) -- unlike the plain TiffRawError of a structure this module does not parse or of a
+    file it cannot open, which says nothing about the file. A rewrite refuses a damaged source;
+    zip_integrity treats both as a failure of its OUTPUT, as before."""
+
+
 class Tag(NamedTuple):
     type: int
     count: int  # type: ignore[assignment]  # a field named like tuple.count
@@ -259,8 +268,9 @@ def check_deflate(path, chunk=1 << 20):
     stream must reach its end (zlib then checks its Adler-32) and give exactly the bytes
     the page's size says -- the last strip may hold its remaining rows or a whole strip.
     Nothing is kept in memory but one chunk. DeflateCheck(verified pages, other pages with
-    their compression code). Raises TiffRawError on the first strip that fails, and on any
-    tag that does not make sense (a malformed file never escapes as another exception)."""
+    their compression code). Raises TiffDamaged on the first strip that fails, and
+    TiffRawError on a structure it does not read -- any tag that does not make sense (a
+    malformed file never escapes as another exception) says nothing about the file."""
     try:
         return _check_deflate(path, chunk)
     except (ValueError, TypeError, IndexError, KeyError, ZeroDivisionError, OverflowError) as e:
@@ -279,11 +289,11 @@ def _check_deflate(path, chunk):
                 continue
             for at, count, sizes in _chunks(page, bo, idx):
                 if at + count > s.file_size:
-                    raise TiffRawError(f"page {idx}: a strip lies outside the file")
+                    raise TiffDamaged(f"page {idx}: a strip lies outside the file")
                 got = _inflated_size(f, at, count, chunk, idx)
                 if got not in sizes:
-                    raise TiffRawError(f"page {idx}: a strip inflated to {got} bytes, "
-                                       f"expected {' or '.join(str(x) for x in sorted(sizes))}")
+                    raise TiffDamaged(f"page {idx}: a strip inflated to {got} bytes, "
+                                      f"expected {' or '.join(str(x) for x in sorted(sizes))}")
             verified.append(idx)
     return DeflateCheck(verified, other)
 
@@ -353,7 +363,7 @@ def _inflated_size(f, at, count, chunk, idx):
         while left > 0 and not d.eof:
             data = f.read(min(chunk, left))
             if not data:
-                raise TiffRawError(f"page {idx}: a strip is cut short")
+                raise TiffDamaged(f"page {idx}: a strip is cut short")
             left -= len(data)
             while data and not d.eof:
                 total += len(d.decompress(data, chunk))
@@ -366,9 +376,9 @@ def _inflated_size(f, at, count, chunk, idx):
         if not d.eof:
             total += len(d.flush())
     except zlib.error as e:
-        raise TiffRawError(f"page {idx}: a strip does not inflate ({e})") from e
+        raise TiffDamaged(f"page {idx}: a strip does not inflate ({e})") from e
     if not d.eof:
-        raise TiffRawError(f"page {idx}: a strip's Deflate stream has no end")
+        raise TiffDamaged(f"page {idx}: a strip's Deflate stream has no end")
     return total
 
 

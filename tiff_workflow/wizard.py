@@ -2975,9 +2975,8 @@ def _image_page_indices(geo: List[Tuple[str, int, int]]) -> List[int]:
     main_w, main_h = geo[0][1], geo[0][2]
     keep = [0]
     for i, (subfile, w, h) in enumerate(geo[1:], start=1):
-        is_thumb = (subfile in ("REDUCEDIMAGE", "REDUCED")
-                    and main_w > 0 and main_h > 0 and 0 < w < main_w and 0 < h < main_h)
-        if not is_thumb:
+        # the marked half of the one thumbnail rule (audit round 45): its facts, its answer
+        if not tw.marked_thumbnail(subfile in tw.THUMBNAIL_PAGE_TYPES, w, h, main_w, main_h):
             keep.append(i)
     return keep
 
@@ -3049,6 +3048,8 @@ def _pages_identical(old_path: Path, new_path: Path, pairs) -> tuple[bool, str]:
 
 #: The verdict of a pair whose tags differ (audit round 40): _purge_verdict adds _KEEP_IT to it.
 _METADATA_MISMATCH = "METADATA_MISMATCH"
+#: The verdict of a pair whose BACKUP's Deflate strips do not inflate (audit round 45, D-3).
+_BACKUP_DAMAGED = "BACKUP_DAMAGED"
 #: Owner's decision 4 of 07/12/2026: a backup whose copy lost something is the only full copy of
 #: it, and the purge says so -- "keep it" and where the affected versions are listed.
 _KEEP_IT = ("its copy lost metadata this backup holds: keep the backup "
@@ -3057,10 +3058,9 @@ _KEEP_IT = ("its copy lost metadata this backup holds: keep the backup "
 #: backup has not: edited after it was written, not a bug of an old version (checker M-4).
 _DIFFERS = ("its copy differs from this backup without having lost anything to it (edited "
             "after it was written?): the backup is kept -- compare the two")
-#: What a thumbnail page holds that is no one's data (checker M-1): how its pixels are stored,
-#: what ImageMagick adds to one, its SubfileType. A removed thumbnail page that holds anything
+#: What a thumbnail page holds that is no one's data is tw.THUMBNAIL_PAGE_OWN (checker M-1;
+#: moved to the common module in audit round 45): a removed thumbnail page that holds anything
 #: else is a loss.
-_THUMBNAIL_PAGE_OWN = tw.STRUCTURAL_TAGS | tw.THUMBNAIL_PAGE_MAY_CHANGE | {254}
 
 
 def _is_loss(sentence: str) -> bool:
@@ -3143,13 +3143,15 @@ def _copy_additions(old_path: Path, new_path: Path, pairs, timeout) -> List[str]
     return out
 
 
-def _removed_thumbnail_losses(old_path: Path, pages) -> List[str]:
-    """The tags of the backup's thumbnail `pages` -- pages its copy does not have -- that are
-    not _THUMBNAIL_PAGE_OWN: what removing them lost (checker M-1). Raises when tiffraw cannot
-    read the backup."""
+def _removed_thumbnail_losses(old_path: Path, pages,
+                              how: str = "a thumbnail page the copy does not have") -> List[str]:
+    """The tags of the backup's thumbnail `pages` -- pages its copy does not have, or replaced by
+    a thumbnail of its own (`how` says which) -- that are not tw.THUMBNAIL_PAGE_OWN: what
+    removing them lost (checker M-1; regenerated since audit round 45). Raises when tiffraw
+    cannot read the backup."""
     s = tw.tiffraw.read_structure(str(old_path))
-    return [tw.Lost(f"page {i} (a thumbnail page the copy does not have): tag {code} lost")
-            for i in pages for code in sorted(s.pages[i].tags) if code not in _THUMBNAIL_PAGE_OWN]
+    return [tw.Lost(f"page {i} ({how}): tag {code} lost")
+            for i in pages for code in sorted(s.pages[i].tags) if code not in tw.THUMBNAIL_PAGE_OWN]
 
 
 def _is_padded_copy(old_layout: List[Dict], new_layout: List[Dict], pairs) -> bool:
@@ -3223,7 +3225,18 @@ def _compare_tiff_metadata(old_path: Path, new_path: Path) -> tuple[bool, str]:
     page a --generate-thumbnail output has, and never when every page kept its pixels (each
     page is then judged with its own tags); a removed one only when it held nothing of its own
     (_removed_thumbnail_losses). Strict (owner's decision 4 of 07/12/2026): a copy that lost a tag does not
-    match, whoever wrote it -- docs/known_issues.md lists the versions that did."""
+    match, whoever wrote it -- docs/known_issues.md lists the versions that did. A backup whose
+    Deflate strips do not inflate never matches (audit round 45, D-3): libtiff reads a flipped
+    bit without a word, and the pixels it gives can equal a copy made from them."""
+
+    # The backup first (audit round 45, D-3): a damaged one is not the original any more, and
+    # nothing here may let it go or put it back. What tiffraw cannot read is judged below.
+    try:
+        tw.tiffraw.check_deflate(str(old_path))
+    except tw.tiffraw.TiffDamaged as e:
+        return False, f"{_BACKUP_DAMAGED} (the backup is damaged: {e} - both kept)"
+    except (tw.tiffraw.TiffRawError, OSError):     # cannot read: the gate below decides
+        pass
 
     old_w, old_h = _tiff_dimensions(old_path)
     new_w, new_h = _tiff_dimensions(new_path)
@@ -3298,11 +3311,16 @@ def _compare_tiff_metadata(old_path: Path, new_path: Path) -> tuple[bool, str]:
         return False, strict_detail
 
     lost: List[str] = []
-    if new_pages < old_pages:
-        # A thumbnail page removed: excused only when it held nothing but what a thumbnail page
-        # is made of (checker M-1, owner's decision 4 -- what it held is lost otherwise).
+    if old_pages > 1:
+        # A thumbnail page removed or regenerated: excused only when it held nothing but what a
+        # thumbnail page is made of (checker M-1, owner's decision 4 -- what it held is lost
+        # otherwise). Regenerated too since audit round 45: a copy compress wrote before
+        # 3.4.0-dev11 replaced a REDUCEDIMAGE preview holding a scanner's 35244 by its own
+        # thumbnail, page count equal, and this gate deleted the only copy of the 35244.
+        how = ("a thumbnail page the copy does not have" if new_pages < old_pages
+               else "a thumbnail page the copy regenerated")
         try:
-            lost = _removed_thumbnail_losses(old_path, range(1, old_pages))
+            lost = _removed_thumbnail_losses(old_path, range(1, old_pages), how)
         except Exception as e:  # a refusal, never a pass
             return False, _metadata_refusal([f"the tags cannot be read ({tw.one_line(str(e))[:200]})"])
 
@@ -3926,10 +3944,10 @@ def _tiff_extra_pages_are_thumbnails(tiff_path) -> Optional[bool]:
     for line in lines[1:]:
         parts = line.strip().split("|")
         w, h = _wh(parts)
-        # Same rule as _image_page_indices (audit round 16): tag AND strictly smaller.
-        is_thumb = (parts[0].strip().upper() in ("REDUCEDIMAGE", "REDUCED")
-                    and main_w > 0 and main_h > 0 and 0 < w < main_w and 0 < h < main_h)
-        if not is_thumb:
+        # Same rule as _image_page_indices (audit round 16): tag AND strictly smaller -- the
+        # marked half of the one thumbnail rule (audit round 45).
+        if not tw.marked_thumbnail(parts[0].strip().upper() in tw.THUMBNAIL_PAGE_TYPES,
+                                   w, h, main_w, main_h):
             return False
     return True
 

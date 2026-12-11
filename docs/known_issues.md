@@ -28,6 +28,60 @@ writes (it adds no history entry).
 
 ## The list, newest first
 
+### `--generate-thumbnail` dropped a page that was not a thumbnail -- before 3.4.0-dev11
+
+**What:** with `--generate-thumbnail`, `compress` rebuilds the file from page 0 and writes a new
+256 px thumbnail as page 1. Every other page of the source was dropped when it was marked
+REDUCEDIMAGE OR merely smaller than page 0 -- the rule that decides what Safe Mode lets through,
+not what a thumbnail is. Dropped with `OK ... [thumb replaced]`, exit 0: a second photo or the
+page of a document smaller than the first; a page marked REDUCEDIMAGE at any size, even larger
+than page 0; a scanner's preview holding a tag of its own (SilverFast's film name, 35244, or an
+ICC profile). In mode 8 the page existed nowhere any more. The same with
+`--skip-compressed-with-thumb --generate-thumbnail` over a compressed file without a thumbnail.
+The PowerShell edition had the same rule (assume it did).
+**Which files:** every file `compress --generate-thumbnail` rewrote records ` + thumbnail page` in
+its history entry (since v2.8.0) -- also the files whose dropped page WAS a thumbnail, and the
+files that had only one page. Nothing in the file tells them apart: the new file holds page 0 and
+a thumbnail of page 0, whatever the source held after it. To list the candidates (in `cmd`):
+
+```
+exiftool -r -ext tif -ext tiff -if "$HistoryParameters =~ /\+ thumbnail page/ and $HistorySoftwareAgent =~ /tiff-workflow ([0-2]\.|3\.[0-3]\.|3\.4\.0-dev([1-9]|10) )/" -p "$Directory/$FileName" "D:\Photos"
+```
+
+Only a source that had two pages or more matters: a scanner's TIFF (preview page, IR page), a
+Capture One or camera TIFF with its own thumbnail (those were real thumbnails -- nothing lost), a
+multi-page document.
+**What to do:** modes 0 and 9 kept the source in `OLD_TIFFs\` -- it still has every page. Delete
+OLD_TIFFs keeps such a backup since 3.4.0-dev11 when its second page was a photo (other pixels)
+or a preview holding a tag of its own (`METADATA_MISMATCH (page 1 (a thumbnail page the copy
+regenerated): tag 35244 lost)`, "keep the backup"); put it back with Restore OLD_TIFFs. Mode 8
+replaced the file in place: the dropped page is only on another copy (a backup drive, the
+scanner's own output folder). Since 3.4.0-dev11 a page that is not a thumbnail is never dropped:
+`ERROR (--generate-thumbnail refused) | <name> | would drop page N (WxH[, mask][, tags ...]): not a
+thumbnail`.
+
+### `--recompress-zip` rewrote a damaged Deflate file as a valid one -- before 3.4.0-dev11
+
+**What:** a Deflate (ZIP) TIFF with one damaged strip -- a bit flipped by a failing disk or a
+copy, so the strip no longer matches its own checksum -- is read by ImageMagick (libtiff) without
+an error: libtiff does not check the checksum and decodes wrong pixels in that strip. Since v3.2
+`--recompress-zip` rewrites Capture One's ZIP files: such a file was written again from those
+wrong pixels, as a VALID ZIP, every gate passed (they compare with what libtiff reads of the
+source), OK, and the original -- damaged but still recognisable as damaged -- was replaced (mode
+8) or moved to `OLD_TIFFs\` (modes 0/9), where Delete OLD_TIFFs found the pair identical and
+deleted it. `--skip-compressed-with-thumb --generate-thumbnail` rewrote compressed files the same
+way.
+**Which files:** a rewritten file holds no trace of it: its strips are valid, the wrong pixels are
+in it as data (a band of noise or a shifted stripe across the picture). The candidates are the
+files `--recompress-zip` rewrote: `-if "$HistoryParameters =~ /recompressed/"` in the command of
+the entry above, with the same version range.
+**What to do:** look at a candidate only if the picture shows a band that is not in the photo;
+the original is in `OLD_TIFFs\` (modes 0/9) unless Delete OLD_TIFFs ran, or on another copy.
+Since 3.4.0-dev11 every strip of a Deflate source is checked before it is rewritten: `ERROR
+(source damaged: <reason> - original untouched)`, exit 1, nothing written; Delete OLD_TIFFs and
+Restore keep a pair whose backup is damaged (`BACKUP_DAMAGED (the backup is damaged: ... - both
+kept)`).
+
 ### copy-exif replaced a file in `--output-dir` that appeared during the run, or that it could not read -- before 3.4.0-dev9
 
 **What:** `copy-exif --output-dir` copies each session's TIFF into the output folder, writes the

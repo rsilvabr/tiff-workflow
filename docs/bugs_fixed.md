@@ -12,6 +12,81 @@ This document tracks critical and significant bug fixes applied to the TIFF Work
 > that way now. Rounds 8-14 shipped after v2.2 and make up **v2.3**. Rounds 15-16 make up **v2.4**,
 > rounds 17-22 **v2.5**.
 
+## v3.4.0-dev11 - Audit round 45: what a rewrite may drop or heal
+
+The fifth round of the fixes for the audit of 2026-12-10 (the unified report's U-03, U-09;
+auditor D's D-1, D-3), from the plan `261211_Fable_plan_audit-fixes.md`, round 45. Owner's
+answers Q9 (an unmarked camera thumbnail is one: smaller, not a mask, at most 512 px) and Q11
+(check the source, every mode); the plan's P-4. Reproduced with auditor D's `d_e2e_mode8.py
+thumbdrop thumbdrop_page thumbdrop_fullsize`, `d_damaged_deflate_source.py`,
+`d_real_camera_thumb.py` and the unifier's `u04_thumb_rule_on_fixtures.py`; every new test
+proved failing on dev10 but the guards.
+
+### HIGH - `--generate-thumbnail` dropped a page that was not a thumbnail
+**Issue:** the thumbnail path rebuilds the file from page 0 and lets `thumbnail_safe_source`
+decide whether the other pages may go. It asked Safe Mode's rule (`tiff_has_only_subfile_pages`:
+every extra page marked REDUCEDIMAGE OR smaller than page 0), which answers "may be rewritten with
+every page kept", not "is a thumbnail". A second photo smaller than the first, the page of a
+document (SubfileType PAGE), a page marked REDUCEDIMAGE but larger than page 0, a scanner's
+preview holding 35244 or an ICC: all dropped, `OK (Uncompressed -> ZIP) [thumb replaced]`, exit 0
+-- in mode 8 the page was gone (`d_e2e_mode8.py`, three cases; two real scans of the fixtures,
+SilverFast previews with an ICC).
+- **Fix:** ONE thumbnail rule in the common module, read with tiffraw (no magick, no `[ ]` glob):
+  `tw.thumbnail_page_refusal` -- marked REDUCEDIMAGE and strictly smaller than page 0 on both
+  sides (`tw.marked_thumbnail`, which the wizard's `_image_page_indices` and the padded
+  conversion now call: their answers did not change), or unmarked, not a MASK, strictly smaller
+  and at most `tw.THUMBNAIL_UNMARKED_MAX_SIDE` = 512 on its long side (Q9) -- and either way
+  holding no tag outside `tw.THUMBNAIL_PAGE_OWN`, the list moved from the wizard (round 40's
+  `_THUMBNAIL_PAGE_OWN`) and widened by the six tags every camera thumbnail of the fixtures holds
+  (FillOrder, X/YPosition, PageNumber, WhitePoint, PrimaryChromaticities -- owner's answer A;
+  on an EXTRA page only: page 0's WhitePoint and chromaticities are compared as before, and the
+  purge's rule for a removed thumbnail page is loosened by exactly these six, an ICC or 35244 on
+  it still a loss). Anything else:
+  `ERROR (--generate-thumbnail refused) | <name> | would drop page N (WxH[, mask][, tags ...]):
+  not a thumbnail`, the file untouched, also in a dry run. Safe Mode's rule is unchanged (its
+  MULTI set over the 110 multi-page fixtures is identical). Over the fixtures: 103 of 110
+  multi-page files rebuilt as before (84 Capture One, 17 camera, the two copies of a 1500x999
+  gray preview), 7 refused (the 5 IR scans, and two SilverFast scans whose preview holds an ICC).
+- **Also:** Delete OLD_TIFFs judged a backup whose preview a thumbnail had REPLACED (same page
+  count) by page 0 alone and deleted it -- the only copy of the preview's 35244, for a file an
+  earlier version rewrote this way. The tags of a regenerated thumbnail page are now checked like
+  those of a removed one: `METADATA_MISMATCH (page 1 (a thumbnail page the copy regenerated): tag
+  35244 lost)`, keep the backup.
+- **Files:** `tiff_workflow/common.py`, `tiff_workflow/wizard.py`, `tests/test_audit_round45.py`,
+  `docs/known_issues.md`.
+
+### HIGH - `--recompress-zip` rewrote a damaged Deflate source as a valid file
+**Issue:** a Deflate TIFF with a strip that fails its Adler-32 is decoded by libtiff (inside
+ImageMagick) with exit 0 and wrong pixels. `--recompress-zip` wrote those pixels as a valid ZIP;
+every gate compares with what libtiff reads of the source, so all passed, `OK (Adobe Deflate ->
+ZIP, recompressed: 1.6 MB -> 0.0 MB, -98.0%)`, and the damaged but recognisable original was
+replaced (`d_damaged_deflate_source.py`: 49 069 pixels differ from the picture). A noisy file
+whose predictor gains nothing was remembered as "no gain" instead, and never read again.
+- **Fix:** in a real run, before a Deflate source is rewritten (every mode), the worker inflates
+  every strip with `tiffraw.check_deflate`. A new subclass, `tiffraw.TiffDamaged`, is raised for
+  what is wrong with the FILE (a strip outside the file, cut short, that does not inflate, whose
+  stream has no end, or inflates to the wrong size): `ERROR (source damaged: <reason> - original
+  untouched)`, exit 1, nothing written, nothing remembered. A plain `TiffRawError` -- a structure
+  tiffraw does not read -- or an `OSError` while reading it is no verdict: the file goes on as
+  before and the gates after the write decide. `zip_integrity` (the
+  output's check) is unchanged. The wizard's `_compare_tiff_metadata` checks a Deflate backup the
+  same way: `BACKUP_DAMAGED (the backup is damaged: ... - both kept)` (Delete OLD_TIFFs, Restore).
+  Cost: 0.6 s on a 196 MB Capture One ZIP, a run of it 15.6 s -> 16.3 s. copy-exif's
+  `--compress-zip` never rewrites a Deflate file (`OK+SKIP-ZIP`), so it needs no check.
+- **Files:** `tiff_workflow/tiffraw.py`, `tiff_workflow/compress_tiff_zip.py`,
+  `tiff_workflow/wizard.py`, `tests/test_audit_round45.py`, `docs/known_issues.md`.
+
+### LOW (test tool) - the battery's C18 never crossed volumes on the owner's machine
+**Issue:** `TW_SECOND_VOLUME` and the battery's scratch were both on E: in every run since round
+35; C18's landing "from another volume" was a rename on one volume, and its check said nothing.
+Two batteries started together (one lane each) also wrote one report and, without `--scratch`,
+shared -- and each deleted at its start -- one default scratch folder.
+- **Fix:** C15 stages on `TW_SECOND_VOLUME` when it is set (else TEMP), and C15/C18 append `(NOTE:
+  ... on the scratch's drive here)` when they do not cross. A run of one lane names it in its
+  report and default scratch (`_parallel`, `_sequential`). AGENTS.md: the suite at `-n 24`, the
+  battery as two processes, TEMP and scratch on E:, `TW_SECOND_VOLUME` on C:, with the times.
+- **Files:** `tools/real_photo_battery.py`, `AGENTS.md`, `tests/README.md`.
+
 ## v3.4.0-dev10 - Audit round 44: Restore OLD_TIFFs puts an original back only over its own compressed copy
 
 The fourth round of the fixes for the audit of 2026-12-10 (the unified report's U-02, U-17;

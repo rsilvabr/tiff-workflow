@@ -13,5 +13,5 @@ TOOLKIT_NAME = "tiff-workflow"
 #: The release. One copy: everything else reads it from here. A test release carries its
 #: -rcN (3.1.1-rc1), a development version (a git tag only, between releases) its -devN
 #: (3.4.0-dev1): that is what a file rewritten with it records in its xmpMM:History.
-TOOLKIT_VERSION = "3.4.0-dev10"
+TOOLKIT_VERSION = "3.4.0-dev11"
 TOOLKIT_URL = "https://github.com/rsilvabr/tiff-workflow"
