@@ -155,6 +155,30 @@ originals of files that were compressed fine, never over an existing file, and l
 backups that claim the same name (an original and its timestamped namesake: move the right one
 by hand). Answer no to restore everything, as before.
 
+Restoring everything then asks **"Put the originals back over their compressed copies?"**
+(default no). No: a backup whose place holds a file stays in OLD_TIFFs (`SKIP (exists)`). Yes
+(since 3.4.0-dev10): each file in the place is first compared with its backup by the check
+Delete OLD_TIFFs uses (option 6), and one of three things happens:
+
+- it is the backup's compressed copy -> `OVERWRITE`: the original takes its place;
+- it is a copy that lost metadata the backup holds (what [known_issues.md](known_issues.md) tells
+  you to fix by restoring) -> `OVERWRITE (its copy had lost metadata)`;
+- anything else -- pixels that differ (retouched after it was compressed, or another photo),
+  keywords or a rating a catalogue wrote into the copy, a file that cannot be read or changed
+  while it was compared -> `KEPT (differs from its backup: <reason>)`. Nothing moves; the run ends
+  with how many were kept: compare the two and keep the one you want, by hand.
+
+The comparison reads every page of both files: on a big folder Restore with Overwrite takes a
+while.
+
+**A photo compressed twice** has two backups: `scan.tif` and `scan_<date>_<time>.tif` (the second
+backup of the same name). Both stay in OLD_TIFFs, listed `KEPT (more than one backup claims
+scan.tif; move the right one by hand)`. A `scan_<date>_<time>.tif` alone -- its base backup gone
+-- whose own name is free while `scan.tif` is in the folder goes back as `scan.tif`, through the
+comparison above (`OVERWRITE: scan_<date>_<time>.tif -> scan.tif`; with Overwrite = no, `SKIP
+(exists)`). Without a `scan.tif` anywhere the date is part of the photo's own name (a phone's
+`IMG_20190815_143000.tif`) and it goes back under it.
+
 ### Stranded originals after a compress run
 
 When a compress run ends with `STRANDED: N original(s) still in OLD_TIFFs ...`, the wizard asks

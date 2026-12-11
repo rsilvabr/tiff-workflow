@@ -10,6 +10,21 @@ the [GitHub Releases page](https://github.com/rsilvabr/tiff-workflow/releases).
 
 ---
 
+## v3.4.0-dev10
+
+Development version, not published (tag only). Audit round 44: Restore OLD_TIFFs puts an original
+back only over its own compressed copy.
+
+- **Restore with Overwrite never replaces a photo edited after it was compressed**: "Overwrite existing files in parent folder?" replaced whatever was in the place -- a photo retouched and saved over its compressed copy (the only copy of the new version), keywords and a rating a catalogue wrote into the copy. The question is now "Put the originals back over their compressed copies?", and each file in the place is compared with its backup first (the check of Delete OLD_TIFFs): its compressed copy -> `OVERWRITE`; a copy that lost metadata to the backup -> `OVERWRITE (its copy had lost metadata)`, the remedy [known_issues.md](known_issues.md) gives; anything else -> `KEPT (differs from its backup: <reason>)`, nothing moves. Restore with Overwrite now reads both files of every pair: slower on a big folder
+- **A photo compressed twice is not restored as a second photo**: its timestamped backup (`scan_<date>_<time>.tif`) came back under that name, and with Overwrite the place got the OLDER version. Now both backups stay in OLD_TIFFs, listed; a timestamped backup alone goes back to its base name, through the same comparison
+- Delete OLD_TIFFs: a copy that lost one of several keywords is said to have LOST metadata ("keep the backup"), not to differ
+
+For the release notes:
+- Restore OLD_TIFFs with Overwrite puts an original back only over its own compressed copy (or one that lost metadata); a file edited since is kept and said
+- A photo compressed twice keeps both backups in OLD_TIFFs instead of coming back as two photos
+
+---
+
 ## v3.4.0-dev9
 
 Development version, not published (tag only). Audit round 43: copy-exif lands only where it

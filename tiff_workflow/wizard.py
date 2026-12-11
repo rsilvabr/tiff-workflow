@@ -2713,8 +2713,15 @@ def run_undo_old_tiffs(cfg: "ConfigManager") -> bool:
         if _ask_yes_no(f"\n{msg}", True, "yellow"):
             return _restore_stranded_only(stranded)
 
-    overwrite = _ask_yes_no("\nOverwrite existing files in parent folder?", False, "yellow")
-    if not overwrite:
+    # Audit round 44 (B-2, owner's answer Q2): "yes" replaces a file in the parent folder only
+    # when the purge's gate says it is this backup's compressed copy, or a copy that lost
+    # metadata to it (the remedy docs/known_issues.md gives); any other file there is kept.
+    overwrite = _ask_yes_no("\nPut the originals back over their compressed copies?", False,
+                            "yellow")
+    if overwrite:
+        _say("Each file in the parent folder is compared with its backup first: one that is not "
+             "its compressed copy (edited since, or another photo) is kept.", "dim")
+    else:
         _say("Will skip files that already exist in parent folder.", "dim")
 
     if not _ask_yes_no("\nMove all files back to parent folder?", True, "yellow"):
@@ -2726,6 +2733,8 @@ def run_undo_old_tiffs(cfg: "ConfigManager") -> bool:
     skipped = 0
     failed = 0
     aside = 0
+    differs = 0         # kept: the file in the place is not this backup's copy (B-2)
+    claimed = 0         # kept: a base backup and its timestamped namesake (B-5)
 
     def _try_move(src: Path, dest: Path, label: str) -> bool:
         """
@@ -2743,13 +2752,42 @@ def run_undo_old_tiffs(cfg: "ConfigManager") -> bool:
             _say(f"  FAILED: {src.name} -- {e}", "red")
             return False
         moved += 1
-        _say(f"  {label}: {src.name}", "green")
+        renamed = f" -> {dest.name}" if dest.name != src.name else ""
+        _say(f"  {label}: {src.name}{renamed}", "green")
         return True
+
+    def _overwrite_verdict(src: Path, dest: Path) -> Optional[str]:
+        """The label of a replacing restore of `src` onto the file `dest`, or None after saying
+        why `dest` is kept: the purge's gate (_compare_tiff_metadata, read as _purge_verdict
+        reads it). Verified -> OVERWRITE; the copy lost something to this backup -> OVERWRITE
+        (its copy had lost metadata); anything else -- pixels, data the backup has not, a read
+        that failed -- KEPT. A pair that changed while it was compared is kept too."""
+        nonlocal differs
+        before = (_size_and_time(src), _size_and_time(dest))
+        try:
+            match, detail = _compare_tiff_metadata(src, dest)
+        except Exception as e:      # a refusal, never a pass
+            match, detail = False, f"the gate could not run ({tw.one_line(str(e))[:200]})"
+        if match:
+            label: Optional[str] = "OVERWRITE"
+        elif _lost_something(detail):
+            label = "OVERWRITE (its copy had lost metadata)"
+        else:
+            label = None
+        if label and (None in before or (_size_and_time(src), _size_and_time(dest)) != before):
+            label, detail = None, "it changed while it was compared"
+        if label is None:
+            differs += 1
+            _say(f"  KEPT (differs from its backup: {detail}): {dest.name}", "yellow")
+        return label
 
     for od in old_dirs:
         old_path = Path(od)
         parent = old_path.parent
-        for f in list(old_path.glob("*")):
+        entries = list(old_path.glob("*"))
+        targets = _restore_targets(parent, [f for f in entries if tw.is_tiff_name(f.name)])
+        claims = Counter(t.name.lower() for t in targets.values())
+        for f in entries:
             # audit round 16: is_file, not just exists -- a DIRECTORY named "*.tif" made
             # _safe_move raise IsADirectoryError and count as FAILED, and a dangling
             # symlink reported exists()==False yet passed the suffix check.
@@ -2764,18 +2802,31 @@ def run_undo_old_tiffs(cfg: "ConfigManager") -> bool:
                 continue
             if there != "file":
                 continue
-            dest = parent / f.name
+            dest = targets[f]
+            if claims[dest.name.lower()] > 1:
+                # B-5: x.tif and x_<stamp>.tif are two backups of one photo; which one belongs
+                # in its place is the user's call (_restore_stranded_only's words).
+                claimed += 1
+                _say(f"  KEPT (more than one backup claims {dest.name}; move the right one by "
+                     f"hand): {f.name}", "yellow")
+                continue
             dest_there = tw.presence(str(dest))
             if dest_there == "unknown":
                 failed += 1
                 _say(f"  FAILED: {f.name} -- cannot read {dest.name} in the parent folder: "
                      f"left in {old_path.name}", "red")
             elif dest_there != "absent":
-                if overwrite:
-                    _try_move(f, dest, "OVERWRITE")
-                else:
+                if not overwrite:
                     skipped += 1
                     _say(f"  SKIP (exists): {f.name}", "yellow")
+                elif dest_there != "file":
+                    failed += 1
+                    _say(f"  FAILED: {f.name} -- {dest.name} in the parent folder is not a file: "
+                         f"left in {old_path.name}", "red")
+                else:
+                    label = _overwrite_verdict(f, dest)
+                    if label:
+                        _try_move(f, dest, label)
             else:
                 if _try_move(f, dest, "MOVED") and f.suffix.lower() == ".tiff":
                     aside += _move_compressed_twin_aside(dest)
@@ -2798,12 +2849,55 @@ def run_undo_old_tiffs(cfg: "ConfigManager") -> bool:
     parts = [f"Moved {moved} file(s)"]
     if skipped > 0:
         parts.append(f"skipped {skipped}")
+    if differs > 0:
+        parts.append(f"kept {differs} that differ from their backup")
+    if claimed > 0:
+        parts.append(f"kept {claimed} that share a name with another backup")
     if failed > 0:
         parts.append(f"FAILED {failed}")
     summary = "Done. " + ", ".join(parts) + "."
     _say(f"\n{summary}", "red" if failed else "green")
+    if differs:
+        # As Delete OLD_TIFFs says it (checker M-4 of round 40): nothing was replaced for them.
+        _say(f"{differs} file(s) in the parent folder are not the compressed copy of their "
+             f"backup (edited after it was written?): both are kept -- compare the two and "
+             f"keep the one you want.", "yellow")
+    if claimed:
+        _say(f"{claimed} backup(s) are a photo's backup and its timestamped namesake (it was "
+             f"compressed twice): both are kept in OLD_TIFFs -- move the right one by hand.",
+             "yellow")
 
     return failed == 0
+
+
+def _restore_targets(parent: Path, backups: List[Path]) -> Dict[Path, Path]:
+    """Where Restore puts each backup of one OLD_TIFFs folder (audit round 44, B-5): its own
+    name, but a timestamped backup (tw.STAMPED_BACKUP_RE) belongs to its BASE name --
+    - while its base backup is in the same folder (tw.backup_counterparts, the one rule): the
+      two claim one name, and the caller keeps both;
+    - alone, when nothing is in its own places and a file is in its base name's place (that
+      photo's compressed copy -- or not: the caller's gate decides): its base name.
+    Anything else keeps its own name: without its base backup the stamp can be part of the
+    photo's own name (IMG_20190815_143000.tif), as the stranded check reads it. A place that
+    cannot be read counts as taken."""
+    out = {}
+    for f in backups:
+        places = [Path(p) for p in tw.backup_counterparts(str(f), tw.STAMPED_BACKUP_RE)]
+        m = tw.STAMPED_BACKUP_RE.match(f.stem)
+        if len(places) > 2:
+            # its base backup is here: the base name with the extension that backup has
+            base_backups = [f.parent / p.name for p in places[2:]]
+            same_ext = [b for b in base_backups if b.suffix.lower() == f.suffix.lower()]
+            name = next((b.name for b in same_ext + base_backups
+                         if tw.presence(str(b)) != "absent"), places[2].name)
+            out[f] = parent / name
+        elif m and all(tw.presence(str(p)) == "absent" for p in places) and any(
+                tw.presence(str(parent / (m.group("base") + e))) != "absent"
+                for e in (".tif", ".tiff")):
+            out[f] = parent / (m.group("base") + f.suffix)
+        else:
+            out[f] = parent / f.name
+    return out
 
 
 def _strip_magick_noise(text: str) -> str:

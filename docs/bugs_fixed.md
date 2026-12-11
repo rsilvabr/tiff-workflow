@@ -12,6 +12,69 @@ This document tracks critical and significant bug fixes applied to the TIFF Work
 > that way now. Rounds 8-14 shipped after v2.2 and make up **v2.3**. Rounds 15-16 make up **v2.4**,
 > rounds 17-22 **v2.5**.
 
+## v3.4.0-dev10 - Audit round 44: Restore OLD_TIFFs puts an original back only over its own compressed copy
+
+The fourth round of the fixes for the audit of 2026-12-10 (the unified report's U-02, U-17;
+auditor B's B-2, B-5; round 41's checker, m6), from the plan `261211_Fable_plan_audit-fixes.md`,
+round 44. Owner's answer Q2 of 2026-12-11: no hotfix; the gate decides, in three classes.
+Reproduced with auditor B's `b03_restore.py` and `b03b_restore_overwrites_keywords.py`; every new
+test proved failing on dev9 but two guards.
+
+### HIGH - Restore with Overwrite replaced a photo edited after it was compressed
+**Issue:** the wizard's Restore OLD_TIFFs, "restore everything" with "Overwrite existing files in
+parent folder? = y", put every backup over whatever was in its place (`run_undo_old_tiffs`, the
+`overwrite` branch). A photo retouched after it was compressed and saved over its compressed copy
+-- the only copy of the new version: Photoshop writes Deflate, so no later compress run takes it
+and no second backup is made -- was replaced by the old original, `OVERWRITE`, "Done. Moved 2
+file(s)." (`b03` part a). Keywords and a rating a catalogue wrote into the copy went the same way
+(`b03b`), where Delete OLD_TIFFs on the same folder kept the backup ("its copy differs ... compare
+the two"). Nothing was written wrongly by the toolkit: the loss was the user's edit
+(`docs/known_issues.md` has no entry).
+- **Fix:** with Overwrite each pair (backup, file in the place) gets the purge's verdict,
+  `_compare_tiff_metadata` read as `_purge_verdict` reads it: verified -> `OVERWRITE`; the copy
+  lost something to this backup (`_lost_something`: the copies `docs/known_issues.md` tells the
+  user to restore) -> `OVERWRITE (its copy had lost metadata)`; anything else -- pixels, data the
+  backup has not, a gate that cannot read, a pair whose size or time changed while it was
+  compared -- `KEPT (differs from its backup: <reason>)`: nothing moves, the summary counts them
+  and says "compare the two". A folder in the place is `FAILED ... is not a file` (it was
+  `_safe_move`'s IsADirectoryError). The question reads "Put the originals back over their
+  compressed copies?". The twin path (a `.tiff` restored next to its `.tif`: `MOVED ASIDE` /
+  `KEPT BESIDE IT`) and round 38's three-state reads are as they were.
+- **Measured:** `b03` part a on dev9: the retouched version gone; dev10: `KEPT (differs from its
+  backup: PIXEL_DIFF page 0 ...)`, the untouched photo restored. `b03b`: the three tags still
+  there.
+- **Files:** `tiff_workflow/wizard.py`
+
+### MEDIUM - Restore brought a timestamped backup back as a new photo
+**Issue:** a photo compressed, saved again and compressed again has two backups in OLD_TIFFs,
+`scan.tif` and `scan_<stamp>.tif` (round 34's rule). Restore everything put the stamped one back
+under its stamped name -- a photo that never existed, which the next compress run backed up as
+its own; with Overwrite the place got version 1, the OLDER one (`b03` part b). The stranded path
+and `--restore-stranded` knew the rule; "everything" did not.
+- **Fix:** each backup is mapped by the one rule (`tw.backup_counterparts`, `_restore_targets`):
+  with its base backup in the folder both stay, listed `KEPT (more than one backup claims scan.tif;
+  move the right one by hand)`; alone, when nothing is in its own places and a file is in the base
+  name's place, it goes back to the base name through the verdict above (`OVERWRITE:
+  scan_<stamp>.tif -> scan.tif`; Overwrite = no: `SKIP (exists)`). Otherwise the stamp is the
+  photo's own name (a phone's `IMG_20190815_143000.tif`), as the stranded check reads it.
+- **Files:** `tiff_workflow/wizard.py`
+
+### LOW - one of two keywords removed read as "differs", not "lost"
+**Issue:** round 41's checker (m6): `tw.tiff_metadata_diff` reported a list that got shorter as
+a changed value -- `IPTC:Keywords: ["伊豆沼", "夏"] -> 伊豆沼` -- so the purge said "its copy
+differs ... without having lost anything to it". The backup was kept either way; Restore is
+built on the lost / differs split.
+- **Fix:** a list value of the source whose items the written value keeps only part of, nothing
+  else, is a loss: `...: 1 of 2 items lost` (`tw._items_lost`). The rewrite gates of the backends
+  refuse it as before (an ERROR, with the new wording).
+- **Files:** `tiff_workflow/common.py`
+
+### For the release notes
+- Restore OLD_TIFFs with Overwrite puts an original back only over its own compressed copy, or
+  over one that lost metadata to it; a file edited since is kept, and the run says so.
+- A photo compressed twice keeps both of its backups in OLD_TIFFs instead of coming back as two
+  photos.
+
 ## v3.4.0-dev9 - Audit round 43: copy-exif lands only where it saw nothing; the wizard waits for the backend after Ctrl+C
 
 The third round of the fixes for the audit of 2026-12-10 (the unified report's U-01 for

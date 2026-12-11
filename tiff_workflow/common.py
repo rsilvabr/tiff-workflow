@@ -2053,7 +2053,9 @@ def tiff_metadata_diff(src, dst, lost_ok=(), thumb_page=False, may_change=frozen
             if va not in ("", [], {}):
                 out.append(f"{key} lost")
         elif not _same_value(va, b[key]) and not _is_maker_note_offset(key):
-            out.append(f"{key}: {_short(va)} -> {_short(b[key])}")
+            gone = _items_lost(va, b[key])
+            out.append(f"{key}: {_short(va)} -> {_short(b[key])}"
+                       + (f": {gone} of {len(va)} items lost" if gone else ""))
     ha, hb = (_as_list(x.get("XMP-xmpMM:History")) for x in (a, b))
     if len(hb) < len(ha) or not all(map(_same_value, ha, hb[:len(ha)])):
         out.append("XMP-xmpMM:History: the source's entries are not all kept")
@@ -2061,6 +2063,24 @@ def tiff_metadata_diff(src, dst, lost_ok=(), thumb_page=False, may_change=frozen
             TOOLKIT_NAME + " ")) for e in hb[len(ha):]):
         out.append("XMP-xmpMM:History: an entry that is not this toolkit's was added")
     return out
+
+
+def _items_lost(a, b):
+    """How many items of the list `a` (the source's value) the written value `b` lost, when
+    every item of `b` is one of them (_same_value, each matched once) and there are fewer: a
+    list that only got SHORTER (one of two IPTC:Keywords removed; exiftool reads a list of one
+    as a plain value). 0 for any other change -- a value that changed, or an item `a` has not.
+    The sentence of such a difference ends in "lost": the wizard's purge and Restore read a
+    loss from it (round 41's checker, m6; audit round 44)."""
+    if not isinstance(a, list):
+        return 0
+    rest = list(a)
+    for item in _as_list(b):
+        hit = next((i for i, x in enumerate(rest) if _same_value(x, item)), None)
+        if hit is None:
+            return 0
+        del rest[hit]
+    return len(rest)
 
 
 def _is_maker_note_offset(key):

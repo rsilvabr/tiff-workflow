@@ -196,7 +196,10 @@ starts it.
   an IPTC record version it gained (`tw.IPTC_RECORD_VERSION_TAGS`, the one list; round 41).
   Strict (owner's decision 4 of 07/12/2026): a copy an earlier version wrote that lost a tag
   keeps its backup, and the purge says "keep the backup (docs/known_issues.md)"; a copy that only
-  differs gets its own message (`_DIFFERS`).
+  differs gets its own message (`_DIFFERS`). A list that only got shorter (one of two keywords)
+  is a loss (`tw._items_lost`; round 44). Restore with Overwrite replaces the file in a backup's
+  place only on that verdict (round 44, owner's answer Q2): verified, or `_lost_something`;
+  anything else is KEPT -- never a second copy of the verdict logic.
   Since v3.1 the tool helpers (`exiftool`, `magick_run`, `ifd0_compression`,
   `tiff_sample_layout`, `backup_tiff_metadata`) RAISE `tw.ToolError` instead of
   returning `(ok, value)`; the yes/no gates still answer False. Catch
