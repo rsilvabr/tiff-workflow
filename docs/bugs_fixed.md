@@ -12,6 +12,67 @@ This document tracks critical and significant bug fixes applied to the TIFF Work
 > that way now. Rounds 8-14 shipped after v2.2 and make up **v2.3**. Rounds 15-16 make up **v2.4**,
 > rounds 17-22 **v2.5**.
 
+## v3.4.0-dev12 - Audit round 46: float TIFFs and the sample layout
+
+The sixth round of the fixes for the audit of 2026-12-10 (the unified report's U-07, U-24, U-11;
+auditor D's D-2, D-4, D-5), from the plan `261211_Fable_plan_audit-fixes.md`, round 46, and the
+first two findings of round 45's checker (m1, m2). Owner's answers Q10 (skip every float TIFF)
+and Q12 (D-5 documented only). Reproduced with auditor D's `d_bits_single_value.py`,
+`d_e2e_mode8.py f32 f64` and `d_float_precision.py`; every new test fails on dev11
+(`tests/test_audit_round46.py`).
+
+### HIGH - a floating-point TIFF was rewritten with its samples rounded
+**Issue:** ImageMagick (Q16-HDRI) carries a sample through a float of its own: rewritten, a
+float32 TIFF had about 0.01% of its samples moved by one unit in the last place, a float64 TIFF
+every sample (relative error up to 6e-8). `pixel_identical` decodes both through the same float
+and said identical, so mode 8 replaced the original (`d_e2e_mode8.py f32`: 87 of 720 000 samples
+moved, `OK`, exit 0), modes 0/9 kept it only in `OLD_TIFFs`, and Delete OLD_TIFFs deleted that
+backup as `IDENTICAL`.
+- **Fix:** a file with a page of SampleFormat 3 is never rewritten (`tw.layout_has_float`, read
+  from the layout the worker already has, before anything is written): `SKIP (not rewritten -
+  floating-point samples: ImageMagick would round them)`, exit 0, in every mode (also with
+  `--generate-thumbnail` and `--skip-compressed-with-thumb`; `--recompress-zip` never took a float
+  file, round 37). copy-exif `--compress-zip` copies the EXIF and says `OK+SKIP-ZIP
+  (floating-point samples: ...)`. Delete OLD_TIFFs and Restore refuse a pair with a float page
+  (`tw.tiff_has_float_page`, tiffraw; exiftool's layout when tiffraw cannot read it):
+  `FLOAT_SAMPLES (the pixel compare cannot prove floating-point values: the backup is kept)`.
+- **Files:** `tiff_workflow/common.py`, `tiff_workflow/compress_tiff_zip.py`,
+  `tiff_workflow/copy_exif_to_tiff.py`, `tiff_workflow/wizard.py`, `docs/known_issues.md`,
+  `tests/test_audit_round46.py`.
+
+### MEDIUM - a TIFF with one BitsPerSample value for its samples was refused on every run
+**Issue:** a writer may store ONE BitsPerSample value for an RGB file (count 1, a shorthand
+libtiff and ImageMagick accept). The source's layout said `rgb/3/16/1/`, the copy's
+`rgb/3/16,16,16/1/`, and the layout gate refused the healthy file on every run: `ERROR (sample
+layout changed ... - output dropped, original untouched)`, exit 1.
+- **Fix:** `_parse_layout` repeats a single value once per sample, as `tiffraw._chunks` reads it
+  (the wizard's `_tiff_sample_layout` calls the same function). The layout of every other file is
+  the same string as before.
+- **Files:** `tiff_workflow/common.py`, `tests/test_audit_round46.py`.
+
+### MEDIUM - `--generate-thumbnail` dropped a page marked REDUCEDIMAGE and MASK (round 45's checker, m1)
+**Issue:** the marked half of round 45's rule asked only for REDUCEDIMAGE, so a page with
+SubfileType 5 (or 7) passed as a thumbnail and mode 8 dropped it. dev10 dropped it too; 0 of the
+110 multi-page fixtures has such a page.
+- **Fix:** a page marked MASK is never a thumbnail, before either half of the rule.
+- **Files:** `tiff_workflow/common.py`, `tests/test_audit_round46.py`.
+
+### LOW (documented) - what `pixel_identical` cannot see
+**Issue:** two files that differ only in the colour under a fully transparent pixel, or by a
+float sample moved one ulp, compare as identical (`d_alpha_zero.py`: 8 of 8 layouts). No writer of
+the toolkit produces the first (magick with `magick_keep_type_args` returns those samples bit for
+bit; non-opaque associated alpha is a SKIP), and the second is closed above.
+- **Fix:** the docstring of `pixel_identical` and one line in AGENTS.md say so (owner's answer
+  Q12: no second compare without its own measurement).
+- **Files:** `tiff_workflow/common.py`, `AGENTS.md`.
+
+### LOW (test tool) - the battery never ran `--generate-thumbnail` in mode 8 on real files (round 45's checker, m2)
+- **Fix:** C20: an uncompressed rebuild of a camera TIFF (its thumbnail unmarked) and of a Capture
+  One export (its thumbnail marked REDUCEDIMAGE again) in a hostile folder -> `[thumb replaced]`,
+  page 0 pixel-identical, a new REDUCEDIMAGE thumbnail page, no tag lost; a copy of
+  `tiff_scan\000001-rescan.tif` (its preview holds an ICC) -> ERROR, exit 1, byte for byte.
+- **Files:** `tools/real_photo_battery.py`.
+
 ## v3.4.0-dev11 - Audit round 45: what a rewrite may drop or heal
 
 The fifth round of the fixes for the audit of 2026-12-10 (the unified report's U-03, U-09;

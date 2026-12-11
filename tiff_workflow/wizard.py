@@ -3050,6 +3050,8 @@ def _pages_identical(old_path: Path, new_path: Path, pairs) -> tuple[bool, str]:
 _METADATA_MISMATCH = "METADATA_MISMATCH"
 #: The verdict of a pair whose BACKUP's Deflate strips do not inflate (audit round 45, D-3).
 _BACKUP_DAMAGED = "BACKUP_DAMAGED"
+#: The verdict of a pair with a floating-point page (audit round 46, D-2).
+_FLOAT_PAIR = "FLOAT_SAMPLES"
 #: Owner's decision 4 of 07/12/2026: a backup whose copy lost something is the only full copy of
 #: it, and the purge says so -- "keep it" and where the affected versions are listed.
 _KEEP_IT = ("its copy lost metadata this backup holds: keep the backup "
@@ -3237,6 +3239,21 @@ def _compare_tiff_metadata(old_path: Path, new_path: Path) -> tuple[bool, str]:
         return False, f"{_BACKUP_DAMAGED} (the backup is damaged: {e} - both kept)"
     except (tw.tiffraw.TiffRawError, OSError):     # cannot read: the gate below decides
         pass
+
+    # A float page (audit round 46, D-2; owner's answer Q10): magick's compare decodes both
+    # through its own float and calls a copy whose samples moved by one unit identical -- the
+    # pixel compare cannot prove floating-point values, so it never lets a backup go.
+    # Unreadable by both readers is no verdict here: every match below goes through
+    # _metadata_gate, which reads both layouts and refuses one it cannot read.
+    for path in (old_path, new_path):
+        has_float = tw.tiff_has_float_page(str(path))
+        if has_float is None:                          # tiffraw cannot read it: exiftool's layout
+            layout = _tiff_sample_layout(path)
+            has_float = layout is not None and any(
+                "3" in str(p.get("fmt", "")).split(",") for p in layout)
+        if has_float:
+            return False, (f"{_FLOAT_PAIR} (the pixel compare cannot prove floating-point values: "
+                           f"the backup is kept)")
 
     old_w, old_h = _tiff_dimensions(old_path)
     new_w, new_h = _tiff_dimensions(new_path)

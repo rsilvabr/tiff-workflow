@@ -1921,7 +1921,7 @@ class TestZipPredictorAuto:
         assert writes and all("tiff:predictor=1" in w for w in writes), tools.magick_calls
 
     @pytest.mark.parametrize("layout, probed", [
-        (["rgb/3/32,32,32/3/"], False),     # float: ImageMagick writes predictor 3
+        (["rgb/3/32,32,32/3/"], False),     # float: never written (round 46)
         (["p3/1/8/1/"], False),               # palette: no predictor
         (["gray/1/1/1/"], False),             # 1 bit: no predictor
         (["gray/1/16/1/"], True),
@@ -1938,6 +1938,11 @@ class TestZipPredictorAuto:
         assert bool(tools.probe_calls) is probed, r.result
         if probed:
             assert r.zipcheck == 1 and "zipcheck 1 predictor 1" in tools.history_params
+        elif tw.layout_has_float(layout):
+            # audit round 46 (D-2): a float file is never written at all
+            assert r.result == (f"SKIP (not rewritten - {tw.FLOAT_NOT_REWRITTEN}) | "
+                                f"{photo.name}"), r.result
+            assert tools.magick_calls == [] and photo.read_bytes() == b"ORIGINAL"
         else:
             assert r.result == f"OK (Uncompressed -> ZIP) | {photo.name}", r.result
             assert r.zipcheck is None and "zipcheck" not in tools.history_params

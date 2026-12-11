@@ -276,6 +276,13 @@ A TIFF with associated alpha that is not opaque (ImageMagick would change the al
 `SKIP (not rewritten - associated alpha that is not opaque: ImageMagick would change it)` in
 every mode, the file as it was (an ERROR until v3.2).
 
+A TIFF with a floating-point page (32- or 64-bit float samples, SampleFormat 3) is never
+rewritten: ImageMagick rounds float samples, and its pixel compare cannot see it. In every mode
+it is `SKIP (not rewritten - floating-point samples: ImageMagick would round them)`, exit 0, the
+file as it was; copy-exif `--compress-zip` copies the EXIF and says `OK+SKIP-ZIP
+(floating-point samples: ...)`; Delete OLD_TIFFs keeps such a pair. Until 3.4.0-dev12 they were
+rewritten ([known issues](known_issues.md)).
+
 Mode 8: the result line says what the worker did; a deleted `.tiff` source is the line
 `-> Deleted N source file(s) after successful move`, written after the delete (until v3.2 the
 worker's line said `[SOURCE DELETED]` before anything was deleted). A file another program holds

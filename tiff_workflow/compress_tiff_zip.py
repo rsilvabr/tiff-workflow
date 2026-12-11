@@ -943,6 +943,13 @@ def _compress_job(run, t, load, own):
     if facts is None or facts.pages is None:
         return refused(f"ERROR (sample layout unreadable) | {name}", "sample layout unreadable")
     src_pages = facts.pages
+    # Floating-point samples come back rounded through ImageMagick, and its compare calls the
+    # result identical (audit round 46, D-2; owner's answer Q10): such a file is never
+    # rewritten, in any mode -- decided from the layout just read, before anything is written.
+    # (--recompress-zip never gets here with one: tw.recompress_candidate takes SampleFormat 1
+    # only, since round 37.)
+    if tw.layout_has_float(src_pages):
+        return res(f"SKIP (not rewritten - {tw.FLOAT_NOT_REWRITTEN}) | {name}")
     layout_pages = [src_pages[0]] if generate_thumb else list(src_pages)
     type_args = tw.magick_keep_type_args(layout_pages)
     if not tw.associated_alpha_rewritable(src, layout_pages, timeout):

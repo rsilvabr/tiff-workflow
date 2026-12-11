@@ -1450,7 +1450,16 @@ def pixel_identical(src, dst, timeout=30, load_factor=1.0):
     colorspace shift -- all of those still decode -- so this is the gate that authorises
     destroying the source. `magick compare A B` on multi-page files pairs pages across the
     two lists and returns nonsense, so pages are compared one by one. Anything unreadable
-    fails CLOSED."""
+    fails CLOSED.
+
+    What it cannot see (audit round 46, D-5; owner's answer Q12: documented, not changed):
+      - the colour under a fully transparent pixel (alpha 0): magick's compare weighs colour
+        by alpha, so two files that differ only there are "identical" (d_alpha_zero.py: 8 of 8
+        layouts). No writer reaches it today: magick with magick_keep_type_args returns those
+        samples bit for bit, and associated alpha that is not opaque is never rewritten
+        (associated_alpha_rewritable).
+      - floating-point samples moved by one unit in the last place: both sides decode through
+        magick's own float. Such a file is never rewritten (layout_has_float)."""
     timeout = _size_scaled_timeout(timeout, [src, dst], load_factor)
     ps = tiff_page_count(src, timeout)
     pd = tiff_page_count(dst, timeout)
@@ -2365,9 +2374,9 @@ def thumbnail_page_refusal(structure, index):
     """"" when page `index` of a tiffraw structure is a thumbnail --generate-thumbnail may drop
     (audit round 45, D-1; owner's answer Q9); else what it is, "WxH[, mask][, tags ...]".
 
-    A thumbnail is either MARKED (SubfileType REDUCEDIMAGE and strictly smaller than page 0 on
-    both sides: marked_thumbnail) or a CAMERA's (no MASK marker, strictly smaller, its long side
-    at most THUMBNAIL_UNMARKED_MAX_SIDE), and in both cases holds nothing of its own: no tag
+    A thumbnail is never marked MASK, and is either MARKED (SubfileType REDUCEDIMAGE and
+    strictly smaller than page 0 on both sides: marked_thumbnail) or a CAMERA's (strictly
+    smaller, its long side at most THUMBNAIL_UNMARKED_MAX_SIDE), and holds nothing of its own: no tag
     outside THUMBNAIL_PAGE_OWN. Read with tiffraw alone (no magick: no [ ] glob). Safe Mode's
     rule (tiff_has_only_subfile_pages) answers another question and is not this one."""
     bo = structure.byteorder
@@ -2382,8 +2391,11 @@ def thumbnail_page_refusal(structure, index):
     subfile = first(page, 254)
     own = sorted(code for code in page.tags if code not in THUMBNAIL_PAGE_OWN)
     smaller = main_w > 0 and main_h > 0 and 0 < w < main_w and 0 < h < main_h
-    thumb = (marked_thumbnail(subfile & 1, w, h, main_w, main_h)
-             or (not subfile & 4 and smaller and max(w, h) <= THUMBNAIL_UNMARKED_MAX_SIDE))
+    # A MASK page is never a thumbnail, whatever else it is marked (audit round 46, m1 of round
+    # 45's checker: SubfileType 5 = REDUCEDIMAGE + MASK passed the marked half and was dropped).
+    thumb = not subfile & 4 and (
+        marked_thumbnail(subfile & 1, w, h, main_w, main_h)
+        or (smaller and max(w, h) <= THUMBNAIL_UNMARKED_MAX_SIDE))
     if thumb and not own:
         return ""
     return (f"{w}x{h}" + (", mask" if subfile & 4 else "")
@@ -2529,7 +2541,14 @@ def _parse_layout(out, path):
         elif ph in ("2", "6"):
             cls = "rgb"
         spp = t["SamplesPerPixel"].strip() if "SamplesPerPixel" in t else "1"
-        bits = ",".join(t["BitsPerSample"].split()) if "BitsPerSample" in t else "1"
+        bit_values = t["BitsPerSample"].split() if "BitsPerSample" in t else ["1"]
+        # ONE value for several samples is a shorthand libtiff and magick read as that value for
+        # each (tiffraw._chunks too); magick writes it out in full, so the source's "16" never
+        # matched the copy's "16,16,16" and a healthy file was refused on every run (audit
+        # round 46, D-4).
+        if len(bit_values) == 1 and spp.isdigit() and int(spp) > 1:
+            bit_values = bit_values * int(spp)
+        bits = ",".join(bit_values)
         fmts = t["SampleFormat"].split() if "SampleFormat" in t else []
         fmt = (fmts[0] if len(set(fmts)) == 1 else ",".join(fmts)) if fmts else "1"
         alpha = []
@@ -2570,6 +2589,43 @@ def magick_keep_type_args(pages):
     if associated_only:
         args += ["-define", "tiff:alpha=associated"]
     return args
+
+
+#: what a rewrite says of a file with floating-point samples (audit round 46, D-2; owner's answer
+#: Q10): compress's SKIP, copy-exif's OK+SKIP-ZIP and the purge's refusal name it the same way.
+FLOAT_NOT_REWRITTEN = "floating-point samples: ImageMagick would round them"
+
+
+def layout_has_float(pages):
+    """True when a page of a tiff_sample_layout holds floating-point samples (SampleFormat 3,
+    on any of its samples). ImageMagick (Q16-HDRI) carries a sample through a float of its own:
+    about 0.01% of float32 samples move by one unit in the last place, and EVERY float64 sample
+    moves (relative error up to 6e-8, float32's precision); its pixel compare calls the result
+    identical (audit round 46, D-2: d_float_precision.py). Such a file is never rewritten."""
+    for p in pages or ():
+        parts = str(p).split("/")
+        if len(parts) >= 4 and "3" in parts[3].split(","):
+            return True
+    return False
+
+
+def tiff_has_float_page(path):
+    """layout_has_float of a file read with tiffraw (no tool): True/False, None when tiffraw
+    cannot read it (the caller asks its own reading then, or refuses)."""
+    try:
+        s = tiffraw.read_structure(path)
+    except (tiffraw.TiffRawError, OSError):
+        return None
+    for page in s.pages:
+        t = page.tags.get(339)
+        if t is None:
+            continue
+        values = tiffraw.numbers(t, s.byteorder)
+        if values is None:
+            return None
+        if 3 in values:
+            return True
+    return False
 
 
 def associated_alpha_rewritable(path, pages, timeout=30):

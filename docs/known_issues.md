@@ -5,8 +5,8 @@ a file or printed something wrong. For each one: which versions wrote such files
 and what to do. Everything else that was fixed is in [bugs_fixed.md](bugs_fixed.md).
 
 Most of them are tags and metadata that a compressed file lost or gained next to its original.
-One changed what the pixel values mean: a signed, 32-bit integer or 16-bit float TIFF rewritten
-in another sample format (the first entry).
+Two changed pixel values: a signed, 32-bit integer or 16-bit float TIFF rewritten in another
+sample format, and a 32- or 64-bit float TIFF rewritten with its samples rounded.
 
 ## Find the files a version wrote
 
@@ -27,6 +27,35 @@ Not found this way: a file rewritten before v2.8.0, and the ZIP that `copy-exif 
 writes (it adds no history entry).
 
 ## The list, newest first
+
+### A floating-point TIFF was rewritten with its samples rounded -- before 3.4.0-dev12
+
+**What:** a TIFF with 32- or 64-bit floating-point samples (SampleFormat 3: HDR merges,
+scientific images) was rewritten by every mode of `compress`, and by
+`copy-exif --compress-zip`, through ImageMagick, which carries a sample through a float of its
+own: about 0.01% of float32 samples moved by one unit in the last place (a relative error of
+1e-7), and EVERY float64 sample moved (up to 6e-8, float32's precision). The pixel gate decodes
+both files the same way and called them identical, so modes 0, 8 and 9 replaced the original and
+Delete OLD_TIFFs later deleted its backup as identical. The pictures look the same; the exact
+values are not.
+**Which files:** a float TIFF `compress` rewrote records it in its history (in `cmd`):
+
+```
+exiftool -r -ext tif -ext tiff -if "$SampleFormat =~ /Float/ and $HistorySoftwareAgent =~ /tiff-workflow ([0-2]\.|3\.[0-3]\.|3\.4\.0-dev([1-9]|1[01]) )/" -p "$Directory/$FileName" "D:\Photos"
+```
+
+The versions are every one before 3.4.0-dev12 (since then a float TIFF is never rewritten).
+Tested on a float32 file dev11's
+mode 9 rewrote (listed), its original in `OLD_TIFFs\`, a 16-bit file and a float file
+`copy-exif` gave its EXIF in dev12 (not listed). Not found this way: the ZIP `copy-exif
+--compress-zip` wrote of a float TIFF before 3.4.0-dev12 (it records no history); a float file
+compressed as ZIP in a copy-exif session folder is one (`-if "$SampleFormat =~ /Float/ and
+$Compression =~ /Deflate/"` lists every float ZIP, whoever wrote it).
+**What to do:** where the exact values matter, put the original back from `OLD_TIFFs\` (modes 0
+and 9, if the backup was not deleted: Restore OLD_TIFFs) or from another copy. Since 3.4.0-dev12
+such a file is never rewritten: `SKIP (not rewritten - floating-point samples: ImageMagick would
+round them)` in every mode, `OK+SKIP-ZIP` in copy-exif, and Delete OLD_TIFFs keeps a float pair
+(`FLOAT_SAMPLES (the pixel compare cannot prove floating-point values: the backup is kept)`).
 
 ### `--generate-thumbnail` dropped a page that was not a thumbnail -- before 3.4.0-dev11
 

@@ -277,6 +277,10 @@ def _zip_staged(run, name, tiff_target, facts, write_dst, timeout, load_factor, 
     if src_pages is None:
         drop_copy()
         return ZipStaged(error=f"ERROR (sample layout unreadable) | {name}")
+    if tw.layout_has_float(src_pages):
+        # The EXIF is in; a ZIP through ImageMagick would round floating-point samples (audit
+        # round 46, D-2): the ZIP step is skipped and the copy kept, as for the alpha below.
+        return ZipStaged(skip=tw.FLOAT_NOT_REWRITTEN)
     type_args = tw.magick_keep_type_args(src_pages)
     if not tw.associated_alpha_rewritable(tiff_target, src_pages, timeout):
         # The EXIF is in; only the ZIP cannot be made without changing the alpha. Nothing is

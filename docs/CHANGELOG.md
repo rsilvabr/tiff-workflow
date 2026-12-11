@@ -10,6 +10,22 @@ the [GitHub Releases page](https://github.com/rsilvabr/tiff-workflow/releases).
 
 ---
 
+## v3.4.0-dev12
+
+Development version, not published (tag only). Audit round 46: float TIFFs and the sample layout.
+
+- **A floating-point TIFF is never rewritten**: ImageMagick carried float samples through a float of its own -- about 0.01% of float32 samples moved by one ulp, every float64 sample moved -- and its pixel compare called the result identical, so modes 0, 8 and 9 replaced the original. Now a file with any float page is `SKIP (not rewritten - floating-point samples: ImageMagick would round them)` in every mode (exit 0), `OK+SKIP-ZIP` in copy-exif `--compress-zip`, and Delete OLD_TIFFs keeps such a pair (`FLOAT_SAMPLES`). [known_issues.md](known_issues.md)
+- **A TIFF whose BitsPerSample holds one value for several samples is compressed**: the shorthand (`16` for a 16-bit RGB file) was compared with the copy's `16,16,16`, and every run refused the healthy file (`ERROR (sample layout changed ...)`, exit 1)
+- **`--generate-thumbnail` never drops a MASK page**: a page marked REDUCEDIMAGE and MASK at once (SubfileType 5 or 7) was taken for a thumbnail (round 45's checker, m1)
+- `pixel_identical` documents what it cannot see (the colour under alpha 0, a float sample moved by one ulp); no writer of the toolkit reaches either now
+- Development: the real-photo battery has a C20 section, mode 8 `--generate-thumbnail` on real files: a camera TIFF and a Capture One export rebuilt, a scanner TIFF whose preview holds an ICC refused
+
+For the release notes:
+- Floating-point TIFFs are skipped (never rewritten): ImageMagick would round their samples
+- A TIFF with a single BitsPerSample value for its samples is compressed instead of refused on every run
+
+---
+
 ## v3.4.0-dev11
 
 Development version, not published (tag only). Audit round 45: what a rewrite may drop or heal.

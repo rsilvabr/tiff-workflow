@@ -201,6 +201,9 @@ FORMATS = _format_cases()
 #: format; signed int8/int16 come out unsigned, uint32 comes out float, float16 comes out uint16
 #: -- refused.
 REFUSED = {"int16-gray", "int16-rgb", "uint32-gray", "int8-gray", "float16-rgb"}
+#: floating-point samples are never rewritten since audit round 46 (D-2, owner's answer Q10):
+#: ImageMagick rounds float32 samples by one ulp here and there, and its compare cannot see it.
+FLOAT = {"float32-rgb", "float32-gray", "float16-rgb"}
 
 
 def sample_format(path):
@@ -220,6 +223,12 @@ def test_a_rewrite_keeps_the_sample_format_or_is_refused(tmp_path, monkeypatch, 
     before = sample_format(victim)
     rc, out, lines = run_compress(capsys, monkeypatch, tmp_path, mode, folder.parent)
     assert len(lines) == 1, out
+    if case in FLOAT:
+        assert rc == 0 and lines[0].startswith(
+            "SKIP (not rewritten - floating-point samples: ImageMagick would round them) | "), out
+        assert md5(victim) == original and not (folder / "OLD_TIFFs").exists()
+        assert [n for n in os.listdir(folder) if n != VICTIM] == []
+        return
     if lines[0].startswith("OK"):
         assert case not in REFUSED, f"ImageMagick changed its behaviour: {out}"
         assert rc == 0 and sample_format(victim) == before, "OK with another sample format"

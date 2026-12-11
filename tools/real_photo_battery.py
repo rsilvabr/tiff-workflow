@@ -1175,6 +1175,67 @@ def c19(tiff_scan):
     check("C19: tiff_metadata_diff(source, output) is empty", diff == [], "; ".join(diff)[:300])
 
 
+def c20(fixtures, A1, tiff_scan):
+    """Audit round 46 (round 45's checker, m2; the plan's section 6 for round 45): mode 8
+    --generate-thumbnail on real files in a hostile folder. A camera TIFF (its thumbnail page
+    unmarked, holding the camera's six tags) and a Capture One export (its 160 px page marked
+    REDUCEDIMAGE, put back after the uncompressed rebuild, which writes every page as 2) are
+    rebuilt with a new 256 px thumbnail: page 0's pixels and tags as they were. A copy of the
+    scanner TIFF whose preview holds an ICC profile is refused (ERROR, byte for byte)."""
+    section(f"C20: mode 8 --generate-thumbnail on real files [{CURRENT_LANE}]")
+    cams = sorted(p for p in (fixtures / "TIFF_camera_thumb").glob("*")
+                  if p.suffix.lower() in (".tif", ".tiff"))
+    if not cams:
+        skips.append(f"C20 skipped [{CURRENT_LANE}]: no TIFF_camera_thumb folder under the fixtures")
+        return
+    build = LANE_DIR / "c20_build"
+    cam = uncompressed(cams[0], build / "cam.tif")
+    c1 = uncompressed(A1, build / "c1.tif")
+    r = _exe(["exiftool", "-q", "-overwrite_original", "-IFD1:SubfileType#=1", str(c1)])
+    check("C20: the Capture One copy's page 1 marked REDUCEDIMAGE again",
+          r.returncode == 0 and subfiletype_by_ifd(c1).get(1) == 1, str(subfiletype_by_ifd(c1)))
+    folder = LANE_DIR / "c20 伊豆沼 [x] 100%off"
+    files = [cp(cam, folder / cams[0].name.replace(".TIF", ".tif")),
+             cp(c1, folder / ("c1 " + A1.name))]
+    refs = {f.name: cp(f, LANE_DIR / "c20_ref" / f.name) for f in files}
+    size = convert_tiff._backend_default("compress_tiff_zip.py", "thumb_size")
+    rc, out = run("c20_thumbs", "compress_tiff_zip.py",
+                  ["--mode", "8", "--input-dir", str(folder), "--generate-thumbnail",
+                   "--staging-dir", str(LANE_DIR / "c20_stage")])
+    check("C20: rc == 0", rc == 0, f"rc={rc}")
+    for f in files:
+        ref = refs[f.name]
+        check(f"C20: {f.name}: OK [thumb replaced]",
+              f"(Uncompressed -> ZIP) [thumb replaced] | {f.name}" in out)
+        comp = _exif_stdin(f, "-s3", "-IFD0:Compression").strip()
+        check(f"C20: {f.name}: compressed", comp in ("Deflate", "Adobe Deflate"), comp)
+        check(f"C20: {f.name}: page 1 is a new {size} px REDUCEDIMAGE thumbnail",
+              tw.thumbnail_page_problem(str(f), size) == "",
+              tw.thumbnail_page_problem(str(f), size))
+        # tifffile, not magick: a "[0]" spec under "[x] 100%off" is another name to magick
+        check(f"C20: {f.name}: page 0 samples equal (tifffile)",
+              _page0_samples(ref) == _page0_samples(f))
+        diff = tw.tiff_metadata_diff(str(ref), str(f), thumb_page=True)
+        check(f"C20: {f.name}: tiff_metadata_diff(source, output, thumb_page) is empty",
+              diff == [], "; ".join(diff)[:300])
+    if tiff_scan is None:
+        skips.append(f"C20 refusal skipped [{CURRENT_LANE}]: no tiff_scan folder")
+        return
+    refused = LANE_DIR / "c20 refused 伊豆沼 [x]"
+    scan = cp(tiff_scan, refused / tiff_scan.name)
+    before = md5(scan)
+    rc, out = run("c20_refused", "compress_tiff_zip.py",
+                  ["--mode", "8", "--input-dir", str(refused), "--generate-thumbnail",
+                   "--staging-dir", str(LANE_DIR / "c20_stage_refused")])
+    check("C20: the scan with an ICC preview: rc == 1", rc == 1, f"rc={rc}")
+    check("C20: the scan: ERROR, would drop page 1 (its ICC, 34675)",
+          f"ERROR (--generate-thumbnail refused) | {scan.name} | would drop page 1 (" in out
+          and "tags 34675): not a thumbnail" in out)
+    check("C20: the scan byte for byte, nothing else in its folder",
+          md5(scan) == before and sorted(p.name for p in refused.iterdir()) == [scan.name],
+          str(sorted(p.name for p in refused.iterdir())))
+
+
 def run_checks_for_lane(lane, fixtures, A1, A2, raw_scan, tiff_scan):
     global CURRENT_LANE, LANE_DIR, LOGS
     CURRENT_LANE = lane
@@ -1209,6 +1270,7 @@ def run_checks_for_lane(lane, fixtures, A1, A2, raw_scan, tiff_scan):
     c15(A1, A2)
     c16(A1, A2)
     c18(A1, A2)
+    c20(fixtures, A1, tiff_scan)
     varied = fixtures / "TIFF_scans_varied"
     if all((varied / n).is_file() for n in C17_SCANS):
         c17(varied)

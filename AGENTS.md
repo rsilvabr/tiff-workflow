@@ -192,6 +192,10 @@ starts it.
   purge's for a thumbnail page it removed or regenerated). `--generate-thumbnail` drops a page
   only when the second rule says so (`thumbnail_safe_source`); anything else is an ERROR.
   Delete OLD_TIFFs keeps a pair whose Deflate BACKUP is damaged (`BACKUP_DAMAGED`).
+  `pixel_identical` (and the wizard's `_pages_identical`) cannot see the colour under alpha 0 nor
+  a float sample moved by one ulp (audit round 46, D-5, documented): a file with a float page is
+  therefore never rewritten (`tw.layout_has_float`: SKIP in every mode, `OK+SKIP-ZIP` in
+  copy-exif, `FLOAT_SAMPLES` in Delete OLD_TIFFs), and no writer changes the colour under alpha 0.
   **The metadata gate** (audit round 36, owner's decision 45): every rewrite, in every mode, is
   compared with its source by `tw.tiff_metadata_diff` -- tiffraw for every tag of every page,
   one exiftool reading of both files for XMP/IPTC/EXIF/GPS/Interop/Photoshop -- before the pixel
