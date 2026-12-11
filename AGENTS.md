@@ -105,11 +105,21 @@ starts it.
   conversion and the purge gate and are a separate pipeline; the padded conversion's metadata
   copy and gate are the common module's (`finish_written_tiff`, `tiff_metadata_diff`; round 39),
   and so is the purge gate's metadata half (`_metadata_gate` -> `tiff_metadata_diff`; round 40).
-- **A worker never logs, counts or lands a file.** `process_job` and
+- **A worker never logs, counts or lands a STAGED file.** `process_job` and
   `process_pair` run on pool threads: they run the tools, apply the gates to
   the file they wrote and RETURN a result. The caller's thread logs it, counts
-  it and does the moves (`run_tasks` yields each result there). The one write a
-  worker makes onto a photo is the verified in-place swap of its own file.
+  it and does the moves (`run_tasks` yields each result there). The worker writes
+  onto a photo only its own verified swap: a same-folder rename of the temp sibling it
+  wrote, in place, over an earlier output it SAW (`--overwrite`), or onto an empty place
+  (a copy mode without `--staging-dir`; the plan's P-3, audit round 50).
+- **Nothing is written under a final name** (audit round 50, E-1/E-4): every write of
+  compress goes to a temp sibling with the run's id or to a staged file, chosen in ONE
+  place, `_write_route` (in place / over an earlier output / onto an empty place / staged),
+  and lands by a rename. No run writes, or removes, a file under a final name it did not
+  land; `own` holds only this run's files. An output folder (`ZIP\`, `OLD_TIFFs\`, a staging
+  folder) is made when a file is about to be written or land in it, never by the plan
+  (A-5), and one that cannot be made is that file's `ERROR (tw.CANNOT_CREATE_FOLDER)`, never
+  a FATAL (A-3; `tw.make_output_folder`).
 - **The exit code is `main()`'s return value.** `sys.exit` appears once per
   backend, at the entry point; a run function never falls off its end or
   returns nothing (`tests/test_backend_invariants.py`). The wizard
@@ -123,9 +133,16 @@ starts it.
   `complete_keep_original` (never move originals while planning again), every staging loop
   through `move_file_into_place` (never a copy from another drive onto a file).
   A landing replaces only what it may (audit round 42, owner's answer Q1): the file's own
-  source, and with `--overwrite` what the run SAW at the destination (`dst_seen`); anywhere
-  else a file lands with `tw.move_file_to_empty`, the rename that never replaces
-  (`FileExistsError` -> `ERROR (the destination appeared during the run - not replaced)`).
+  source, and with `--overwrite` what the run SAW at the destination (`dst_seen`) -- that FILE,
+  its size and write time (`dst_seen_as`, `tw.file_identity`), compared right before the
+  replacing rename (`tw.is_as_seen`; else `ERROR (tw.DESTINATION_CHANGED)`; round 50, round
+  42's m1); anywhere else a file lands with `tw.move_file_to_empty`, the rename that never
+  replaces (`FileExistsError` -> `ERROR (the destination appeared during the run - not
+  replaced)`). A name the PLAN saw free (modes 0/9, mode 2's numbering, a collision rename:
+  `Job.planned_free`) and taken at the worker's look is that ERROR too, never `SKIP (exists)`
+  (round 42's m6). Across volumes a non-replacing landing asks `tw.presence` before it copies
+  (round 42's m2). The wizard's Restore follows the same rule (`_safe_move(..., replace=,
+  recheck=)`, round 50: round 44's m4 and open item e).
   `move_file_into_place` / `land_staged_file` take `replace` as a keyword with no default, and
   every call names it (an AST rule). copy-exif's `--output-dir` follows the same rule since
   round 43 (`land_copy`, `PairResult.dst_seen`); a destination `tw.presence` cannot read is
@@ -399,7 +416,11 @@ starts it.
 - **`shutil.which` returns `magick.EXE`**, and ImageMagick prints the name it
   was started under in every message (`find_tool` lower-cases the extension).
 - Windows' 260-character path limit: staged names in mode 8 blew past it
-  (round 13). Keep generated names short; `magick.exe` is not long-path aware.
+  (round 13). Keep generated names short; `magick.exe` is not long-path aware. Every
+  destination of compress is counted with its 26-character temp sibling
+  (`TEMP_SIBLING_CHARS`, audit round 50): every write lands through one, and so does a
+  landing from a `--staging-dir` on another volume. The owner's library (G:, 1509 TIFFs,
+  2026-12-12) has no TIFF path over 140 characters.
 
 ## Shared semantics with jxl-photo
 `jxl-photo` (sibling repo) is the **reference implementation** of the features

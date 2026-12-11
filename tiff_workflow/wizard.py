@@ -1549,23 +1549,40 @@ def _file_digest(path: Path) -> str:
     return h.hexdigest()
 
 
-def _safe_move(src: Path, dst: Path) -> None:
-    """Move a file onto `dst`, replacing it, the way the backends land a file
-    (tw.move_file_into_place): on one volume ONE rename that replaces `dst` (there is never a
-    moment with nothing at `dst`); from another volume a copy next to `dst`, size-checked,
-    then that rename; `src` goes only after. Raises OSError when it cannot, with `src` and
-    `dst` as they were. Never shutil.move: on a locked or read-only file it turned into a copy
-    and a delete (v3.1 phase 6, W-O8).
+class _NotReplaced(OSError):
+    """_safe_move found at `dst` what it may not replace: a file that appeared there
+    (tw.DESTINATION_APPEARED), or one that is not the file the caller checked (its `recheck`
+    said no). Nothing moved."""
+
+
+def _safe_move(src: Path, dst: Path, *, replace: bool, recheck=None) -> None:
+    """Move a file onto `dst` the way the backends land a file (tw.move_file_into_place): on one
+    volume ONE rename (there is never a moment with nothing at `dst`); from another volume a
+    copy next to `dst`, size-checked, then that rename; `src` goes only after. Raises OSError
+    when it cannot, with `src` and `dst` as they were. Never shutil.move: on a locked or
+    read-only file it turned into a copy and a delete (v3.1 phase 6, W-O8).
+
+    `replace` (a keyword with no default, as the backends' landings: audit round 50, round 44's
+    m4): True only where the caller judged the file at `dst` and may replace it -- then pass
+    `recheck` too, which is asked right before each rename and refuses when `dst` is no longer
+    the file judged (round 44's open item e). False where the caller saw `dst` empty: a file
+    that appeared there since stays (_NotReplaced).
 
     A destination that is a directory is an error, not something to delete -- the old
     shutil.rmtree(dst) would recursively erase a whole folder that merely shared the filename.
     """
     if dst.exists() and dst.is_dir():
         raise IsADirectoryError(f"refusing to replace directory with file: {dst}")
-    # replace=True: Restore and the padded landing replace as before (audit round 42, P-1)
-    error = tw.move_file_into_place(str(src), str(dst), tw.new_run_id(), replace=True)
+    error = tw.move_file_into_place(str(src), str(dst), tw.new_run_id(), replace=replace,
+                                    recheck=recheck)
+    if error == tw.DESTINATION_APPEARED or (recheck is not None and error == _CHANGED_SINCE_JUDGED):
+        raise _NotReplaced(error)
     if error:
         raise OSError(f"{error}: {src} -> {dst}")
+
+
+#: What _safe_move's `recheck` says when the file at the destination is not the one judged.
+_CHANGED_SINCE_JUDGED = "it changed after it was compared - not replaced"
 
 # --- AutoFind: Pattern Selection ----------------------------------
 
@@ -2690,7 +2707,8 @@ def _move_compressed_twin_aside(restored: Path) -> int:
                                            lambda n, p: taken(p))
             target = Path(cand)
         zip_dir.mkdir(exist_ok=True)
-        _safe_move(twin, target)
+        # a name seen free: a file that appears there meanwhile stays (audit round 50)
+        _safe_move(twin, target, replace=False)
     except Exception as e:
         _say(f"  KEPT BESIDE IT ({e}): {twin.name} -- the "
              f"compressed copy of {restored.name} could not be moved to {zip_dir.name}", "yellow")
@@ -2768,17 +2786,36 @@ def run_undo_old_tiffs(cfg: "ConfigManager") -> bool:
     differs = 0         # kept: the file in the place is not this backup's copy (B-2)
     claimed = 0         # kept: a base backup and its timestamped namesake (B-5)
 
-    def _try_move(src: Path, dest: Path, label: str) -> bool:
+    def _try_move(src: Path, dest: Path, label: str, judged=None) -> bool:
         """
         One unmovable file must not abandon the rest of the restore. _safe_move was called
         bare, so a locked/read-only destination (or a directory sharing the name) raised
         straight out of the workflow: files after it were never attempted, no summary was
         printed, and the traceback killed the wizard. run_purge_old_tiffs already works
         per-file this way.
+
+        `judged`: the (size, write time) of `src` and `dest` the gate compared -- the move
+        replaces `dest` only while both are still those files, asked right before the rename
+        (audit round 50, round 44's open item e). None: `dest` was seen empty, and a file that
+        appears there meanwhile is never replaced (round 44's m4: that branch replaced it).
         """
-        nonlocal moved, failed
+        nonlocal moved, failed, differs
+        recheck = None
+        if judged is not None:
+            def recheck():
+                now = (_size_and_time(src), _size_and_time(dest))
+                return None if (None not in now and now == judged) else _CHANGED_SINCE_JUDGED
         try:
-            _safe_move(src, dest)
+            _safe_move(src, dest, replace=judged is not None, recheck=recheck)
+        except _NotReplaced as e:
+            if judged is not None:
+                differs += 1
+                _say(f"  KEPT ({e}): {dest.name}", "yellow")
+            else:
+                failed += 1
+                _say(f"  FAILED: {src.name} -- {e}: {dest.name}, left in {src.parent.name}",
+                     "red")
+            return False
         except Exception as e:
             failed += 1
             _say(f"  FAILED: {src.name} -- {e}", "red")
@@ -2788,13 +2825,14 @@ def run_undo_old_tiffs(cfg: "ConfigManager") -> bool:
         _say(f"  {label}: {src.name}{renamed}", "green")
         return True
 
-    def _overwrite_verdict(src: Path, dest: Path) -> Optional[str]:
-        """The label of a replacing restore of `src` onto the file `dest`, or None after saying
-        why `dest` is kept: the purge's gate (_compare_tiff_metadata). Verified -> OVERWRITE;
-        every difference a loss to this backup (_only_losses) -> OVERWRITE (its copy had lost
-        metadata); anything else -- pixels, a value changed, data the backup has not, a loss
-        AND an edit (audit round 44, fix pass B-1), a read that failed -- KEPT. A pair that
-        changed while it was compared is kept too."""
+    def _overwrite_verdict(src: Path, dest: Path):
+        """(the label of a replacing restore of `src` onto the file `dest`, the (size, write
+        time) of the two as judged), or (None, None) after saying why `dest` is kept: the
+        purge's gate (_compare_tiff_metadata). Verified -> OVERWRITE; every difference a loss to
+        this backup (_only_losses) -> OVERWRITE (its copy had lost metadata); anything else --
+        pixels, a value changed, data the backup has not, a loss AND an edit (audit round 44,
+        fix pass B-1), a read that failed -- KEPT. A pair that changed while it was compared is
+        kept too, and so is one that changes before the rename (_try_move's `judged`)."""
         nonlocal differs
         before = (_size_and_time(src), _size_and_time(dest))
         try:
@@ -2821,7 +2859,8 @@ def run_undo_old_tiffs(cfg: "ConfigManager") -> bool:
                 _say(f"  KEPT ({why}): {dest.name}", "yellow")
             else:
                 _say(f"  KEPT (differs from its backup: {detail}): {dest.name}", "yellow")
-        return label
+            return None, None
+        return label, before
 
     for od in old_dirs:
         old_path = Path(od)
@@ -2866,9 +2905,9 @@ def run_undo_old_tiffs(cfg: "ConfigManager") -> bool:
                     _say(f"  FAILED: {f.name} -- {dest.name} in the parent folder is not a file: "
                          f"left in {old_path.name}", "red")
                 else:
-                    label = _overwrite_verdict(f, dest)
+                    label, judged = _overwrite_verdict(f, dest)
                     if label:
-                        _try_move(f, dest, label)
+                        _try_move(f, dest, label, judged)
             else:
                 if _try_move(f, dest, "MOVED") and f.suffix.lower() == ".tiff":
                     aside += _move_compressed_twin_aside(dest)

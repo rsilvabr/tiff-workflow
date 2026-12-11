@@ -113,7 +113,11 @@ alone. `--dry-run` skips the cap entirely (nothing runs).
    `ERROR (the destination appeared during the run - not replaced) | <name> | <path>` (exit 1;
    a next run skips it as `SKIP (exists in OutputDir)`: move the other file away first, or use
    another `--output-dir`). `--overwrite` replaces only what was there
-   when the run looked. A file there that cannot be read (access denied, a share that dropped)
+   when the run looked -- that file: another photo saved there since (a different size or date)
+   stays, `ERROR (the destination changed during the run - not replaced) | <name> | <path>`
+   (since 3.4.0-dev16). An `--output-dir` (or staging folder) that cannot be made -- a FILE of
+   that name -- is `ERROR (cannot create the output folder) | <name> | <reason>` for each TIFF of
+   its folder, and the run goes on (since 3.4.0-dev16; until then `FATAL`). A file there that cannot be read (access denied, a share that dropped)
    is never taken for an empty place, also with `--overwrite`: `ERROR (the destination cannot be
    read - nothing written) | <name> | <path>`, as in compress
 5. **Otherwise:** write EXIF directly to the original TIFF

@@ -498,11 +498,16 @@ class KeptCopy(str):
 
 class Appeared(str):
     """complete_keep_original's error when something appeared at final_dst during the run
-    (audit round 42, A-1): nothing was replaced, the original is in its place."""
+    (audit round 42, A-1), or --overwrite found there another file than the one the plan saw
+    (round 50, round 42's m1): nothing was replaced, the original is in its place."""
+
+
+class _DestinationChanged(OSError):
+    """Step 4 of complete_keep_original found at final_dst another file than the one seen."""
 
 
 def complete_keep_original(run, written, src, final_dst, keep_dir, src_length, src_mtime_ns,
-                           dst_seen=False):
+                           dst_seen=False, dst_seen_as=None):
     """Modes 0/9: land a verified compressed copy and only THEN archive the original in
     OLD_TIFFs/. Returns None on success, else the error text (the original is left, or put
     back, in its place).
@@ -522,10 +527,12 @@ def complete_keep_original(run, written, src, final_dst, keep_dir, src_length, s
 
     The rename of 4 never replaces (tw.move_file_to_empty, audit round 42): for a .tif source
     the place was just vacated, for a .tiff source the plan saw final_dst empty -- unless it
-    saw a file there and --overwrite lets it go (`dst_seen`, owner's answer Q1(a)). For a .tiff
-    source final_dst is looked at again before 3, so the original is not moved for nothing
-    ("unknown" is "there"). Something there is an Appeared error: nothing replaced, the copy
-    goes, the original stays (or is put back)."""
+    saw a file there and --overwrite lets it go (`dst_seen`, owner's answer Q1(a)) -- and then
+    only while it is that file (`dst_seen_as`, its size and write time; audit round 50, round
+    42's m1), asked before 3 and again right before 4. For a .tiff source final_dst is looked at
+    again before 3, so the original is not moved for nothing ("unknown" is "there"). Something
+    there is an Appeared error: nothing replaced, the copy goes, the original stays (or is put
+    back). OLD_TIFFs that cannot be made is that file's error (round 50, A-3)."""
     if not os.path.exists(written):
         return f"compressed file missing: {written}"
     tmp = tw.new_temp_sibling_path(final_dst, run.run_id)
@@ -547,12 +554,22 @@ def complete_keep_original(run, written, src, final_dst, keep_dir, src_length, s
     replace = False
     if not tw.same_path(final_dst, src):
         if dst_seen:
-            replace = True          # what the plan saw there, with --overwrite
+            # what the plan saw there, with --overwrite -- and only while it is that file
+            # (audit round 50, round 42's m1)
+            if not tw.is_as_seen(final_dst, dst_seen_as):
+                tw.remove_quietly(tmp)
+                return Appeared(tw.DESTINATION_CHANGED)
+            replace = True
         elif tw.presence(final_dst) != "absent":
             tw.remove_quietly(tmp)
             return Appeared(tw.DESTINATION_APPEARED)
     was_read_only = tw.is_read_only(src)
-    os.makedirs(keep_dir, exist_ok=True)
+    # A folder that cannot be made (a FILE named OLD_TIFFs there) is this file's error, never the
+    # run's FATAL (audit round 50, A-3): the copy goes, the original stays.
+    failed = tw.make_output_folder(keep_dir)
+    if failed:
+        tw.remove_quietly(tmp)
+        return f"could not create OLD_TIFFs ({failed}) - original untouched"
     src_name = os.path.basename(src)
     backup = os.path.join(keep_dir, src_name)
     if os.path.exists(backup):
@@ -574,6 +591,9 @@ def complete_keep_original(run, written, src, final_dst, keep_dir, src_length, s
         return f"could not move the original to OLD_TIFFs: {e}"
     try:
         if replace:
+            if not tw.is_as_seen(final_dst, dst_seen_as):
+                # changed in the instant since the look above: nothing replaced
+                raise _DestinationChanged(tw.DESTINATION_CHANGED)
             tw.move_file_replacing(tmp, final_dst)
         else:
             tw.move_file_to_empty(tmp, final_dst)
@@ -582,6 +602,8 @@ def complete_keep_original(run, written, src, final_dst, keep_dir, src_length, s
             os.rename(backup, src)
             run.moved_originals.remove(track)
             tw.remove_quietly(tmp)
+            if isinstance(e, _DestinationChanged):
+                return Appeared(tw.DESTINATION_CHANGED)
             if isinstance(e, FileExistsError) and not replace:
                 return Appeared(tw.DESTINATION_APPEARED)
             return f"could not put the compressed file in place ({e}) - original restored"
@@ -683,6 +705,12 @@ class Job:
     # modes 0/9: the plan SAW something at final_dst (not the source) and --overwrite lets it
     # be replaced; else the landing never replaces (audit round 42, owner's answer Q1(a))
     dst_seen: bool = False
+    # ... and what it saw there, (size, write time): only that file is replaced (round 50,
+    # round 42's m1)
+    dst_seen_as: Optional[tuple] = None
+    # the plan looked and saw final_dst free (modes 0/9; mode 2's numbering; a collision
+    # rename): a file there at the worker's look is the P-2 ERROR, never SKIP (round 42's m6)
+    planned_free: bool = False
 
 
 @dataclass(frozen=True)
@@ -709,8 +737,10 @@ class JobResult:
     kept_copy: Optional[str] = None     # the source vanished before the in-place swap: the
                                         # compressed copy stays at this path (decision 42)
     # The worker SAW something at final_dst (not the source) and --overwrite lets it be
-    # replaced: only then may the staged file's landing replace it (audit round 42, Q1(a)).
+    # replaced: only then may the staged file's landing replace it (audit round 42, Q1(a)) --
+    # and only while it is still that file, (size, write time) as seen (round 50, 42's m1).
     dst_seen: bool = False
+    dst_seen_as: Optional[tuple] = None
 
 
 class ThumbWrite(NamedTuple):
@@ -838,6 +868,80 @@ def _keep_source_times(src, dst):
         return False
 
 
+ROUTE_IN_PLACE = "in place"
+ROUTE_OVER = "over an earlier output"
+ROUTE_EMPTY = "onto an empty place"
+ROUTE_STAGED = "staged"
+
+
+class _Route(NamedTuple):
+    """Where _compress_job writes (`write`), what it renames that file onto itself after the
+    gates (`lands_on`; None when the caller's thread lands it) and how (`how`)."""
+    write: str
+    lands_on: Optional[str]
+    how: str
+
+
+def _write_route(run, write_dst, final_dst, src, dst_seen):
+    """The ONE route choice of a write (audit round 50: E-1, E-4, A-1's no-staging variant; the
+    plan's P-3), for (write_dst, final_dst, src):
+
+      * in place -- the output takes its source's place (write_dst IS the source): magick writes
+        a temp sibling of it, swapped over it after every gate (move_file_replacing);
+      * over an earlier output -- --overwrite, and the worker SAW a file at final_dst
+        (`dst_seen`, from its one look: never from a second one, round 42's m5): a temp sibling
+        of final_dst, renamed over it only while it is still the file seen (round 42's m1);
+      * onto an empty place -- a copy mode without --staging-dir and nothing at final_dst when
+        the worker looked: a temp sibling of final_dst, landed with the rename that never
+        replaces (tw.move_file_to_empty); something there by then is the P-2 ERROR. Until round
+        50 magick wrote straight onto final_dst: a killed run left a broken file under the
+        photo's name that every later run skipped as "exists" (E-1), and two runs at once wrote
+        one file and both said OK (E-4);
+      * staged -- a --staging-dir, or modes 0/9's temp sibling the plan made: written where the
+        plan said, landed by the caller's thread.
+
+    No run writes, or removes, a file under a final name it did not land. A temp sibling carries
+    this run's id and is in run.temp_files (the stop clean-up; a killed run's is swept)."""
+    if tw.same_path(write_dst, src):
+        tmp = tw.new_temp_sibling_path(write_dst, run.run_id)
+        run.temp_files.add(tmp)
+        return _Route(tmp, write_dst, ROUTE_IN_PLACE)
+    if tw.same_path(write_dst, final_dst):
+        tmp = tw.new_temp_sibling_path(final_dst, run.run_id)
+        run.temp_files.add(tmp)
+        return _Route(tmp, final_dst, ROUTE_OVER if dst_seen else ROUTE_EMPTY)
+    return _Route(write_dst, None, ROUTE_STAGED)
+
+
+def _land_own_output(route, dst_seen_as, name):
+    """The worker lands its verified temp sibling on final_dst (the routes "over an earlier
+    output" and "onto an empty place"; the plan's P-3: a same-folder rename of the job's own
+    file). None, or the ERROR line -- the temp sibling is then removed and final_dst is as it
+    was."""
+    tmp, final = route.write, route.lands_on
+    if route.how == ROUTE_OVER:
+        # --overwrite replaces the file the worker saw, nothing else (round 42's m1)
+        if not tw.is_as_seen(final, dst_seen_as):
+            tw.remove_quietly(tmp)
+            return f"ERROR ({tw.DESTINATION_CHANGED}) | {name} | {final}"
+        try:
+            tw.move_file_replacing(tmp, final)
+        except OSError as e:
+            tw.remove_quietly(tmp)
+            return f"ERROR (replace failed) | {name} | {e} | {os.path.basename(final)} is as it was"
+        return None
+    try:
+        tw.move_file_to_empty(tmp, final)
+    except FileExistsError:
+        # another run or program saved a file there since the look (P-2): it stays
+        tw.remove_quietly(tmp)
+        return f"ERROR ({tw.DESTINATION_APPEARED}) | {name} | {final}"
+    except OSError as e:
+        tw.remove_quietly(tmp)
+        return f"ERROR (not landed) | {name} | {e} | nothing was written to {os.path.basename(final)}"
+    return None
+
+
 def process_job(run, t, load):
     """Compress one TIFF (`t`, a Job). Runs on a worker thread: it never logs or counts.
     Returns a JobResult.
@@ -872,11 +976,13 @@ def _compress_job(run, t, load, own):
     src_length = src_mtime_ns = None
 
     dst_seen = False
+    dst_seen_as = None
 
     def res(line, fd=False, **extra):
         return JobResult(result=line, name=name, src=src,
                          final_dst=final_dst if fd else None, src_length=src_length,
-                         src_mtime_ns=src_mtime_ns, dst_seen=dst_seen, **extra)
+                         src_mtime_ns=src_mtime_ns, dst_seen=dst_seen, dst_seen_as=dst_seen_as,
+                         **extra)
 
     # The source as it is before the first read by a tool (audit round 35): every swap over
     # it and every delete of it compares with this first (tw.source_state). Modes 0/9 planned
@@ -914,15 +1020,24 @@ def _compress_job(run, t, load, own):
         return res(skip_line)
 
     if not tw.same_path(final_dst, src):
-        # A destination that cannot be read is not "nothing there" (audit round 38): magick
-        # would write straight onto it, and a failed write then removes what it wrote.
+        # A destination that cannot be read is not "nothing there" (audit round 38).
         there = tw.presence(final_dst)
         if there == "unknown":
             return res(f"ERROR ({tw.UNREADABLE_DESTINATION}) | {name} | {final_dst}")
+        if there != "absent" and t.planned_free:
+            # The PLAN looked and saw the name free (modes 0/9, mode 2's numbering, a collision
+            # rename): another run or program took it since. The P-2 ERROR, never a SKIP with
+            # exit 0 -- a whole second run said "0 OK | 3 skipped", exit 0, with none of its
+            # photos in the output (audit round 50, round 42's m6).
+            return res(f"ERROR ({tw.DESTINATION_APPEARED}) | {name} | {final_dst}")
         if there != "absent" and not opt["overwrite"]:
             return res(f"SKIP (exists) | {name}")
-        # what the run saw: only this may be replaced, with --overwrite (audit round 42)
+        # What the run saw: only THIS file may be replaced, with --overwrite (audit round 42,
+        # owner's answer Q1(a)) -- its size and write time, compared right before the replacing
+        # rename (round 50, round 42's m1: a different photo saved there since stays).
         dst_seen = there != "absent"
+        if dst_seen:
+            dst_seen_as = tw.file_identity(final_dst)
 
     if opt["safe_mode"] and not t.safe_checked:
         pc = tw.tiff_page_count(src, timeout)
@@ -1028,8 +1143,21 @@ def _compress_job(run, t, load, own):
             if without_wins:
                 predictor_args = ["-define", "tiff:predictor=1"]
 
+    # Where this file is written, and what the worker lands itself (the one route choice).
+    route = _write_route(run, write_dst, final_dst, src, dst_seen)
+    # The output folder is made now, when a file is about to be written into it (audit round
+    # 50): until then the plan made the folder of EVERY planned file, and a second mode 3 run
+    # left an empty ZIP\ZIP\ for the files it then skipped (A-5); a folder that could not be
+    # made -- a FILE named ZIP there -- was FATAL for the whole run (A-3). A staged file's
+    # folder is made where it lands (_move_staged).
+    if route.lands_on and route.how == ROUTE_EMPTY:
+        failed = tw.make_output_folder(os.path.dirname(route.lands_on))
+        if failed:
+            return res(f"ERROR ({tw.CANNOT_CREATE_FOLDER}) | {name} | {failed}")
+
     # When the output overwrites the input the original is gone by the time the EXIF
     # restore runs: park the metadata in a temp MIE container first (also for a '%' name).
+    # Asked with the planned write_dst: the source itself for an in-place write.
     try:
         meta_backup = tw.backup_tiff_metadata(src, write_dst)
     except tw.ToolError:
@@ -1038,28 +1166,12 @@ def _compress_job(run, t, load, own):
     if meta_backup:
         own.append(meta_backup)
 
-    # An in-place write would destroy the only copy of the image if magick died mid-write:
-    # compress to a temp sibling, then replace the original with one same-volume rename,
-    # after the gates below. In every mode: mode 2 with --output-dir on the input root and
-    # mode 5 for a file already inside ZIP/ resolve final_dst == src too.
-    in_place_final = None
-    overwrite_final = None
-    if tw.same_path(write_dst, src):
-        in_place_final = write_dst
-        write_dst = tw.new_temp_sibling_path(write_dst, run.run_id)
-        run.temp_files.add(write_dst)
-    elif tw.same_path(write_dst, final_dst) and tw.presence(final_dst) != "absent":
-        # An earlier run's output at the destination (--overwrite, no staging) is never
-        # written over directly: magick failing on a damaged source deleted that good copy
-        # (audit round 35, F1-1-05). A temp sibling, the gates, then one rename.
-        overwrite_final = final_dst
-        write_dst = tw.new_temp_sibling_path(final_dst, run.run_id)
-        run.temp_files.add(write_dst)
+    write_dst = route.write
+    in_place_final = route.lands_on if route.how == ROUTE_IN_PLACE else None
     # A temp sibling or a staged file carries this run's id: it is this job's from here on,
-    # also half written. So is an output written straight to a destination where nothing
-    # is yet. (Nothing is written straight onto a destination that exists: see above.)
-    if not tw.same_path(write_dst, final_dst) or tw.presence(write_dst) == "absent":
-        own.append(write_dst)
+    # also half written. Nothing is ever written onto a final name (audit round 50), so `own`
+    # never holds a file this run did not make.
+    own.append(write_dst)
 
     no_thumb_note = ""
 
@@ -1088,8 +1200,6 @@ def _compress_job(run, t, load, own):
         if not os.path.exists(write_dst):
             tw.remove_quietly(meta_backup)
             return res(f"ERROR (magick reported success but wrote no file) | {name} | expected: {write_dst}", fd=True)
-    if write_dst not in own:
-        own.append(write_dst)
 
     # The written file must have the source's sample layout, page for page (page 0 on the
     # thumbnail path). The output is always this run's own file here.
@@ -1264,14 +1374,11 @@ def _compress_job(run, t, load, own):
                 # it could not be read: the swap went on, the line says so (audit round 38)
                 date_note += f" {tw.READ_ONLY_UNCHECKED}"
 
-    if overwrite_final:
-        # --overwrite of an earlier output: it is replaced only now, after the gates.
-        try:
-            tw.move_file_replacing(write_dst, overwrite_final)
-        except OSError as e:
-            tw.remove_quietly(write_dst)
-            return res(f"ERROR (replace failed) | {name} | {e} | "
-                       f"{os.path.basename(overwrite_final)} is as it was", fd=True)
+    if route.how in (ROUTE_OVER, ROUTE_EMPTY):
+        landed = _land_own_output(route, dst_seen_as, name)
+        if landed:
+            return res(landed, fd=True)
+        staging_name = os.path.basename(route.lands_on)     # the file now has its name
 
     can_delete = False
     integrity_failed = False
@@ -1482,10 +1589,14 @@ def _keep_original_job(run, f, final_dst, write_dst, pre_comp, comp_map):
         if there != "absent" and not overwrite:
             run.count(f"SKIP (exists) | {f.name}")
             return None
-        # only what the plan saw may be replaced, with --overwrite (audit round 42, Q1(a))
+        # only what the plan saw may be replaced, with --overwrite (audit round 42, Q1(a)):
+        # that file, by its size and write time (round 50, round 42's m1)
         dst_seen = there != "absent"
+        dst_seen_as = tw.file_identity(final_dst) if dst_seen else None
+        planned_free = not dst_seen
     else:
-        dst_seen = False
+        dst_seen = planned_free = False
+        dst_seen_as = None
 
     keep_dir = None
     src_length = src_mtime_ns = 0
@@ -1507,7 +1618,8 @@ def _keep_original_job(run, f, final_dst, write_dst, pre_comp, comp_map):
         src_mtime_ns = st.st_mtime_ns
     return Job(src=f.path, write_dst=write_dst, final_dst=final_dst, name=f.name,
                comp=comp, safe_checked=safe_checked, keep_dir=keep_dir,
-               src_length=src_length, src_mtime_ns=src_mtime_ns, dst_seen=dst_seen)
+               src_length=src_length, src_mtime_ns=src_mtime_ns, dst_seen=dst_seen,
+               dst_seen_as=dst_seen_as, planned_free=planned_free)
 
 
 def _warn_flat_output_in_the_input(run, files):
@@ -1572,16 +1684,16 @@ def _plan_jobs(run, files, comp_map):
                 continue
 
         # An over-long output path used to fail deep inside the worker with a bare "No such
-        # file or directory". Refused here, before any folder is created. An in-place write
-        # goes through a temp sibling: +26 characters.
-        final_len = len(final_dst) + (TEMP_SIBLING_CHARS if tw.same_path(final_dst, f.path) else 0)
+        # file or directory". Refused here, before anything is written. Every write lands
+        # through a temp sibling of final_dst (+26 characters): in place, over an earlier
+        # output, onto an empty place (audit round 50, E-1), modes 0/9 -- and a landing from a
+        # --staging-dir on another volume copies into one (round 50, A-4).
+        final_len = len(final_dst) + TEMP_SIBLING_CHARS
         if final_len > MAX_PATH_CHARS:
             run.count(f"ERROR (path too long: {final_len} chars, Windows allows {MAX_PATH_CHARS}) | {f.name} | {final_dst}")
             continue
-
-        final_dir = os.path.dirname(final_dst)
-        if not dry and final_dir.strip() and not os.path.isdir(final_dir):
-            os.makedirs(final_dir, exist_ok=True)
+        # The output folder is NOT made here (audit round 50, A-5): the worker makes it when a
+        # file is about to be written into it, the staging loop when one lands there.
 
         # A copy mode whose destination is ANOTHER source of this run: mode 2 with its output
         # in the input folder (a.tif in the root, a.tif in a subfolder), mode 5 with an
@@ -1600,9 +1712,13 @@ def _plan_jobs(run, files, comp_map):
             continue
 
         if mode == 2:
+            planned_free = (opt["duplicate_action"] == "Numbered" and not opt["overwrite"]
+                            and not tw.same_path(final_dst, f.path))
             final_dst = _flat_destination(run, plan, f, final_dst, used_names)
         else:
             final_dst = _claimed_destination(run, plan, f, final_dst, claimed)
+            # a collision rename looked at the disk for a free name
+            planned_free = bool(final_dst) and final_dst.lower() in plan.collision_notes
         if not final_dst:
             continue
 
@@ -1610,20 +1726,19 @@ def _plan_jobs(run, files, comp_map):
             if os.path.isfile(staging):
                 run.count(f"ERROR (StagingDir exists as a file) | {f.name} | {staging}")
                 continue
-            os.makedirs(staging, exist_ok=True)
+            # a staging folder that cannot be made is each file's ERROR, never FATAL (A-3)
+            failed = tw.make_output_folder(staging)
+            if failed:
+                run.count(f"ERROR (cannot create the staging folder) | {f.name} | {failed}")
+                continue
             write_dst = tw.join_path(staging, tw.staged_name(run.run_id, f.name))
         else:
             write_dst = final_dst
 
-        # The same length guard for the staged path (and for a final_dst a rename
-        # lengthened). Modes 0/9 always land through a temp sibling of final_dst, and so does a
-        # write onto a destination that exists (--overwrite without staging, audit round 35).
-        through_temp = tw.same_path(write_dst, f.path) or (
-            not dry and opt["overwrite"] and tw.same_path(write_dst, final_dst)
-            and os.path.exists(final_dst))
-        write_len = len(write_dst) + (TEMP_SIBLING_CHARS if through_temp else 0)
-        final_len2 = len(final_dst) + (TEMP_SIBLING_CHARS if (tw.same_path(final_dst, f.path)
-                                                               or mode in (0, 9)) else 0)
+        # The same length guard for the staged path and for a final_dst a rename lengthened:
+        # final_dst always with its temp sibling (above); a staged file is written as it is.
+        write_len = len(write_dst) + (0 if staging and not dry else TEMP_SIBLING_CHARS)
+        final_len2 = len(final_dst) + TEMP_SIBLING_CHARS
         if write_len > MAX_PATH_CHARS:
             run.count(f"ERROR (path too long: {write_len} chars, Windows allows {MAX_PATH_CHARS}) | {f.name} | {write_dst}")
             continue
@@ -1642,7 +1757,7 @@ def _plan_jobs(run, files, comp_map):
             plan.jobs.append(job)
         else:
             plan.jobs.append(Job(src=f.path, write_dst=write_dst, final_dst=final_dst,
-                                 name=f.name, comp=pre_comp))
+                                 name=f.name, comp=pre_comp, planned_free=planned_free))
     return plan
 
 
@@ -1764,10 +1879,21 @@ def _move_staged(run, group_tasks, group_dir, outcome):
             # landing itself, right before each rename onto the destination: a copy from a
             # staging folder on another volume takes seconds, and a comparison made only before
             # it let the old version land over a file saved during the copy (the review).
+            # Replaced: the own source, or what the worker SAW there with --overwrite (audit
+            # round 42, owner's answer Q1(a)) -- while it is still that file (round 50, round
+            # 42's m1: its size and write time, asked right before each rename). A file saved
+            # there since is never replaced.
+            over_seen = (not replaces and r is not None and r.dst_seen and bool(opt["overwrite"]))
+            may_replace = replaces or over_seen
             seen = {}
             recheck = None
-            if replaces or deletes_after:
-                def recheck(t=t, r=r, seen=seen):
+            if replaces or deletes_after or over_seen:
+                def recheck(t=t, r=r, seen=seen, over_seen=over_seen, dest_path=dest_path,
+                            asks_source=replaces or deletes_after):
+                    if over_seen and not tw.is_as_seen(dest_path, r.dst_seen_as):
+                        return tw.DESTINATION_CHANGED
+                    if not asks_source:
+                        return None
                     seen["state"] = tw.source_state(t.src, r.src_length if r else None,
                                                     r.src_mtime_ns if r else None)
                     return None if seen["state"] == "same" else "the source is not the file that was read"
@@ -1775,11 +1901,12 @@ def _move_staged(run, group_tasks, group_dir, outcome):
             # (owner's decision 9); a read-only original keeps the attribute (decision 6).
             was_read_only = replaces and tw.is_read_only(t.src)
             verify = True if (replaces or opt["mode"] == 8 or opt["delete_source"]) else None
-            # Replaced: the own source, or what the worker SAW there with --overwrite (audit
-            # round 42, owner's answer Q1(a)). A file saved there since is never replaced.
-            may_replace = replaces or (r is not None and r.dst_seen and bool(opt["overwrite"]))
-            failure = tw.land_staged_file(stage_path, dest_path, run.run_id,
-                                          replace=may_replace, verify=verify, recheck=recheck)
+            # The output folder is made when the first file lands in it (audit round 50: A-5;
+            # one that cannot be made is this file's ERROR, A-3).
+            failed = tw.make_output_folder(os.path.dirname(dest_path))
+            failure = (("error", f"{tw.CANNOT_CREATE_FOLDER}: {failed}") if failed else
+                       tw.land_staged_file(stage_path, dest_path, run.run_id,
+                                           replace=may_replace, verify=verify, recheck=recheck))
             if failure is None:
                 if was_read_only:
                     tw.set_read_only(dest_path)
@@ -1809,9 +1936,13 @@ def _move_staged(run, group_tasks, group_dir, outcome):
             elif kind == "size":
                 run.error(f"ERROR (size mismatch after move) | {dest_name} | what is there has "
                           f"another size than the file written: check it")
-            elif detail == tw.DESTINATION_APPEARED:
-                # audit round 42 (A-1): another program or run saved a file there meanwhile
-                run.error(f"ERROR ({tw.DESTINATION_APPEARED}) | {t.name} | {dest_path}")
+            elif detail in (tw.DESTINATION_APPEARED, tw.DESTINATION_CHANGED):
+                # audit round 42 (A-1): another program or run saved a file there meanwhile;
+                # round 50 (round 42's m1): not the file the worker saw there
+                run.error(f"ERROR ({detail}) | {t.name} | {dest_path}")
+            elif detail.startswith(tw.CANNOT_CREATE_FOLDER):
+                run.error(f"ERROR ({tw.CANNOT_CREATE_FOLDER}) | {t.name} | "
+                          f"{detail[len(tw.CANNOT_CREATE_FOLDER) + 2:]}")
             else:
                 # A failed move leaves the destination whole (one rename, or a copy to a temp
                 # sibling first): what is there is what was there.
@@ -1867,7 +1998,8 @@ def _archive_originals(run, group_tasks, outcome):
                 continue
             # the values the worker checked the source against (the plan's: modes 0/9)
             k_err = complete_keep_original(run, written, t.src, t.final_dst, t.keep_dir,
-                                           t.src_length, t.src_mtime_ns, dst_seen=t.dst_seen)
+                                           t.src_length, t.src_mtime_ns, dst_seen=t.dst_seen,
+                                           dst_seen_as=t.dst_seen_as)
             if k_err:
                 if not isinstance(k_err, KeptCopy):
                     tw.remove_quietly(written)
@@ -2021,7 +2153,7 @@ def _collect_files(run, mode, input_roots):
 def _default_mode8_staging(run, input_roots):
     """Mode 8 without -StagingDir: this run's own staging folder, created and registered
     for the cleanup. Returns it, or None when the user refuses it (asked only on an
-    interactive console; the refusal is logged here)."""
+    interactive console) or it cannot be made (audit round 50); the reason is logged here."""
     log = run.log
     # Same-volume staging makes the final move one rename. With several input roots
     # there is no single same-volume choice: the temp folder (the move then copies next
@@ -2048,9 +2180,13 @@ def _default_mode8_staging(run, input_roots):
         if answer.strip().lower().startswith("n"):
             log("Mode 8 aborted: no staging directory selected.", "ERROR")
             return None
+    failed = tw.make_output_folder(default_staging)
+    if failed:
+        # a logged refusal with exit 1, never a FATAL (audit round 50, A-3)
+        log(f"Mode 8 cannot create its staging folder ({failed}): nothing was written.", "ERROR")
+        return None
     staging = default_staging
     run.staging = staging
-    os.makedirs(staging, exist_ok=True)
     run.cleanup_dirs.append(staging)
     run.created_default_staging = True
     return staging
@@ -2164,8 +2300,9 @@ def run_modes(run, bound):
         if len(groups) > 1 or len(group_tasks) > 1:
             log("")
             log(f"-- Group: {group_dir} ({len(group_tasks)} file(s))")
-        if not dry and group_dir and not os.path.isdir(group_dir):
-            os.makedirs(group_dir, exist_ok=True)
+        # The group's folder is made when its first file is written (the worker) or lands (the
+        # staging loop): never here, for files that are then all skipped (audit round 50, A-5),
+        # and one that cannot be made is its files' ERROR, not a FATAL (A-3).
 
         outcome = _run_group(run, group_tasks, workers, plan.collision_notes)
         _move_staged(run, group_tasks, group_dir, outcome)

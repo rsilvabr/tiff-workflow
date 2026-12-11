@@ -1021,10 +1021,10 @@ class TestUndoOldTiffsResilience:
         (cam / "x.tif").write_bytes(b"COMPRESSED X")
         real_move = convert_tiff._safe_move
 
-        def move(src, dst):
+        def move(src, dst, **kw):
             if Path(src).suffix.lower() == ".tiff":
                 raise OSError("locked")
-            return real_move(src, dst)
+            return real_move(src, dst, **kw)
         monkeypatch.setattr(convert_tiff, "_safe_move", move)
         monkeypatch.setattr(convert_tiff, "step_folder", lambda cfg, *a, **k: cam)
         monkeypatch.setattr(convert_tiff, "RICH_AVAILABLE", False)
@@ -1068,7 +1068,7 @@ class TestSafeMoveNeverLosesBoth:
 
         monkeypatch.setattr(convert_tiff.tw, "move_file_replacing", boom)
         with pytest.raises(OSError):
-            _safe_move(src, dst)
+            _safe_move(src, dst, replace=True)
 
         assert dst.read_bytes() == b"old", "destination was destroyed by a move that failed"
         assert src.read_bytes() == b"new", "source was lost too"
@@ -1080,7 +1080,7 @@ class TestSafeMoveNeverLosesBoth:
         src.write_bytes(b"new")
         dst.write_bytes(b"old")
 
-        _safe_move(src, dst)
+        _safe_move(src, dst, replace=True)
 
         assert dst.read_bytes() == b"new"
         assert not src.exists()
@@ -1094,7 +1094,7 @@ class TestSafeMoveNeverLosesBoth:
         (dst / "keep_me.txt").write_text("important")
 
         with pytest.raises(IsADirectoryError):
-            _safe_move(src, dst)
+            _safe_move(src, dst, replace=True)
 
         assert (dst / "keep_me.txt").exists(), "rmtree erased a directory sharing the name"
         assert src.exists()

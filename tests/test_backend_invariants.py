@@ -914,7 +914,8 @@ class TestMagickArguments:
         job(compress_run("--mode", "1"), photo, write_dst=out, final_dst=out)
         call = tools.magick_calls[0]
         assert call[1] == str(photo), "the input must stay unescaped"
-        assert call[-1] == str(out).replace("%", "%%")
+        # written to its temp sibling (audit round 50), escaped like every output name
+        assert call[-1].startswith(str(out).replace("%", "%%") + "."), call[-1]
         assert call[call.index("-compress") + 1] == "zip"
 
     def test_the_source_layout_picks_the_type(self, tools, photo):

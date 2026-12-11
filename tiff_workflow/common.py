@@ -3285,10 +3285,54 @@ def move_file_replacing(src, dst):
 #: round 42, A-1; owner's answer Q1): nothing is replaced, the caller says it.
 DESTINATION_APPEARED = "the destination appeared during the run - not replaced"
 
+#: The error of a landing with --overwrite that found at the destination another file than the
+#: one the run SAW there (audit round 50, round 42's m1; owner's answer Q1(a): --overwrite replaces
+#: what the run saw, not whatever holds the name later): nothing is replaced.
+DESTINATION_CHANGED = "the destination changed during the run - not replaced"
+
 #: The error of a destination that cannot be read (tw.presence "unknown": access denied, a share
 #: that dropped): it is never taken for "nothing there", also with --overwrite -- nothing is
 #: written. compress since audit round 38, copy-exif since round 43 (A-2): one text.
 UNREADABLE_DESTINATION = "the destination cannot be read - nothing written"
+
+#: The error of a file whose output folder cannot be made (a FILE named ZIP or OLD_TIFFs there, a
+#: folder where a file can be made but not a subfolder): that file's ERROR, never the run's FATAL
+#: (audit round 50, A-3). Both backends say it.
+CANNOT_CREATE_FOLDER = "cannot create the output folder"
+
+
+def make_output_folder(path):
+    """Make the folder `path` (and its parents) when it is not there: None, or the error text
+    (audit round 50: A-3, one folder that cannot be made is its files' ERROR, never FATAL; A-5,
+    a folder is made when a file is about to be written into it, never for a file that is then
+    skipped)."""
+    if not path or not str(path).strip():
+        return None
+    try:
+        os.makedirs(path, exist_ok=True)
+    except OSError as e:
+        return str(e)
+    return None
+
+
+def file_identity(path):
+    """(size, write time in ns) of what is at `path` now, or None when it cannot be read: what a
+    run SAW at a destination that --overwrite lets it replace (audit round 50, round 42's m1).
+    is_as_seen compares it right before the replacing rename."""
+    try:
+        st = os.stat(path)
+    except (OSError, ValueError):
+        return None
+    return st.st_size, st.st_mtime_ns
+
+
+def is_as_seen(path, seen):
+    """Is what is at `path` still the file the run saw there (`seen`, file_identity's answer)?
+    False when it changed, is gone, cannot be read, or nothing was recorded: then a replacing
+    rename onto `path` does not run (DESTINATION_CHANGED). source_state's comparison."""
+    if not seen:
+        return False
+    return source_state(path, seen[0], seen[1]) == "same"
 
 
 def move_file_to_empty(src, dst):
@@ -3423,6 +3467,15 @@ def move_file_into_place(src, dst, run_id, *, replace, dst_is_temp=False, verify
     except OSError as e:
         if not _other_volume(e):
             return f"move failed: {e}"
+    if not replace and not dst_is_temp:
+        # Across volumes Windows answers a taken name with ERROR_NOT_SAME_DEVICE, not "exists":
+        # ask before copying, never a whole copy for a name that is taken (audit round 50, round
+        # 42's m2). The rename after the copy still decides; "unknown" is "there".
+        there = presence(dst)
+        if there == "unknown":
+            return f"move failed: {UNREADABLE_DESTINATION}"
+        if there != "absent":
+            return DESTINATION_APPEARED
     tmp = dst if dst_is_temp else new_temp_sibling_path(dst, run_id)
     try:
         size = os.stat(src).st_size

@@ -28,6 +28,32 @@ writes (it adds no history entry).
 
 ## The list, newest first
 
+### A killed copy-mode run left a broken file under the output's name -- every version before 3.4.0-dev16
+
+**What:** modes 1-7 without `--staging-dir` let ImageMagick write the output (`ZIP\X.tif`, or
+the file in `--output-dir`) under its final name, then copied the metadata into it and checked
+it there. A run killed in between -- a closed window, a crash, a power cut, Ctrl+C in a wizard
+before 3.4.0-dev9 -- left there a file cut short, or a whole image without its EXIF, XMP and
+IPTC; every later run skipped it as `SKIP (exists)`, exit 0. Two runs of a copy mode into the same
+output folder at once could also leave one file both had written. The original is never touched
+by these modes: only the copy is wrong. Since 3.4.0-dev16 the copy is written under a temporary
+name and renamed when it is checked.
+**Which files:** a complete output carries the toolkit's History entry; a broken one does not. In
+`cmd`, the TIFFs of an output folder without it:
+
+```
+exiftool -r -m -ext tif -ext tiff -if "$HistorySoftwareAgent !~ /tiff-workflow/" -p "$Directory/$FileName" "D:\Photos\roll\ZIP"
+```
+
+Tested on a mode 1 output of 3.4.0-dev16 (not listed), a file ImageMagick wrote without the
+metadata copy (listed) and a file cut short in the middle (listed, with `Warning: Bad IFD0
+directory`), in `cmd` (`!~` is "does not match"; `-m` makes a missing History an empty
+text, which does not match either). Point it at the `ZIP` folders (modes 1/3) or at your `--output-dir` (modes 2, 4-7):
+a TIFF of your own in that folder, never rewritten by the toolkit, is listed too. An output
+written before v2.8.0 has no History entry either.
+**What to do:** delete the listed copies and run the same mode again: the originals are where
+they were.
+
 ### copy-exif wrote the IPTC of the Photoshop block again, without its character set -- v2.9.1 to 3.4.0-dev13
 
 **What:** `copy-exif` copies a TIFF's own IPTC onto itself before the camera's tags (so a caption

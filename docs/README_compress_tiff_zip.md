@@ -346,18 +346,45 @@ the original must still be the file the run read (same size and date):
 A compressed copy that is gone before it could land is an error too (`ERROR (not landed) |
 <name> | the compressed file is gone before it could land: ...`), never an OK.
 
-With `--overwrite` in modes 1-7 without a staging folder, the earlier output at the destination
-is replaced only after the new file is written and checked: it is written to a temporary file
-beside it first. Until 3.4.0-dev1 it was written over directly, and a source ImageMagick could
-not read (a damaged file) left the destination deleted.
+### Nothing is written under the output's name (since 3.4.0-dev16)
+
+Every mode writes its file under a temporary name next to the output,
+`<name>.<8 hex>_<12 hex>.tif` (`ZIP\0014.tif.1a2b3c4d_0123456789ab.tif`), or into the staging
+folder, checks it there, and only then renames it to the output's name. Until 3.4.0-dev16 the
+copy modes (1-7) without `--staging-dir` let ImageMagick write `ZIP\0014.tif` itself: a run
+killed in the middle (a closed window, a crash, Ctrl+C in a wizard older than 3.4.0-dev9) left a
+broken or tagless `0014.tif` there, and every later run skipped it as `SKIP (exists)`
+([known issues](known_issues.md)). Now a killed run leaves only the temporary name, which the next
+run removes once it is an hour old (above), and compresses the file again.
+
+With `--overwrite` the earlier output at the destination is replaced only after the new file is
+written and checked (until 3.4.0-dev1 it was written over directly, and a source ImageMagick
+could not read left the destination deleted), and only while it is still the file the run saw
+there -- same size and date (since 3.4.0-dev16). Another photo saved there meanwhile stays:
+`ERROR (the destination changed during the run - not replaced) | <name> | <path>`, exit 1.
 
 A file saved at the destination while the run works -- another program, or a second run
-writing into the same flat output folder -- is never replaced (since 3.4.0-dev8): `ERROR (the
-destination appeared during the run - not replaced) | <name> | <path>`, exit 1. The other file
-stays as it was, the source in its place (nothing goes to `OLD_TIFFs`), and the compressed copy
-is dropped. `--overwrite` replaces what was at the destination when the run looked at it, never
-a file saved after that. (Until 3.4.0-dev8 it was replaced and the run said OK; the copy modes
-without `--staging-dir` still write straight to the output's name.)
+writing into the same output folder -- is never replaced (since 3.4.0-dev8; in the copy modes
+without `--staging-dir` since 3.4.0-dev16): `ERROR (the destination appeared during the run -
+not replaced) | <name> | <path>`, exit 1. The other file stays as it was, the source in its place
+(nothing goes to `OLD_TIFFs`), and the compressed copy is dropped. The same ERROR, not `SKIP
+(exists)`, when the name was free while the run planned it (modes 0/9, mode 2's numbering) and
+another run took it before this one got to the file (since 3.4.0-dev16: the SKIP exited 0 with
+none of that run's files written). Until 3.4.0-dev8 it was replaced and the run said OK; two runs
+of a copy mode into one folder without `--staging-dir` wrote the same file, damaged, and both said
+OK until 3.4.0-dev16.
+
+An output folder (`ZIP\`, the mode's export folders, `OLD_TIFFs\`) is made when the first file is
+written into it, not for every file the run plans: a second mode 3 run over the same tree left an
+empty `ZIP\ZIP\` in each folder until 3.4.0-dev16. A folder that cannot be made -- a FILE named
+`ZIP` or `OLD_TIFFs` there -- is the error of that folder's files, and the run goes on with the
+others: `ERROR (cannot create the output folder) | <name> | <reason>` (modes 0/9: `ERROR (keep
+original) | <name> | could not create OLD_TIFFs (<reason>) - original untouched`). Until
+3.4.0-dev16 it was `FATAL (unhandled error)` and the run stopped there, every run.
+
+The path of every output is counted with its 26-character temporary name: a destination longer
+than 233 characters is `ERROR (path too long: N chars, Windows allows 259)` before anything is
+written (since 3.4.0-dev16, also for a landing from a `--staging-dir`).
 
 A destination that exists but cannot be read (access denied) is never written over, with or
 without `--overwrite`: `ERROR (the destination cannot be read - nothing written) | <name> |

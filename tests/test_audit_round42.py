@@ -269,7 +269,10 @@ class TestKeepOriginal:
         """The control: --overwrite with the file there when the run planned it (Q1(a))."""
         d, src, written, final, st = self._setup(tmp_path)
         final.write_bytes(b"AN EARLIER COPY")
-        assert self._keep(d, src, written, final, st, dst_seen=True) is None
+        # what the plan saw: the file, by size and write time (audit round 50, round 42's m1)
+        seen = ({"dst_seen_as": tw.file_identity(str(final))}
+                if hasattr(tw, "file_identity") else {})
+        assert self._keep(d, src, written, final, st, dst_seen=True, **seen) is None
         assert final.read_bytes() == b"COMPRESSED"
         assert (d / "OLD_TIFFs" / src.name).read_bytes() == b"ORIGINAL"
 

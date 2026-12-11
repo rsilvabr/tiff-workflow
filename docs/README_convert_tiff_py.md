@@ -173,6 +173,12 @@ Delete OLD_TIFFs uses (option 6), and one of three things happens:
   Nothing moves; the run ends with how many were kept: compare the two and keep the one you want,
   by hand.
 
+The original takes the place only while that place still holds what Restore saw (since
+3.4.0-dev16): a file saved there after the comparison is `KEPT (it changed after it was
+compared - not replaced)`, and a file saved in a place Restore found empty is `FAILED: ... the
+destination appeared during the run - not replaced`, the backup left in OLD_TIFFs. Until then the
+original was renamed over either.
+
 The comparison reads every page of both files: on a big folder Restore with Overwrite takes a
 while.
 

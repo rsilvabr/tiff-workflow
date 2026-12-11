@@ -10,6 +10,25 @@ the [GitHub Releases page](https://github.com/rsilvabr/tiff-workflow/releases).
 
 ---
 
+## v3.4.0-dev16
+
+Development version, not published (tag only). Audit round 50: the copy modes write through a temp sibling.
+
+- **Modes 1-7 never write under the output's final name**: without `--staging-dir` ImageMagick wrote `ZIP\X.tif` itself, so a killed run (or Ctrl+C in an older wizard) left a broken or tagless `X.tif` there that every later run skipped as "exists", exit 0; two runs into one folder wrote the same file and both said OK. The file is written as `X.tif.<run id>_<hex>.tif`, checked, and only then renamed to `X.tif` -- a rename that never replaces: a file another run saved there meanwhile stays, and this run says `ERROR (the destination appeared during the run - not replaced)`, exit 1. To find the broken copies an earlier killed run left: [known_issues.md](known_issues.md)
+- **`--overwrite` replaces the file the run saw at the destination, nothing else**: a different photo saved there before the landing stays (`ERROR (the destination changed during the run - not replaced)`), in every mode and in copy-exif
+- **A folder that cannot be made is that file's ERROR, not FATAL**: a FILE named `ZIP` or `OLD_TIFFs` in one folder ended the whole run there, every run (`ERROR (cannot create the output folder)` / `ERROR (keep original) ... could not create OLD_TIFFs`; copy-exif too)
+- **No more empty `ZIP\ZIP\`**: the output folder is made when a file is written into it, not for every planned file -- a second mode 3 run left an empty `ZIP\ZIP\` in each folder
+- **The path-length check counts the temp name (+26 characters) for every write**, also for a landing from a `--staging-dir`: a destination of 234-259 characters is refused before anything is written (the longest TIFF path of the owner's library is 140)
+- A name the plan saw free and taken by another run before this one's worker looked is the same ERROR (exit 1), no longer `SKIP (exists)` with exit 0; across drives a taken name is seen before the file is copied
+- **Restore OLD_TIFFs never replaces a file saved in the photo's place while it runs** (a place it saw empty; or a file it compared and that changed before the rename): `FAILED` / `KEPT`, both files as they are
+
+For the release notes:
+- Copy modes (1-7) write through a temporary name: a killed run never leaves a broken file under the photo's name, and two runs into one folder never mix their files
+- `--overwrite` replaces only the file that was there when the run looked
+- A `ZIP` or `OLD_TIFFs` that cannot be made fails its folder's files, not the whole run; no empty `ZIP\ZIP\`
+
+---
+
 ## v3.4.0-dev15
 
 Development version, not published (tag only). Audit round 49: leftovers.

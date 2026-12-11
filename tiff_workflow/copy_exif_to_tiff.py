@@ -168,13 +168,16 @@ class PairResult(NamedTuple):
     reads it). A staged ZIP lands over its TIFF only while the TIFF is still that file
     (tw.source_state, audit round 35), and gets that write time. `dst_seen`: the worker saw a
     file at the destination in another folder (--output-dir) and --overwrite lets it go: only
-    then may the staged ZIP replace what is there (audit round 43, owner's answer Q1(a))."""
+    then may the staged ZIP replace what is there (audit round 43, owner's answer Q1(a)) -- and
+    only while it is that file: `dst_seen_as`, its (size, write time) at the look (audit round
+    50, round 42's m1)."""
     line: str
     multi: Optional[str] = None
     staged: Optional[str] = None
     src_length: Optional[int] = None
     src_mtime_ns: Optional[int] = None
     dst_seen: bool = False
+    dst_seen_as: Optional[tuple] = None
 
 
 def find_jpeg_pair(run, tif, jpg_index):
@@ -461,6 +464,7 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
     # --overwrite (audit round 43, A-1's copy-exif path; owner's answer Q1(a)). Everything else
     # lands with the rename that never replaces (tw.move_file_to_empty).
     dst_seen = False
+    dst_seen_as = None      # what was seen there: (size, write time) (audit round 50, 42's m1)
     src_dir = tw.full_path(os.path.dirname(tiff)).rstrip("\\/")
     if final_dir and final_dir.lower() != src_dir.lower():
         dest_tiff = tw.join_path(final_dir, p.dest_name)
@@ -472,9 +476,15 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
         if there != "absent" and not opt["overwrite"]:
             return PairResult(f"SKIP (exists in OutputDir) | {name}")
         dst_seen = there != "absent"
+        if dst_seen:
+            dst_seen_as = tw.file_identity(dest_tiff)
+        # the folder, made when a file is about to be written into it: one that cannot be made
+        # is this file's ERROR (audit round 50, A-3)
+        failed = tw.make_output_folder(final_dir)
+        if failed:
+            return PairResult(f"ERROR ({tw.CANNOT_CREATE_FOLDER}) | {name} | {failed}")
         copy_tmp = tw.new_temp_sibling_path(dest_tiff, run.run_id)
         try:
-            os.makedirs(final_dir, exist_ok=True)
             own.append(copy_tmp)
             shutil.copy2(tiff, copy_tmp)
             tiff_target = copy_tmp
@@ -492,11 +502,15 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
         line (the copy is dropped; what was at the destination is as it was). It replaces only
         what the worker saw there with --overwrite (`dst_seen`); a file saved there since --
         another program, another run into the same folder -- stays, and the line says so
-        (audit round 43; until then os.replace took it with an OK)."""
+        (audit round 43; until then os.replace took it with an OK). With --overwrite, the file
+        seen only while it is that file (audit round 50, round 42's m1)."""
         if not tiff_copied:
             return None
         try:
             if dst_seen:
+                if not tw.is_as_seen(dest_tiff, dst_seen_as):
+                    tw.remove_quietly(copy_tmp)
+                    return f"ERROR ({tw.DESTINATION_CHANGED}) | {name} | {dest_tiff}"
                 tw.move_file_replacing(copy_tmp, dest_tiff)
             else:
                 tw.move_file_to_empty(copy_tmp, dest_tiff)
@@ -589,6 +603,8 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
         if there != "absent" and not opt["overwrite"]:
             return PairResult(f"OK+SKIP-ZIP (exists) | {name}{raw_suffix}")
         dst_seen = there != "absent"
+        if dst_seen:
+            dst_seen_as = tw.file_identity(final_dst)
 
     # The staged file is registered for the move ONLY after every gate has passed: a staged
     # ZIP whose metadata restore failed was once moved ON TOP of the EXIF-bearing original.
@@ -606,7 +622,8 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
     drop_copy()
     head = "WARN (heuristic JPEG match)" if heur else "OK+ZIP"
     return PairResult(f"{head} | {name} <= {jpeg_name}{heur_suffix}{raw_suffix}", staged=staging_name,
-                      src_length=read_length, src_mtime_ns=read_mtime_ns, dst_seen=dst_seen)
+                      src_length=read_length, src_mtime_ns=read_mtime_ns, dst_seen=dst_seen,
+                      dst_seen_as=dst_seen_as)
 
 
 def _dest_name(run, tif, final_dir):
@@ -635,9 +652,10 @@ def _move_staged(run, group_files, staging_map, dest_names, write_dir, final_dir
     staged ZIP that does not land takes its OK/WARN back (audit round 34). `read_state`:
     {TIFF path, lower case: (size, write time) of the TIFF as the ZIP step read it}
     (PairResult): in place the ZIP lands only while the TIFF is still that file, and the
-    landed ZIP gets that write time (audit round 35). `seen_dst`: {TIFF path, lower case: True
-    when its worker saw a file at the destination in another folder} (PairResult.dst_seen):
-    with --overwrite only that may be replaced (audit round 43)."""
+    landed ZIP gets that write time (audit round 35). `seen_dst`: {TIFF path, lower case:
+    (True when its worker saw a file at the destination in another folder, that file's (size,
+    write time))} (PairResult.dst_seen, dst_seen_as): with --overwrite only that file may be
+    replaced (audit rounds 43, 50)."""
     counted = counted or {}
     read_state = read_state or {}
     seen_dst = seen_dst or {}
@@ -668,21 +686,28 @@ def _move_staged(run, group_files, staging_map, dest_names, write_dir, final_dir
         # a TIFF that vanished stays where it is (owner's decision 42). Asked by the landing
         # itself, right before each rename onto the TIFF (also after the copy from a staging
         # folder on another drive, which takes seconds: the review of that round).
+        # Replaced: the TIFF itself (in place), or what the worker SAW at the destination with
+        # --overwrite (audit round 43, owner's answer Q1(a)) -- while it is still that file (audit
+        # round 50, round 42's m1: size and write time, asked right before each rename). A file
+        # saved there since -- another program, another run into the same --output-dir -- is
+        # never replaced.
+        was_seen, seen_as = seen_dst.get(tif.path.lower(), (False, None))
+        over_seen = not in_place and bool(was_seen) and bool(opt["overwrite"])
         seen = {}
         recheck = None
         if in_place:
             def recheck(path=tif.path, length=length, mtime_ns=mtime_ns, seen=seen):
                 seen["state"] = tw.source_state(path, length, mtime_ns)
                 return None if seen["state"] == "same" else "the TIFF is not the file that was read"
+        elif over_seen:
+            def recheck(dest_path=dest_path, seen_as=seen_as):
+                return None if tw.is_as_seen(dest_path, seen_as) else tw.DESTINATION_CHANGED
         # A read-only TIFF keeps the attribute (owner's decision 6): swap, date, attribute.
         was_read_only = in_place and tw.is_read_only(tif.path)
         # Never a copy straight onto the photo's name (a --staging-dir on another drive):
         # copied next to it, its bytes compared when it replaces the TIFF (owner's decision 9),
         # then swapped with one rename.
-        # Replaced: the TIFF itself (in place), or what the worker SAW at the destination with
-        # --overwrite (audit round 43, owner's answer Q1(a)). A file saved there since -- another
-        # program, another run into the same --output-dir -- is never replaced.
-        may_replace = in_place or (bool(seen_dst.get(tif.path.lower())) and bool(opt["overwrite"]))
+        may_replace = in_place or over_seen
         failure = tw.land_staged_file(stage_path, dest_path, run.run_id, replace=may_replace,
                                       verify=True if in_place else None, recheck=recheck)
         state = seen.get("state", "same")
@@ -725,9 +750,10 @@ def _move_staged(run, group_files, staging_map, dest_names, write_dir, final_dir
                 what = "EXIF copied, the TIFF stays uncompressed"
             else:
                 what = f"nothing written to {final_dir}, the source is as it was"
-            if failure == ("error", tw.DESTINATION_APPEARED):
-                # audit round 43 (A-1): another program or run saved a file there meanwhile
-                run.error(f"ERROR ({tw.DESTINATION_APPEARED}) | {tif.name} | {dest_path}")
+            if failure in (("error", tw.DESTINATION_APPEARED), ("error", tw.DESTINATION_CHANGED)):
+                # audit round 43 (A-1): another program or run saved a file there meanwhile;
+                # round 50 (round 42's m1): not the file the worker saw there
+                run.error(f"ERROR ({failure[1]}) | {tif.name} | {dest_path}")
             else:
                 detail = f": {failure[1]}" if failure[0] == "error" else ""
                 run.error(f"ERROR (move failed) | {tif.name}{detail} | {what}")
@@ -790,10 +816,17 @@ def process_folder(run, root):
         if not opt["dry_run"]:
             if write_dir not in run.cleanup_dirs:
                 run.cleanup_dirs.append(write_dir)
+            # A folder that cannot be made is the ERROR of each file of the group, never the
+            # run's FATAL: the other groups go on (audit round 50, A-3).
+            failed = None
             if opt["compress_zip"] and opt["staging_dir"]:
-                os.makedirs(opt["staging_dir"], exist_ok=True)
-            if opt["compress_zip"] and opt["output_dir"]:
-                os.makedirs(opt["output_dir"], exist_ok=True)
+                failed = tw.make_output_folder(opt["staging_dir"])
+            if not failed and opt["compress_zip"] and opt["output_dir"]:
+                failed = tw.make_output_folder(opt["output_dir"])
+            if failed:
+                for f in group_files:
+                    run.count(f"ERROR ({tw.CANNOT_CREATE_FOLDER}) | {f.name} | {failed}")
+                continue
 
         dest_names = {}
         pairs = []
@@ -843,7 +876,7 @@ def process_folder(run, root):
                 staging_map[p.tiff.lower()] = result.staged
                 counted[p.tiff.lower()] = result.line
                 read_state[p.tiff.lower()] = (result.src_length, result.src_mtime_ns)
-                seen_dst[p.tiff.lower()] = result.dst_seen
+                seen_dst[p.tiff.lower()] = (result.dst_seen, result.dst_seen_as)
             line = result.line
             if tw.result_kind(line) is tw.Kind.ERROR:
                 line += tw.set_aside_note(run.swept, p.tiff)

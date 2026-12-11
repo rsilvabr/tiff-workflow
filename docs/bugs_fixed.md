@@ -12,6 +12,88 @@ This document tracks critical and significant bug fixes applied to the TIFF Work
 > that way now. Rounds 8-14 shipped after v2.2 and make up **v2.3**. Rounds 15-16 make up **v2.4**,
 > rounds 17-22 **v2.5**.
 
+## v3.4.0-dev16 - Audit round 50: the copy modes write through a temp sibling
+
+The tenth round of the fixes for the audit of 2026-12-10, from the plan
+`261211_Fable_plan_audit-fixes.md`, round 50 (E-1, E-4, A-1's no-staging variant, A-3, A-4, A-5),
+round 42's checker m1, m2, m5 and m6, and round 44's m4 with its coder's open item e. Every new
+test that is not a guard fails on dev15 (`tests/test_audit_round50.py`).
+
+### HIGH - the copy modes wrote under the output's final name (E-1, E-4, A-1)
+**Issue:** modes 1-7 without `--staging-dir` let ImageMagick write `ZIP\X.tif` itself, then ran
+the metadata copy and the gates on it there. A run killed in between left a broken or tagless
+`X.tif` that every later run skipped as `SKIP (exists)`, exit 0. Two runs into one output folder
+wrote the same file and both said OK, and a run whose gate failed removed "its" output -- the
+other run's file. `--overwrite` decided "an earlier output" from a second look.
+- **Fix:** ONE route choice, `_write_route`: in place (the source's temp sibling, swapped after
+  the gates), over an earlier output (a temp sibling, then the replacing rename only while the
+  file there is the one the run saw), onto an empty place (a temp sibling, then
+  `tw.move_file_to_empty`: a name taken meanwhile is `ERROR (the destination appeared during the
+  run - not replaced)`, exit 1), staged (the caller lands it). The route comes from the worker's
+  one look (round 42's m5). The worker lands its own temp sibling, a same-folder rename (the
+  plan's P-3). `own` holds only this run's temp; nothing is written or removed under a final name
+  the run did not land. A killed run leaves `ZIP\X.tif.<id>_<hex>.tif`, which the sweep removes
+  after an hour (its shape was already swept).
+- **Files:** `tiff_workflow/compress_tiff_zip.py`, `tests/test_backend_invariants.py`,
+  `tests/test_audit_round50.py`.
+
+### MEDIUM - `--overwrite` replaced whatever held the name (round 42's m1)
+**Issue:** a name the run SAW taken could be replaced by the landing, whatever file held it by
+then: another photo saved there between the look and the rename was lost (direct route, staging,
+modes 0/9, copy-exif `--output-dir` with and without `--compress-zip`).
+- **Fix:** the look records the file's size and write time (`tw.file_identity`; `Job`/`JobResult`
+  /`PairResult.dst_seen_as`); right before the replacing rename `tw.is_as_seen` asks again, and
+  anything else -- changed, gone, unreadable -- is `ERROR (the destination changed during the run
+  - not replaced)`, the file as it is. In modes 0/9 the check runs before the original moves and
+  again at step 4 (`complete_keep_original(..., dst_seen_as=)`); in a staging loop it is part of
+  the landing's `recheck`, so it is asked right before each rename.
+- **Files:** `tiff_workflow/common.py`, `tiff_workflow/compress_tiff_zip.py`,
+  `tiff_workflow/copy_exif_to_tiff.py`, `tests/test_audit_round42.py`, `tests/test_audit_round50.py`.
+
+### MEDIUM - a folder that could not be made was FATAL for the whole run (A-3, A-5)
+**Issue:** a FILE named `ZIP` or `OLD_TIFFs` in one folder ended every run there with `FATAL
+(unhandled error)` (compress's plan and group, copy-exif's group); and the plan made the output
+folder of every planned file, so a second mode 3 run left an empty `ZIP\ZIP\` in each folder.
+- **Fix:** `tw.make_output_folder` (the error text or None); a folder is made when a file is about
+  to be written or land in it (the worker, `complete_keep_original`, the staging loops, mode 8's
+  staging folder). One that cannot be made is that file's `ERROR (cannot create the output
+  folder)` (modes 0/9: `ERROR (keep original) | ... could not create OLD_TIFFs ... - original
+  untouched`), exit 1, and the run goes on.
+- **Files:** `tiff_workflow/common.py`, `tiff_workflow/compress_tiff_zip.py`,
+  `tiff_workflow/copy_exif_to_tiff.py`, `tests/test_audit_round50.py`.
+
+### MEDIUM - a name the plan saw free and taken at the worker's look was SKIP (round 42's m6)
+**Issue:** modes 0/9 and mode 2's numbering choose a name the plan saw free; another run that
+took it before this run's worker got there made the file `SKIP (exists)`, exit 0 -- a whole
+second run could end "0 OK | N skipped" with nothing written.
+- **Fix:** `Job.planned_free`; such a name taken at the look is the P-2 ERROR, exit 1.
+- **Files:** `tiff_workflow/compress_tiff_zip.py`, `tests/test_audit_round50.py`.
+
+### LOW - the path-length guard did not count the temp sibling (A-4)
+**Issue:** every write now lands through a 26-character temp sibling of its destination, and so
+did a landing from a `--staging-dir` on another volume; a destination of 234-259 characters
+passed the plan and failed in the middle of the run.
+- **Fix:** the plan counts `len(final) + TEMP_SIBLING_CHARS` for every destination, and a write
+  path without staging likewise. (The owner's library: 1509 TIFFs, longest path 140.)
+- **Files:** `tiff_workflow/compress_tiff_zip.py`, `tests/test_audit_round50.py`.
+
+### LOW - across volumes the whole file was copied before a taken name was seen (round 42's m2)
+**Issue:** `move_file_into_place(replace=False)`: the first rename across volumes answers "other
+device", not "exists"; the file was copied (and MD5-read) before the last rename refused.
+- **Fix:** before the copy, `tw.presence(dst)`: taken -> `DESTINATION_APPEARED`, unreadable ->
+  `UNREADABLE_DESTINATION`, nothing copied.
+- **Files:** `tiff_workflow/common.py`, `tests/test_audit_round50.py`.
+
+### LOW - Restore OLD_TIFFs renamed over a file saved meanwhile (round 44's m4, open item e)
+**Issue:** the MOVED branch (a place Restore saw empty) renamed the original with replace; the
+OVERWRITE branch replaced the file it had compared even when it changed after the verdict.
+- **Fix:** `_safe_move(..., replace=, recheck=)`. MOVED never replaces (`FAILED: ... the
+  destination appeared during the run - not replaced`, the backup stays); OVERWRITE replaces only
+  while both files have the size and date they had when judged, asked right before the rename
+  (`KEPT (it changed after it was compared - not replaced)`).
+- **Files:** `tiff_workflow/wizard.py`, `tests/test_regression_classes.py`,
+  `tests/test_audit_round50.py`.
+
 ## v3.4.0-dev15 - Audit round 49: leftovers
 
 The ninth round of the fixes for the audit of 2026-12-10, from the plan
