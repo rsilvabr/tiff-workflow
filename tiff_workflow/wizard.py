@@ -2758,10 +2758,11 @@ def run_undo_old_tiffs(cfg: "ConfigManager") -> bool:
 
     def _overwrite_verdict(src: Path, dest: Path) -> Optional[str]:
         """The label of a replacing restore of `src` onto the file `dest`, or None after saying
-        why `dest` is kept: the purge's gate (_compare_tiff_metadata, read as _purge_verdict
-        reads it). Verified -> OVERWRITE; the copy lost something to this backup -> OVERWRITE
-        (its copy had lost metadata); anything else -- pixels, data the backup has not, a read
-        that failed -- KEPT. A pair that changed while it was compared is kept too."""
+        why `dest` is kept: the purge's gate (_compare_tiff_metadata). Verified -> OVERWRITE;
+        every difference a loss to this backup (_only_losses) -> OVERWRITE (its copy had lost
+        metadata); anything else -- pixels, a value changed, data the backup has not, a loss
+        AND an edit (audit round 44, fix pass B-1), a read that failed -- KEPT. A pair that
+        changed while it was compared is kept too."""
         nonlocal differs
         before = (_size_and_time(src), _size_and_time(dest))
         try:
@@ -2770,7 +2771,7 @@ def run_undo_old_tiffs(cfg: "ConfigManager") -> bool:
             match, detail = False, f"the gate could not run ({tw.one_line(str(e))[:200]})"
         if match:
             label: Optional[str] = "OVERWRITE"
-        elif _lost_something(detail):
+        elif _only_losses(detail):
             label = "OVERWRITE (its copy had lost metadata)"
         else:
             label = None
@@ -2778,7 +2779,16 @@ def run_undo_old_tiffs(cfg: "ConfigManager") -> bool:
             label, detail = None, "it changed while it was compared"
         if label is None:
             differs += 1
-            _say(f"  KEPT (differs from its backup: {detail}): {dest.name}", "yellow")
+            if _lost_something(detail):
+                assert isinstance(detail, _Mismatch)
+                lost = [s for s in detail.differences if _is_loss(s)]
+                edits = [s for s in detail.differences if not _is_loss(s)]
+                more = f"; +{len(edits) - 1} more" if len(edits) > 1 else ""
+                why = (f"its copy lost metadata ({lost[0]}) but was also edited "
+                       f"({edits[0]}{more}): compare the two")
+                _say(f"  KEPT ({why}): {dest.name}", "yellow")
+            else:
+                _say(f"  KEPT (differs from its backup: {detail}): {dest.name}", "yellow")
         return label
 
     for od in old_dirs:
@@ -3051,33 +3061,55 @@ _DIFFERS = ("its copy differs from this backup without having lost anything to i
 #: what ImageMagick adds to one, its SubfileType. A removed thumbnail page that holds anything
 #: else is a loss.
 _THUMBNAIL_PAGE_OWN = tw.STRUCTURAL_TAGS | tw.THUMBNAIL_PAGE_MAY_CHANGE | {254}
-#: The sentence of tw.tiff_metadata_diff that loses the source's History entries.
-_HISTORY_NOT_KEPT = "XMP-xmpMM:History: the source's entries are not all kept"
 
 
 def _is_loss(sentence: str) -> bool:
-    """A sentence of the metadata gate that says the copy LOST something the backup holds."""
-    return sentence.endswith(" lost") or sentence == _HISTORY_NOT_KEPT
+    """A sentence of the metadata gate that says the copy LOST something the backup holds: a
+    tw.Lost, made so where the sentence is made (tw.tiff_metadata_diff,
+    _removed_thumbnail_losses). Never read from the text (audit round 44, fix pass B-2: a title
+    edited to "Paradise lost" read as a loss, and Restore replaced the edit)."""
+    return isinstance(sentence, tw.Lost)
+
+
+class _Mismatch(str):
+    """A METADATA_MISMATCH verdict (_metadata_refusal) with the differences behind it, a loss
+    first, each with its kind: what _lost_something and _only_losses read (audit round 44, fix
+    pass). The text is the verdict as it was; any other refusal, or a text a caller rebuilt,
+    is a plain str and names no loss -- the purge then says _DIFFERS (the backup stays either
+    way) and Restore keeps the file."""
+
+    differences: Tuple[str, ...]
+
+    def __new__(cls, text: str, differences) -> "_Mismatch":
+        self = super().__new__(cls, text)
+        self.differences = tuple(differences)
+        return self
 
 
 def _metadata_refusal(diff: List[str]) -> str:
     """The verdict of a metadata gate that found `diff`: METADATA_UNREADABLE when a reader
-    could not read, else METADATA_MISMATCH (<first difference>; +N more), a loss first --
-    _lost_something reads it back."""
+    could not read, else METADATA_MISMATCH (<first difference>; +N more), a loss first -- a
+    _Mismatch, which carries the list."""
     if diff[0].startswith(("the tags cannot be read", "the metadata cannot be read")):
         return f"METADATA_UNREADABLE ({diff[0]}) -- refusing purge"
     diff = sorted(diff, key=lambda s: not _is_loss(s))
     more = f"; +{len(diff) - 1} more" if len(diff) > 1 else ""
-    return f"{_METADATA_MISMATCH} ({diff[0]}{more})"
+    return _Mismatch(f"{_METADATA_MISMATCH} ({diff[0]}{more})", diff)
 
 
 def _lost_something(detail: str) -> bool:
-    """True when a METADATA_MISMATCH verdict (_metadata_refusal) names a loss: its first
-    difference, where a loss is put, is one."""
-    head = f"{_METADATA_MISMATCH} ("
-    if not detail.startswith(head) or not detail.endswith(")"):
-        return False
-    return _is_loss(re.sub(r"; \+\d+ more$", "", detail[len(head):-1]))
+    """True when a verdict of the gate (_metadata_refusal) holds a loss -- the purge's
+    "keep the backup (docs/known_issues.md)"."""
+    return isinstance(detail, _Mismatch) and any(map(_is_loss, detail.differences))
+
+
+def _only_losses(detail: str) -> bool:
+    """True when EVERY difference of a verdict of the gate is a loss: the copy is the backup
+    minus something, edited in no other way -- the one mismatch Restore with Overwrite replaces
+    (owner's answer Q2; audit round 44, fix pass B-1: a loss ahead of an edit let Restore
+    replace the edit)."""
+    return (isinstance(detail, _Mismatch) and bool(detail.differences)
+            and all(map(_is_loss, detail.differences)))
 
 
 def _copy_additions(old_path: Path, new_path: Path, pairs, timeout) -> List[str]:
@@ -3116,7 +3148,7 @@ def _removed_thumbnail_losses(old_path: Path, pages) -> List[str]:
     not _THUMBNAIL_PAGE_OWN: what removing them lost (checker M-1). Raises when tiffraw cannot
     read the backup."""
     s = tw.tiffraw.read_structure(str(old_path))
-    return [f"page {i} (a thumbnail page the copy does not have): tag {code} lost"
+    return [tw.Lost(f"page {i} (a thumbnail page the copy does not have): tag {code} lost")
             for i in pages for code in sorted(s.pages[i].tags) if code not in _THUMBNAIL_PAGE_OWN]
 
 
@@ -3164,10 +3196,16 @@ def _metadata_gate(old_path: Path, new_path: Path, pairs, thumb_page: bool) -> T
         diff = tw.tiff_metadata_diff(str(old_path), str(new_path), thumb_page=thumb_page,
                                      may_change=tw.PADDED_MAY_CHANGE if padded else frozenset(),
                                      timeout=timeout)
-        if not diff:
-            diff = _copy_additions(old_path, new_path, pairs, timeout)
     except Exception as e:      # a refusal, never a pass
         diff = [f"the metadata cannot be read ({tw.one_line(str(e))[:200]})"]
+    else:
+        # What the copy ADDS is asked also when it lost or changed something (audit round 44,
+        # fix pass B-1): Restore replaces only a copy whose every difference is a loss, and an
+        # addition the gate did not look for let a catalogue's keywords ride along with a loss.
+        try:
+            diff += _copy_additions(old_path, new_path, pairs, timeout)
+        except Exception as e:  # a refusal, never a pass -- and never a loss
+            diff.append(f"the metadata cannot be read ({tw.one_line(str(e))[:200]})")
     if diff:
         return False, _metadata_refusal(diff)
     return True, ", padded 16 -> 8-bit" if padded else ""
@@ -3259,17 +3297,26 @@ def _compare_tiff_metadata(old_path: Path, new_path: Path) -> tuple[bool, str]:
     if not img_ok:
         return False, strict_detail
 
+    lost: List[str] = []
     if new_pages < old_pages:
         # A thumbnail page removed: excused only when it held nothing but what a thumbnail page
         # is made of (checker M-1, owner's decision 4 -- what it held is lost otherwise).
         try:
             lost = _removed_thumbnail_losses(old_path, range(1, old_pages))
         except Exception as e:  # a refusal, never a pass
-            lost = [f"the tags cannot be read ({tw.one_line(str(e))[:200]})"]
-        if lost:
-            return False, _metadata_refusal(lost)
+            return False, _metadata_refusal([f"the tags cannot be read ({tw.one_line(str(e))[:200]})"])
 
     meta_ok, meta_detail = _metadata_gate(old_path, new_path, [(0, 0)], True)
+    if lost:
+        # Page 0 is judged too, and its differences are named with the losses (audit round 44,
+        # fix pass B-1): Restore replaces only a copy that lost something and was not edited.
+        if meta_ok:
+            page0: List[str] = []
+        elif isinstance(meta_detail, _Mismatch):
+            page0 = list(meta_detail.differences)
+        else:
+            page0 = [meta_detail]
+        return False, _metadata_refusal(lost + page0)
     if not meta_ok:
         return False, meta_detail
 

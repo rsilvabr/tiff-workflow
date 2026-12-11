@@ -400,3 +400,198 @@ def test_the_version_filters_of_known_issues_do_not_list_dev10_to_dev19():
     assert any(re.search(f, agent.format("3.4.0-dev1")) for f in filters)
     assert ct._version_key(tw.TOOLKIT_VERSION) == (3, 4, 0, 0)
     assert ct._version_key("v3.4.0-dev10-exe1") == (3, 4, 0, 0)
+
+
+# --- fix pass B-1: a copy that lost something AND was edited is kept ------------------------------
+# The checker's cases a1-a3 (261211_round44_checker_report.md). e280c12 replaced each of them with
+# "OVERWRITE (its copy had lost metadata)": the gate put the loss first and Restore read the first
+# sentence alone; what the copy ADDED was not even asked once a loss was found.
+
+def kept_mixed(out: str, lost: str, edited: str) -> bool:
+    line = f"  KEPT (its copy lost metadata ({lost}) but was also edited ({edited}"
+    return line in out and f": compare the two): {VICTIM}" in out
+
+
+def assert_kept(folder, out, edited, original):
+    assert md5(folder / VICTIM) == edited, out
+    assert md5(folder / "OLD_TIFFs" / VICTIM) == original, out
+    assert "Moved 0 file(s), kept 1 that differ from their backup." in out, out
+
+
+@need_tools
+def test_a1_a_v330_copy_that_lost_35244_and_then_got_keywords_is_kept(tmp_path, monkeypatch,
+                                                                      capsys, v330):
+    """The path docs/known_issues.md sends v3.3.0's users down, after a catalogue wrote into the
+    copy: the loss is the toolkit's, the keywords are the user's."""
+    folder = tmp_path / ROUTES["pct"]
+    make_scan(folder)
+    original = md5(folder / VICTIM)
+    v330_compress(v330, folder)
+    exif(folder / VICTIM, "-q", "-overwrite_original", "-XMP-dc:Subject=Izunuma",
+         "-XMP-xmp:Rating=5", "-IPTC:CodedCharacterSet=UTF8", "-IPTC:Keywords=伊豆沼")
+    edited = md5(folder / VICTIM)
+    ok, out, _ = restore(monkeypatch, capsys, folder, overwrite=True)
+    assert ok is True, out
+    assert_kept(folder, out, edited, original)
+    assert kept_mixed(out, "page 0: tag 35244 lost", "XMP-dc:Subject added; +"), out
+    tags = exif(folder / VICTIM, "-s", "-XMP-dc:Subject", "-XMP-xmp:Rating", "-IPTC:Keywords")
+    assert "Izunuma" in tags and "Rating" in tags and "伊豆沼" in tags, tags
+
+
+def keywords_then_mode9(tmp_path, monkeypatch, capsys, *more):
+    """A pristine pair of this version: a scan with the keywords 伊豆沼 and 夏 (and `more`),
+    compressed. (folder, the original's md5)."""
+    folder = tmp_path / ROUTES["pct"]
+    src = make_scan(folder)
+    exif(src, "-q", "-overwrite_original", "-IPTC:CodedCharacterSet=UTF8",
+         "-IPTC:Keywords=伊豆沼", "-IPTC:Keywords=夏", *more)
+    original = md5(src)
+    mode9(folder, monkeypatch, capsys)
+    return folder, original
+
+
+KEYWORD_LOST = 'IPTC:Keywords: ["伊豆沼", "夏"] -> 伊豆沼: 1 of 2 items lost'
+
+
+@need_tools
+def test_a2_one_keyword_removed_and_a_rating_and_caption_added_is_kept(tmp_path, monkeypatch,
+                                                                       capsys):
+    folder, original = keywords_then_mode9(tmp_path, monkeypatch, capsys)
+    exif(folder / VICTIM, "-q", "-overwrite_original", "-IPTC:Keywords-=夏",
+         "-XMP-xmp:Rating=5", "-XMP-dc:Description=the best frame of the roll")
+    edited = md5(folder / VICTIM)
+    ok, out, _ = restore(monkeypatch, capsys, folder, overwrite=True)
+    assert ok is True, out
+    assert_kept(folder, out, edited, original)
+    assert kept_mixed(out, KEYWORD_LOST, "XMP-dc:Description added; +1 more"), out
+    match, detail = ct._compare_tiff_metadata(folder / "OLD_TIFFs" / VICTIM, folder / VICTIM)
+    assert not match and ct._lost_something(detail) and not ct._only_losses(detail), detail
+
+
+@need_tools
+def test_a3_one_keyword_removed_and_the_caption_rewritten_is_kept(tmp_path, monkeypatch, capsys):
+    """A loss and a CHANGED value, both in tiff_metadata_diff's own list (no addition)."""
+    folder, original = keywords_then_mode9(tmp_path, monkeypatch, capsys,
+                                           "-IPTC:Caption-Abstract=draft")
+    exif(folder / VICTIM, "-q", "-overwrite_original", "-IPTC:Keywords-=夏",
+         "-IPTC:Caption-Abstract=Izunuma at dawn, August 2019")
+    edited = md5(folder / VICTIM)
+    ok, out, _ = restore(monkeypatch, capsys, folder, overwrite=True)
+    assert ok is True, out
+    assert_kept(folder, out, edited, original)
+    assert kept_mixed(out, KEYWORD_LOST,
+                      "IPTC:Caption-Abstract: draft -> Izunuma at dawn, August 2019"), out
+
+
+@need_tools
+def test_a_removed_thumbnail_page_that_held_a_tag_and_an_edit_of_page_0_is_kept(
+        tmp_path, monkeypatch, capsys):
+    """The other gate path with a loss: a thumbnail page the copy does not have held 35244, and
+    keywords were written into page 0. e280c12 returned the page's loss without judging page 0."""
+    folder = tmp_path / ROUTES["pct"]
+    backup = make_scan(folder / "OLD_TIFFs", preview=((35244, "s", 0, "Kodak Gold 200", True),))
+    copy = make_scan(folder)
+    original = md5(backup)
+    exif(copy, "-q", "-overwrite_original", "-IPTC:CodedCharacterSet=UTF8", "-IPTC:Keywords=伊豆沼")
+    edited = md5(copy)
+    ok, out, _ = restore(monkeypatch, capsys, folder, overwrite=True)
+    assert ok is True, out
+    assert_kept(folder, out, edited, original)
+    assert kept_mixed(out, "page 1 (a thumbnail page the copy does not have): tag 35244 lost",
+                      "IPTC:CodedCharacterSet added; +1 more"), out
+
+
+@need_tools
+def test_a_removed_thumbnail_page_that_held_a_tag_alone_is_put_back(tmp_path, monkeypatch, capsys):
+    """Its control: only the page's loss -- the original goes back."""
+    folder = tmp_path / ROUTES["pct"]
+    backup = make_scan(folder / "OLD_TIFFs", preview=((35244, "s", 0, "Kodak Gold 200", True),))
+    make_scan(folder)
+    original = md5(backup)
+    ok, out, _ = restore(monkeypatch, capsys, folder, overwrite=True)
+    assert ok is True and f"  OVERWRITE (its copy had lost metadata): {VICTIM}" in out, out
+    assert md5(folder / VICTIM) == original
+
+
+# --- fix pass B-2: "lost" in a value is not a loss -------------------------------------------------
+
+@need_tools
+@pytest.mark.parametrize("before, after", [
+    ("Paradise", "Paradise lost"),                                  # the checker's v1
+    ("draft", "draft: 1 of 2 items lost"),                          # the shape _items_lost writes
+], ids=["paradise-lost", "items-lost-shape"])
+def test_a_value_edited_to_end_in_lost_is_an_edit(tmp_path, monkeypatch, capsys, before, after):
+    """e280c12 read a loss from the sentence's text (`endswith(" lost")`), and Restore replaced the
+    edit. The kind is made with the sentence now (tw.Lost)."""
+    folder = tmp_path / ROUTES["pct"]
+    src = make_scan(folder)
+    exif(src, "-q", "-overwrite_original", f"-XMP-dc:Title={before}")
+    original = md5(src)
+    mode9(folder, monkeypatch, capsys)
+    exif(folder / VICTIM, "-q", "-overwrite_original", f"-XMP-dc:Title={after}")
+    edited = md5(folder / VICTIM)
+    backup = folder / "OLD_TIFFs" / VICTIM
+    ok, out, _ = restore(monkeypatch, capsys, folder, overwrite=True)
+    assert ok is True, out
+    assert_kept(folder, out, edited, original)
+    assert f"  KEPT (differs from its backup: METADATA_MISMATCH (XMP-dc:Title: {before} -> " \
+           f"{after})): {VICTIM}" in out, out
+    verdict = ct._purge_verdict((backup, folder / VICTIM, 0))     # the purge's message too
+    assert verdict is not None and verdict[2].endswith(ct._DIFFERS), verdict
+    diff = tw.tiff_metadata_diff(str(backup), str(folder / VICTIM))
+    assert diff == [f"XMP-dc:Title: {before} -> {after}"], diff
+    assert not isinstance(diff[0], tw.Lost)
+
+
+def test_the_kind_of_a_sentence_is_made_with_it():
+    """Only what tiff_metadata_diff / _removed_thumbnail_losses make as tw.Lost is a loss, and only
+    a verdict made by _metadata_refusal carries its list: its text alone names nothing."""
+    loss = tw.Lost("page 0: tag 35244 lost")
+    assert loss == "page 0: tag 35244 lost" and f"{loss}" == "page 0: tag 35244 lost"
+    edit = "XMP-dc:Title: Paradise -> Paradise lost"
+    assert ct._only_losses(ct._metadata_refusal([loss, tw.Lost("IPTC:Keywords lost")]))
+    mixed = ct._metadata_refusal([edit, loss])
+    assert mixed == "METADATA_MISMATCH (page 0: tag 35244 lost; +1 more)"
+    assert ct._lost_something(mixed) and not ct._only_losses(mixed)
+    assert not ct._lost_something(ct._metadata_refusal([edit]))
+    assert not ct._only_losses("METADATA_MISMATCH (page 0: tag 35244 lost)")
+    assert not ct._only_losses(ct._metadata_refusal(["the tags cannot be read (x lost)"]))
+
+
+# --- m5: stamped names the checker read by hand ----------------------------------------------------
+
+@need_tools
+def test_two_stamped_backups_and_no_base_both_stay(tmp_path, monkeypatch, capsys):
+    """The checker's s3: scan_<stamp1> and scan_<stamp2>, no scan.tif backup, the newest's copy at
+    scan.tif. Both claim scan.tif: both stay, the place is untouched."""
+    folder = tmp_path / ROUTES["pct"]
+    s1 = make_scan(folder / "OLD_TIFFs", name="0014 [2]_20261211_101500.tif", software="V2")
+    s2 = make_scan(folder / "OLD_TIFFs", name="0014 [2]_20261211_111500.tif", software="V3")
+    make_scan(folder, name="0014 [2].tif", software="V3")
+    place = md5(folder / "0014 [2].tif")
+    ok, out, _ = restore(monkeypatch, capsys, folder, overwrite=True)
+    assert ok is True and md5(folder / "0014 [2].tif") == place, out
+    assert s1.is_file() and s2.is_file(), out
+    for s in (s1, s2):
+        assert f"  KEPT (more than one backup claims 0014 [2].tif; move the right one by hand): " \
+               f"{s.name}" in out, out
+
+
+@need_tools
+def test_a_stamped_tiff_alone_goes_back_over_its_tif_copy(tmp_path, monkeypatch, capsys):
+    """The checker's s4: scan.tiff compressed twice (its copy is scan.tif), the base backup moved
+    away. The stamped .tiff goes back as scan.tiff; its compressed twin scan.tif is set aside."""
+    folder = tmp_path / ROUTES["pct"]
+    make_scan(folder, name="0014 [2].tiff", software="V1")
+    mode9(folder, monkeypatch, capsys)
+    os.remove(folder / "0014 [2].tif")
+    make_scan(folder, name="0014 [2].tiff", software="V2")
+    v2 = md5(folder / "0014 [2].tiff")
+    mode9(folder, monkeypatch, capsys)
+    stamped = [p for p in (folder / "OLD_TIFFs").iterdir() if p.name != "0014 [2].tiff"]
+    assert len(stamped) == 1 and stamped[0].suffix == ".tiff", stamped
+    shutil.move(str(folder / "OLD_TIFFs" / "0014 [2].tiff"), str(tmp_path / "away.tiff"))
+    ok, out, _ = restore(monkeypatch, capsys, folder, overwrite=True)
+    assert ok is True and md5(folder / "0014 [2].tiff") == v2, out
+    assert f"  MOVED: {stamped[0].name} -> 0014 [2].tiff" in out, out
+    assert not (folder / "0014 [2].tif").exists() and not (folder / stamped[0].name).exists(), out

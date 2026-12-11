@@ -328,17 +328,22 @@ def test_a_loss_is_named_first_and_decides_the_message(tmp_path):
     assert ct._purge_verdict((backup, copy, 0))[2] == f"{detail} -- {ct._KEEP_IT}"
 
 
-@pytest.mark.parametrize("detail, lost", [
-    ("METADATA_MISMATCH (page 0: tag 35244 lost)", True),
-    ("METADATA_MISMATCH (IPTC:Keywords lost; +3 more)", True),
-    ("METADATA_MISMATCH (XMP-xmpMM:History: the source's entries are not all kept)", True),
-    ("METADATA_MISMATCH (page 0: tag 305 'a (lost)' -> 'b')", False),
-    ("METADATA_MISMATCH (XMP-dc:Title: 'lost' -> 'found'; +1 more)", False),
-    ("METADATA_MISMATCH (page 0: tag 34675 (ICC profile) added)", False),
-    ("METADATA_UNREADABLE (the tags cannot be read (x lost)) -- refusing purge", False),
+@pytest.mark.parametrize("diff, lost", [
+    ([tw.Lost("page 0: tag 35244 lost")], True),
+    (["XMP-dc:Title: 'lost' -> 'found'", tw.Lost("IPTC:Keywords lost"), "b", "c"], True),
+    ([tw.Lost("XMP-xmpMM:History: the source's entries are not all kept")], True),
+    (["page 0: tag 305 'a (lost)' -> 'b'"], False),
+    (["XMP-dc:Title: 'lost' -> 'found'", "page 0: tag 34675 (ICC profile) added"], False),
+    (["page 0: tag 34675 (ICC profile) added"], False),
+    (["the tags cannot be read (x lost)"], False),
 ])
-def test_what_counts_as_a_loss(detail, lost):
+def test_what_counts_as_a_loss(diff, lost):
+    """Since audit round 44's fix pass the kind of a sentence is made with it (tw.Lost) and the
+    verdict carries the list; a text is never read back -- one that only says "lost" names no
+    loss."""
+    detail = ct._metadata_refusal(diff)
     assert ct._lost_something(detail) is lost
+    assert not ct._lost_something(str(detail))
 
 
 # --- a copy this version writes lets the backup go --------------------------------------------

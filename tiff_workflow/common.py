@@ -1983,6 +1983,16 @@ def _same_tag(a, a_bo, b, b_bo):
     return a.type == b.type and tiffraw.canonical(a, a_bo) == tiffraw.canonical(b, b_bo)
 
 
+class Lost(str):
+    """A sentence of tiff_metadata_diff that says the written file LOST something the source
+    holds: a tag, an XMP/IPTC/EXIF value, items of a list, the History's entries. Its kind is
+    decided where the sentence is made (audit round 44, fix pass B-2): a value that only READS
+    "... lost" -- a title edited to "Paradise lost" -- is a change like any other. It is the
+    text it says everywhere else: logged, compared and joined as a plain str."""
+
+    __slots__ = ()
+
+
 def _is_reduced(page, bo):
     t = page.tags.get(254)
     vals = tiffraw.numbers(t, bo) if t is not None else None
@@ -2009,8 +2019,9 @@ def tiff_metadata_diff(src, dst, lost_ok=(), thumb_page=False, may_change=frozen
        source is in the written file with the same value (text exact, numbers to
        _NUMBER_TOLERANCE); the History is the source's entries, then entries of this toolkit.
 
-    A sentence per difference, the first one first. A file either reader cannot read is a
-    sentence too (fail CLOSED): never "the same". Reads only, writes nothing."""
+    A sentence per difference, the first one first; one that says the written file lost
+    something is a Lost. A file either reader cannot read is a sentence too (fail CLOSED): never
+    "the same". Reads only, writes nothing."""
     out = []
     try:
         s = tiffraw.read_structure(src)
@@ -2028,7 +2039,7 @@ def tiff_metadata_diff(src, dst, lost_ok=(), thumb_page=False, may_change=frozen
             if code in STRUCTURAL_TAGS or code in lost_ok:
                 continue
             if code not in dp.tags:
-                out.append(f"page {si}: tag {code} lost")
+                out.append(Lost(f"page {si}: tag {code} lost"))
             elif code not in may and not _same_tag(sp.tags[code], s.byteorder, dp.tags[code],
                                                      d.byteorder):
                 a = tiffraw.numbers(sp.tags[code], s.byteorder)
@@ -2051,14 +2062,14 @@ def tiff_metadata_diff(src, dst, lost_ok=(), thumb_page=False, may_change=frozen
             # An EMPTY value carries nothing: exiftool drops an empty XMP list when it writes
             # the packet again for the History entry (Exposure X6's alienexposure:virtualpaths).
             if va not in ("", [], {}):
-                out.append(f"{key} lost")
+                out.append(Lost(f"{key} lost"))
         elif not _same_value(va, b[key]) and not _is_maker_note_offset(key):
             gone = _items_lost(va, b[key])
-            out.append(f"{key}: {_short(va)} -> {_short(b[key])}"
-                       + (f": {gone} of {len(va)} items lost" if gone else ""))
+            changed = f"{key}: {_short(va)} -> {_short(b[key])}"
+            out.append(Lost(f"{changed}: {gone} of {len(va)} items lost") if gone else changed)
     ha, hb = (_as_list(x.get("XMP-xmpMM:History")) for x in (a, b))
     if len(hb) < len(ha) or not all(map(_same_value, ha, hb[:len(ha)])):
-        out.append("XMP-xmpMM:History: the source's entries are not all kept")
+        out.append(Lost("XMP-xmpMM:History: the source's entries are not all kept"))
     elif any(not (isinstance(e, dict) and str(e.get("SoftwareAgent", "")).startswith(
             TOOLKIT_NAME + " ")) for e in hb[len(ha):]):
         out.append("XMP-xmpMM:History: an entry that is not this toolkit's was added")
@@ -2070,8 +2081,9 @@ def _items_lost(a, b):
     every item of `b` is one of them (_same_value, each matched once) and there are fewer: a
     list that only got SHORTER (one of two IPTC:Keywords removed; exiftool reads a list of one
     as a plain value). 0 for any other change -- a value that changed, or an item `a` has not.
-    The sentence of such a difference ends in "lost": the wizard's purge and Restore read a
-    loss from it (round 41's checker, m6; audit round 44)."""
+    Such a difference is a Lost sentence: the wizard's purge keeps the backup on it, and
+    Restore puts the original back over a copy whose every difference is one (round 41's
+    checker, m6; audit round 44)."""
     if not isinstance(a, list):
         return 0
     rest = list(a)

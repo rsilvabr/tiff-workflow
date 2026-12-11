@@ -161,12 +161,17 @@ Restoring everything then asks **"Put the originals back over their compressed c
 Delete OLD_TIFFs uses (option 6), and one of three things happens:
 
 - it is the backup's compressed copy -> `OVERWRITE`: the original takes its place;
-- it is a copy that lost metadata the backup holds (what [known_issues.md](known_issues.md) tells
-  you to fix by restoring) -> `OVERWRITE (its copy had lost metadata)`;
+- it is a copy that lost metadata the backup holds and differs from it in nothing else (what
+  [known_issues.md](known_issues.md) tells you to fix by restoring) -> `OVERWRITE (its copy had
+  lost metadata)`. A keyword you only removed from the copy yourself, with no other change, reads
+  the same way: Restore puts it back;
 - anything else -- pixels that differ (retouched after it was compressed, or another photo),
-  keywords or a rating a catalogue wrote into the copy, a file that cannot be read or changed
-  while it was compared -> `KEPT (differs from its backup: <reason>)`. Nothing moves; the run ends
-  with how many were kept: compare the two and keep the one you want, by hand.
+  keywords, a rating or a caption a catalogue wrote into the copy, a value changed, a file that
+  cannot be read or changed while it was compared -> `KEPT (differs from its backup: <reason>)`.
+  A copy that lost metadata AND was edited is kept too, `KEPT (its copy lost metadata (<what>)
+  but was also edited (<what>): compare the two)`: putting the original back would lose the edit.
+  Nothing moves; the run ends with how many were kept: compare the two and keep the one you want,
+  by hand.
 
 The comparison reads every page of both files: on a big folder Restore with Overwrite takes a
 while.

@@ -69,9 +69,40 @@ built on the lost / differs split.
   refuse it as before (an ERROR, with the new wording).
 - **Files:** `tiff_workflow/common.py`
 
+### HIGH - fix pass: a copy that lost something AND was edited was still replaced
+**Issue:** the checker of the first commit of this round (Fable, B-1 and B-2). Restore with
+Overwrite replaced a copy on `_lost_something`, which read the FIRST sentence of the verdict, and
+the gate put a loss first: every other difference rode along with it. The gate did not even ask
+what the copy ADDED once it had found a loss (`_copy_additions` ran only on an empty diff), nor
+judge page 0 once a removed thumbnail page had lost a tag. So a v3.3.0 copy that lost 35244 and
+then got keywords and a rating from a catalogue -- the path `docs/known_issues.md` sends v3.3.0's
+users down -- was replaced, the keywords gone; with m6, removing one of two keywords was enough to
+let a rating and a caption written in the same edit go too. And a loss was read from the text
+(`endswith(" lost")`): a title edited from "Paradise" to "Paradise lost" was a "loss", and Restore
+replaced the edit (round 40's reading; there it only chose the purge's message).
+- **Fix:** a loss is decided where its sentence is made: `tw.Lost` (a str) for a tag, a value,
+  items of a list or the History's entries the copy lost (`tw.tiff_metadata_diff`), and a tag of a
+  removed thumbnail page (`_removed_thumbnail_losses`); the verdict of `_metadata_refusal` carries
+  the list (`_Mismatch`, the same text as before). The gate asks what the copy adds also when it
+  lost or changed something (a read that fails there is one more difference, never a loss), and
+  a removed thumbnail page's losses are named with page 0's differences. Restore replaces only
+  when EVERY difference is a loss (`_only_losses`, owner's decision of 2026-12-11: "KEPT"); a loss
+  with an edit is `KEPT (its copy lost metadata (<the loss>) but was also edited (<the edit>; +N
+  more): compare the two)`. The purge's verdict is unchanged -- a loss anywhere says "keep the
+  backup (docs/known_issues.md)" -- but for the text "lost" in a value, which now says `_DIFFERS`,
+  and the "+N more" that now counts the additions. A keyword the user only removed from the copy,
+  with no other change, still reads as a loss and comes back (accepted, the README says so).
+- **Measured:** the checker's cases on e280c12 -> `OVERWRITE (its copy had lost metadata)`, the
+  edit gone; now a1 `KEPT (its copy lost metadata (page 0: tag 35244 lost) but was also edited
+  (XMP-dc:Subject added; +3 more): ...)`, a2/a3 the keyword's loss and the edit, v1 `KEPT
+  (differs from its backup: METADATA_MISMATCH (XMP-dc:Title: Paradise -> Paradise lost))`, each
+  copy byte for byte.
+- **Files:** `tiff_workflow/common.py`, `tiff_workflow/wizard.py`
+
 ### For the release notes
 - Restore OLD_TIFFs with Overwrite puts an original back only over its own compressed copy, or
-  over one that lost metadata to it; a file edited since is kept, and the run says so.
+  over one that lost metadata to it and was not edited; a file edited since is kept, and the run
+  says so.
 - A photo compressed twice keeps both of its backups in OLD_TIFFs instead of coming back as two
   photos.
 
