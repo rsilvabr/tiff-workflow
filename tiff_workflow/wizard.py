@@ -3117,13 +3117,22 @@ def _only_losses(detail: str) -> bool:
 def _copy_additions(old_path: Path, new_path: Path, pairs, timeout) -> List[str]:
     """What the copy has and the backup does not, where it changes what the backup is
     (checker M-2; the two-way rule of the purge gate since round 16/28): an ICC profile or a
-    SubfileType other than 0 (absent is 0) on a compared page, an XMP field or IPTC dataset
-    anywhere but what a rewrite writes on purpose (tw._DIFF_OWN: its History entry, the XMP
-    toolkit's name), nor an IPTC record version (tw.IPTC_RECORD_VERSION_TAGS: exiftool adds
-    them when it rewrites the block, as v3.3.0 did -- the IIM's version, no data of the photo;
-    audit round 41), nor an IPTC dataset the backup holds with the same value in its Photoshop
-    block (_iptc_from_photoshop_block; round 47). tw.tiff_metadata_diff answers the other way,
-    what the copy lost or changed. Raises when a reader cannot read -- the caller refuses."""
+    SubfileType other than 0 (absent is 0) on a compared page, and a value in any group the
+    comparator reads (tw.diff_compared, the same reading as the comparator's,
+    tw.metadata_readings: XMP, the IPTC of every block, EXIF, GPS, Photoshop, PrintIM, maker
+    notes, ... and the tags exiftool does not know; audit round 48, C-5 -- until then XMP and
+    the IPTC tag alone) -- but not what a rewrite writes on purpose (tw._DIFF_OWN: its History
+    entry, the XMP toolkit's name), nor an IPTC record version in the IPTC of any block
+    (tw.is_iptc_record_version: exiftool adds them when it rewrites a block, as v3.3.0 did --
+    the IIM's version, no data of the photo; audit round 41), nor an IPTC dataset the backup
+    holds with the same value in another IPTC block (_iptc_from_photoshop_block; round 47), nor
+    an EXIF tag the writers invent (tw.WRITER_INVENTED_TAGS: ColorSpace, ComponentsConfiguration,
+    ExifVersion -- every version before 3.4.0-dev2 added the first two, before dev13 the third;
+    docs/known_issues.md. Measured in round 48 on 125 pairs v3.3.0 wrote: reading EXIF additions
+    kept 59 backups for these alone, which every earlier purge released; the rewrite deletes them
+    since, and any other EXIF addition is seen).
+    tw.tiff_metadata_diff answers the other way, what the copy lost or changed. Raises when a
+    reader cannot read -- the caller refuses."""
     s = tw.tiffraw.read_structure(str(old_path))
     d = tw.tiffraw.read_structure(str(new_path))
     out = []
@@ -3133,28 +3142,27 @@ def _copy_additions(old_path: Path, new_path: Path, pairs, timeout) -> List[str]
             out.append(f"page {sp}: tag 34675 (ICC profile) added")
         if 254 in b and 254 not in a and tw.tiffraw.numbers(b[254], d.byteorder) != [0]:
             out.append(f"page {sp}: tag 254 (SubfileType) added")
-    data = json.loads(tw.exiftool(["-j", "-n", "-G0:1", "-a", "-struct", str(old_path),
-                                   str(new_path)], timeout=timeout))
-    if len(data) != 2:
-        raise ValueError(f"{len(data)} answers for 2 files")
-    old_keys, new_keys = (tw._diff_keys(x) for x in data)
+    old_keys, new_keys = tw.metadata_readings([old_path, new_path], timeout)
     for key, value in new_keys.items():
-        if (key.startswith(("XMP-", "IPTC:")) and not key.startswith(tw._DIFF_OWN)
-                and key not in tw.IPTC_RECORD_VERSION_TAGS
+        if (tw.diff_compared(key) and not tw.is_iptc_record_version(key)
                 and key not in old_keys and value not in ("", [], {})
+                and key not in tw.WRITER_INVENTED_TAGS
                 and not _iptc_from_photoshop_block(key, value, old_keys)):
             out.append(f"{key} added")
     return out
 
 
 def _iptc_from_photoshop_block(key: str, value, old_keys: Dict) -> bool:
-    """Whether an IPTC dataset the copy holds in its IPTC tag (`IPTC:X`) is one the backup holds,
-    with the same value, in its Photoshop block (`IPTC2:X`): every version before 3.4.0-dev13
-    wrote the IPTC of a file that had it only in that block a second time, as a 33723 block
-    (audit round 47, C-2; measured on the v3.3.0 and 3.4.0-dev12 copies of a Sony Edit / Exposure X
-    export: every IPTC dataset they added is such a duplicate, or a record version). A duplicate
-    of the photo's own data is no edit."""
-    return key.startswith("IPTC:") and old_keys.get("IPTC2:" + key[len("IPTC:"):]) == value
+    """Whether an IPTC dataset the copy holds in one IPTC block (`IPTC:X`, its IPTC tag) is one
+    the backup holds, with the same value, in ANOTHER block (`IPTC2:X`, its Photoshop block):
+    every version before 3.4.0-dev13 wrote the IPTC of a file that had it only in that block a
+    second time, as a 33723 block (audit round 47, C-2; measured on the v3.3.0 and 3.4.0-dev12
+    copies of a Sony Edit / Exposure X export: every IPTC dataset they added is such a
+    duplicate, or a record version). Any block number since round 48 (exiftool numbers them as
+    it meets them). A duplicate of the photo's own data is no edit."""
+    tag = tw.iptc_tag(key)
+    return tag is not None and any(
+        k != key and tw.iptc_tag(k) == tag and v == value for k, v in old_keys.items())
 
 
 def _removed_thumbnail_losses(old_path: Path, pages,

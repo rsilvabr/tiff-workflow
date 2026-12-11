@@ -10,6 +10,22 @@ the [GitHub Releases page](https://github.com/rsilvabr/tiff-workflow/releases).
 
 ---
 
+## v3.4.0-dev14
+
+Development version, not published (tag only). Audit round 48: what the metadata gate reads.
+
+- **A tag ExifTool does not know, in the EXIF or GPS directory, is no longer dropped with OK**: the gate reads such tags now (`exiftool -u`), and since exiftool cannot carry them, a file that has one is refused (`ERROR (metadata not carried: ExifIFD:Exif_0x... lost)`), the original untouched; Delete OLD_TIFFs keeps the backup of a copy that lost one. None was found in 160 test TIFFs nor in 1509 TIFFs of a real library. [known_issues.md](known_issues.md)
+- **The gate compares every group exiftool reads**, but a named few (the page tags and ICC profiles it compares itself, what exiftool says about the file): the IPTC inside a Photoshop block and PrintIM were not compared at all. A source whose IPTC tag and Photoshop block hold DIFFERENT IPTC lost the block's (ImageMagick writes the tag's into the block): refused now. Delete OLD_TIFFs keeps tolerating the IPTC record versions and the duplicated IPTC older versions wrote, in every IPTC block
+- **copy-exif no longer damages the IPTC of a TIFF that has it only in its Photoshop block** (Sony Edit / Exposure X): it copied it onto itself as a new IPTC tag without the character set (`???`) and without the times, and with `--compress-zip` that tag replaced the block's -- the text was gone, `OK+ZIP`. v2.9.1 to 3.4.0-dev13. [known_issues.md](known_issues.md)
+- `docs/known_issues.md`: the rounded page position was 3.4.0-dev2 to dev12 only (development versions; v3.3.0 kept it), and its filter lists a file with one of the two positions (`-m`) (round 47's checker, m1/m2)
+
+For the release notes:
+- copy-exif no longer garbles the IPTC (`???`) of a TIFF whose IPTC lives in its Photoshop block (Sony Edit / Exposure X), nor loses it with `--compress-zip` (v2.9.1 to v3.3.0)
+- A TIFF with an EXIF or GPS tag ExifTool does not know is refused instead of losing that tag (every version; none known among real files)
+- The metadata check also compares the IPTC inside a Photoshop block and PrintIM
+
+---
+
 ## v3.4.0-dev13
 
 Development version, not published (tag only). Audit round 47: what the rewrite writes.
@@ -22,7 +38,7 @@ Development version, not published (tag only). Audit round 47: what the rewrite 
 
 For the release notes:
 - A TIFF with its IPTC in the Photoshop block (Sony Edit / Exposure X) keeps it exactly, without a second copy
-- Page positions (XPosition / YPosition) are kept exactly, and no ExifVersion is added to an EXIF that had none
+- No ExifVersion is added to an EXIF that had none (the rounded page positions were a development-only bug, 3.4.0-dev2 to dev12: not for the notes; round 47's checker, m1)
 
 ---
 

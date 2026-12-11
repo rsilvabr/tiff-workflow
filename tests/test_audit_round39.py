@@ -521,7 +521,12 @@ def make_every_group_scan(folder: Path, name=VICTIM) -> Path:
 
 
 def test_every_group_of_the_comparator_has_a_case():
-    assert set(GROUP_CHANGES) == set(tw._DIFF_GROUPS)
+    # Since round 48 the comparator reads every group but tw._DIFF_NOT_COMPARED (owner's
+    # answer Q4); these are the groups it read before, each still compared.
+    assert set(GROUP_CHANGES) == {"XMP-", "IPTC:", "ExifIFD:", "GPS:", "InteropIFD:",
+                                  "Photoshop:", "MakerNotes:"}
+    assert all(tw.diff_compared(expected.split(": ")[0])
+               for _, expected in GROUP_CHANGES.values())
 
 
 @pytest.mark.parametrize("group", sorted(GROUP_CHANGES))

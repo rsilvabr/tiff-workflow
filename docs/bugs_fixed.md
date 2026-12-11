@@ -12,6 +12,74 @@ This document tracks critical and significant bug fixes applied to the TIFF Work
 > that way now. Rounds 8-14 shipped after v2.2 and make up **v2.3**. Rounds 15-16 make up **v2.4**,
 > rounds 17-22 **v2.5**.
 
+## v3.4.0-dev14 - Audit round 48: what the metadata gate reads
+
+The eighth round of the fixes for the audit of 2026-12-10 (the unified report's U-06, U-10;
+auditor C's C-1 and C-5), from the plan `261211_Fable_plan_audit-fixes.md`, round 48, and round
+47's checker m1-m4. Owner's answers Q3 (refuse, the gate reads with `-u`; `u01` over the library
+once, read only) and Q4 (every group but a named list). Measured BEFORE the code was final (the
+plan's 5.2): the 160 test TIFFs and 8 camera TIFFs rebuilt uncompressed, rewritten in mode 9 with
+`--recompress-zip --no-safe-mode` through the new gate -- 125 rewritten, not one difference (41 skipped, 2 copies of one CMYK file refused before any gate, `cannot detect compression`, as on dev13); `-U` added nothing. The same reading on the 125 pairs v3.3.0 wrote of that set: Delete OLD_TIFFs keeps the same 39 backups as dev13 (the losses known_issues lists: rounded MaxApertureValue / FocalLength, Padding, HealVersion, page tags), and on 3.4.0-dev12's copies of the Sony Edit export and 9 SilverFast scans it keeps none. IrfanView (`/info /fullinfo`) shows the same fields on both sides of each kind but the numbers' format and the thumbnail's Orientation. The library (1509 TIFFs, read
+only): no tag exiftool does not know in an EXIF, GPS or Interoperability directory. Every new
+test that is not a guard fails on dev13 (`tests/test_audit_round48.py`).
+
+### HIGH - a tag ExifTool does not know, in the EXIF or GPS directory, was dropped with OK
+**Issue:** the copy (`-tagsfromfile -all:all#`) carries only the tags exiftool knows, and the gate
+read both files without `-u`, so such a tag existed for neither: `compress` mode 8 replaced the
+original without it, `OK`; mode 0/9 then let Delete OLD_TIFFs delete the backup, `IDENTICAL`; the
+padded conversion the same. Every version (auditor C, `repro_C1_unknown_exif_tag.py`).
+- **Fix:** one reading for the comparator and the purge's additions, `tw.METADATA_READING` (with
+  `-u`) through `tw.metadata_readings`: the tag lost is `ExifIFD:Exif_0x.... lost`, an ERROR, the
+  original untouched; the purge keeps the backup ("keep the backup"); the padded conversion
+  refuses. Carrying such a tag (rewriting the EXIF directory with tiffraw) is not done (owner's
+  Q3). `-U` was measured and is not used. `MAKER_NOTE_OFFSET_TAGS` stays a list of names: an
+  unknown maker-note tag is compared by value.
+- **Files:** `tiff_workflow/common.py`, `tiff_workflow/wizard.py`, `docs/known_issues.md`,
+  `docs/README_compress_tiff_zip.md`, `AGENTS.md`, `tests/test_audit_round48.py`.
+
+### HIGH - the gate did not read the IPTC inside a Photoshop block, nor PrintIM
+**Issue:** the comparator held the written file to a list of groups (`XMP-`, `IPTC:`, `ExifIFD:`,
+`GPS:`, `InteropIFD:`, `Photoshop:`, `MakerNotes:`); exiftool's `IPTC2` (the IPTC of a Photoshop
+block, Sony Edit / Exposure X) and `PrintIM` were outside it, so a copy that lost them passed, and
+the purge released its backup (`repro_C5_blind_groups.py`). Round 47's checker, m4: a source with
+an IPTC tag AND a different IPTC in its Photoshop block lost the block's datasets (magick writes
+the tag's IPTC into the block), `OK`, the purge `IDENTICAL`.
+- **Fix:** every group is compared but one named list, `tw._DIFF_NOT_COMPARED` (the page tags,
+  which tiffraw compares; the ICC profiles; `File`, `System`, `Composite`, `ExifTool`), and the
+  purge's `_copy_additions` reads the same groups (`tw.diff_compared`). Round 41's record versions
+  and round 47's duplicates are matched in the IPTC of any block (`tw.is_iptc_record_version`,
+  `_iptc_from_photoshop_block`), so the copies older versions wrote of an IRB-only file -- which
+  hold the record versions inside the block too -- are not kept again. m4's file is now
+  `ERROR (metadata not carried: IPTC2:...)` and its older pair is kept. The EXIF the purge now
+  reads on the copy's side would have kept 59 of the 125 pairs v3.3.0 wrote for the ColorSpace /
+  ComponentsConfiguration / ExifVersion every version before dev2 (dev13) added -- known_issues
+  lists them, and every earlier purge released such a pair -- so those three are tolerated as
+  additions (`tw.WRITER_INVENTED_TAGS`); any other EXIF tag the copy gained keeps the backup.
+- **Files:** `tiff_workflow/common.py`, `tiff_workflow/wizard.py`, `tests/test_audit_round48.py`,
+  `tests/test_audit_round39.py`, `tests/test_audit_round40.py`, `tests/test_audit_round41.py`.
+
+### HIGH - copy-exif garbled the IPTC of a TIFF that had it only in its Photoshop block (round 47's checker, m3)
+**Issue:** copy-exif copies the TIFF's own IPTC onto itself (round 28, for the charset). On a TIFF
+whose IPTC lives only in its Photoshop block that made a NEW IPTC tag without the charset and the
+times (`Legenda ç 伊豆沼` -> `Legenda ç ???`); with `--compress-zip` magick then wrote that tag
+over the block's IPTC: the text gone, `OK+ZIP`. v2.9.1 to 3.4.0-dev13 (measured on v3.3.0 and
+dev13).
+- **Fix:** the self-copy only for a TIFF with an IPTC tag (33723) of its own
+  (`_tiff_has_iptc_tag`; a TIFF tiffraw cannot read keeps it, as before). With `--compress-zip`
+  such a file can still come out with its IPTC twice and the record versions added, nothing lost,
+  when the camera JPEG's resolution differs from the TIFF's (magick then rewrites the block's
+  resolution resource and the block is copied back: round 53, with m5). copy-exif's ZIP has no
+  metadata gate (pixel and private-tag checks only): noted for a later round.
+- **Files:** `tiff_workflow/copy_exif_to_tiff.py`, `docs/known_issues.md`, `AGENTS.md`,
+  `tests/test_audit_round48.py`.
+
+### LOW (docs) - known_issues: the rounded page positions (round 47's checker, m1, m2)
+- **Fix:** "3.4.0-dev2 to dev12 (development versions only)" -- v3.3.0 kept them; the filter's
+  range is dev2-dev12 and it has `-m`, so a file with one of the two positions is listed (retested
+  in `cmd` on dev12, v3.3.0 and dev13 copies). The CHANGELOG's release-notes line of dev13 no
+  longer names them.
+- **Files:** `docs/known_issues.md`, `docs/CHANGELOG.md`.
+
 ## v3.4.0-dev13 - Audit round 47: what the rewrite writes
 
 The seventh round of the fixes for the audit of 2026-12-10 (the unified report's U-13, U-18, U-31;

@@ -1997,17 +1997,71 @@ def padded_sample_values(src, dst):
 #: its value (an APEX ApertureValue 6.30000074841941 comes back 6.30000002134263, jxl-photo
 #: #684) and libtiff keeps a resolution as a float (105.0910813 -> 105.0910816).
 _NUMBER_TOLERANCE = 1e-6
-#: The groups of exiftool's reading the comparator holds the written file to (part c).
-_DIFF_GROUPS = ("XMP-", "IPTC:", "ExifIFD:", "GPS:", "InteropIFD:", "Photoshop:", "MakerNotes:")
-#: Inside them, what a rewrite writes on purpose: its own History entry (checked apart: the
-#: source's entries, then entries of this toolkit) and the XMP toolkit's name.
+#: The ONE exiftool reading of the metadata gates (tiff_metadata_diff, the purge's
+#: _copy_additions; metadata_readings). `-u` (audit round 48, C-1, owner's answer Q3): a tag
+#: exiftool does not know -- in the EXIF, GPS or Interoperability directory, a maker note, an
+#: IPTC dataset, a Photoshop resource, PrintIM -- is read too, so a copy that lacks it has LOST
+#: it (until 3.4.0-dev14 it was invisible to both readings and a rewrite dropped it with OK).
+#: `-U` (unknown binary tags too) was measured and is not used.
+METADATA_READING = ("-j", "-n", "-G0:1", "-a", "-struct", "-u")
+#: The family-1 groups of that reading the comparator does NOT hold the written file to (audit
+#: round 48, C-5, owner's answer Q4): every other group is compared, also one this list never
+#: heard of. A list of the groups to compare is how the gate went blind to the IPTC inside a
+#: Photoshop block (`IPTC2`) and to PrintIM. Not compared: the page tags (`IFD0`, `IFD1`, ...,
+#: and `SubIFD*`; tiffraw compares every tag of every page, part b), the ICC profiles (tiffraw,
+#: byte for byte, as tag 34675), what exiftool says about the FILE (`File`, `System`: name,
+#: size, dates) and computes (`Composite`), and exiftool itself (`ExifTool`: its version, its
+#: warnings). A group added here is the owner's decision.
+_DIFF_NOT_COMPARED = ("IFD[0-9]+", "SubIFD[0-9]*", "ICC_Profile", "ICC-.*", "File", "System",
+                      "Composite", "ExifTool")
+_NOT_COMPARED_RE = re.compile("|".join(f"(?:{g})" for g in _DIFF_NOT_COMPARED))
+#: Inside the compared groups, what a rewrite writes on purpose: its own History entry (checked
+#: apart: the source's entries, then entries of this toolkit) and the XMP toolkit's name.
 _DIFF_OWN = ("XMP-xmpMM:History", "XMP-x:XMPToolkit")
 #: The two IPTC datasets that hold the IIM format's version and no data of the photo (audit
 #: round 41, owner's answer Q5 of 2026-12-11): exiftool adds them when it rewrites an IPTC block
 #: (v3.3.0 did so for every file with IPTC; Capture One writes no EnvelopeRecordVersion). A copy
 #: that only GAINED one of them has not been edited: the purge's _copy_additions ignores them,
-#: by these exact keys. One that was lost or changed is still tiff_metadata_diff's to judge.
+#: in the IPTC of any block (`IPTC:`, `IPTC2:` -- the Photoshop block's --, ...;
+#: is_iptc_record_version; round 48). One that was lost or changed is still
+#: tiff_metadata_diff's to judge.
 IPTC_RECORD_VERSION_TAGS = ("IPTC:EnvelopeRecordVersion", "IPTC:ApplicationRecordVersion")
+#: exiftool's family-1 name of an IPTC block: `IPTC` (the TIFF's tag 33723), `IPTC2` (the
+#: Photoshop block's, or a second block), `IPTC3`, ...
+_IPTC_GROUP_RE = re.compile(r"IPTC[0-9]*")
+
+
+def diff_compared(key):
+    """Whether the comparator holds a key of the reading (as _diff_keys names it,
+    "<group>:<tag>") to the source: in a group that is not _DIFF_NOT_COMPARED, and not what a
+    rewrite writes on purpose (_DIFF_OWN). A key without a group (exiftool's "SourceFile") is
+    none of the photo's."""
+    group, sep, _ = key.partition(":")
+    return bool(sep) and not _NOT_COMPARED_RE.fullmatch(group) and key not in _DIFF_OWN
+
+
+def iptc_tag(key):
+    """The IPTC dataset a key names, whatever block it was read in ("IPTC2:Caption-Abstract" ->
+    "Caption-Abstract"), or None for a key that is not IPTC."""
+    group, sep, tag = key.partition(":")
+    return tag if sep and _IPTC_GROUP_RE.fullmatch(group) else None
+
+
+def is_iptc_record_version(key):
+    """An IPTC record version (IPTC_RECORD_VERSION_TAGS) in the IPTC of any block."""
+    tag = iptc_tag(key)
+    return tag is not None and f"IPTC:{tag}" in IPTC_RECORD_VERSION_TAGS
+
+
+def metadata_readings(paths, timeout=None):
+    """METADATA_READING of `paths`, in one exiftool: one dict per file, keyed as _diff_keys
+    names them. Raises ToolError (exiftool failed) or ValueError (not one answer per file, or
+    no JSON): the caller refuses -- a gate never passes on a reading it does not have."""
+    data = json.loads(exiftool([*METADATA_READING, *map(str, paths)], **_timeout_arg(timeout)))
+    if not isinstance(data, list) or len(data) != len(paths):
+        raise ValueError(f"{len(data) if isinstance(data, list) else 'no'} answers for "
+                         f"{len(paths)} files")
+    return [_diff_keys(x) for x in data]
 
 
 #: A whole number as exiftool prints it, and the TIFF types that hold a real number
@@ -2107,10 +2161,12 @@ def tiff_metadata_diff(src, dst, lost_ok=(), thumb_page=False, may_change=frozen
        thumbnail, THUMBNAIL_PAGE_MAY_CHANGE; and `may_change`, the caller's own list:
        PADDED_MAY_CHANGE for the padded conversion) says otherwise -- a tag in them must
        still be THERE;
-    c. ONE exiftool reading of both files (-j -n -G0:1 -a -struct): every XMP field (structs
-       field by field), IPTC dataset, EXIF, GPS, Interoperability, Photoshop and maker-note
-       tag (round 39; the file offsets of MAKER_NOTE_OFFSET_TAGS by presence only) of the
-       source is in the written file with the same value (text exact, numbers to
+    c. ONE exiftool reading of both files (METADATA_READING, with `-u`: the tags exiftool does
+       not know too; round 48): every value of a group that is not _DIFF_NOT_COMPARED -- XMP
+       field (structs field by field), IPTC dataset of every block (IPTC2 is the Photoshop
+       block's), EXIF, GPS, Interoperability, Photoshop, PrintIM and maker-note tag (round 39;
+       the file offsets of MAKER_NOTE_OFFSET_TAGS by presence only), and any other group -- of
+       the source is in the written file with the same value (text exact, numbers to
        _NUMBER_TOLERANCE); the History is the source's entries, then entries of this toolkit.
 
     A sentence per difference, the first one first; one that says the written file lost
@@ -2142,15 +2198,11 @@ def tiff_metadata_diff(src, dst, lost_ok=(), thumb_page=False, may_change=frozen
                                                          if a is not None and b is not None
                                                          else "changed"))
     try:
-        data = json.loads(exiftool(["-j", "-n", "-G0:1", "-a", "-struct", src, dst],
-                                   **_timeout_arg(timeout)))
-        if len(data) != 2:
-            raise ValueError(f"{len(data)} answers for 2 files")
-        a, b = (_diff_keys(x) for x in data)
+        a, b = metadata_readings([src, dst], timeout)
     except (ToolError, ValueError) as e:
         return out + [f"the metadata cannot be read ({one_line(str(e))[:200]})"]
     for key, va in a.items():
-        if not key.startswith(_DIFF_GROUPS) or key in _DIFF_OWN:
+        if not diff_compared(key):
             continue
         if key not in b:
             # An EMPTY value carries nothing: exiftool drops an empty XMP list when it writes
@@ -2200,7 +2252,7 @@ def _diff_keys(answer):
     group is the maker's name, so it is kept under its family 0 (audit round 39).
     exiftool writes ONE group when the two families have the same name: "IPTC:Keywords",
     "Photoshop:XResolution", never "IPTC:IPTC:Keywords" -- such a key is already the family-1
-    name and stays as it is (cutting its first part left "Keywords", outside _DIFF_GROUPS: the
+    name and stays as it is (cutting its first part left "Keywords", a key without a group: the
     first version of this function made the gate blind to IPTC and Photoshop, round 39's
     checker, B-1)."""
     out = {}

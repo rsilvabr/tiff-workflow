@@ -664,10 +664,22 @@ it, in the same exiftool command as the History entry:
 Then the new file is **compared with its original, tag by tag, in every mode**, before the pixel
 checks and long before an original moves (`tw.tiff_metadata_diff`, read independently of the
 tools that wrote the file): every tag of every page with the same value -- what a rewrite may
-change is one list (`REWRITE_MAY_CHANGE`: how the pixels are stored, FillOrder, X/YPosition,
-PageNumber, and resolution/orientation on a thumbnail page) -- and every XMP, IPTC, EXIF, GPS and
-Photoshop field. A difference is `ERROR (metadata not carried: <what> - output dropped, original
-untouched)`: the original stays where it is, and modes 0/9 archive nothing.
+change is one list (`REWRITE_MAY_CHANGE`: how the pixels are stored, FillOrder, PageNumber, and
+resolution/orientation on a thumbnail page; X/YPosition since 3.4.0-dev13 come back as they
+were) -- and every value exiftool reads but the page tags (compared above), the ICC profiles
+(compared byte for byte) and what it says about the file itself: XMP, the IPTC of every block
+(also the IPTC inside a Photoshop block, since 3.4.0-dev14), EXIF, GPS, Interoperability,
+Photoshop, PrintIM (since 3.4.0-dev14), maker notes, and any other group. A difference is
+`ERROR (metadata not carried: <what> - output dropped, original untouched)`: the original stays
+where it is, and modes 0/9 archive nothing.
+
+Since 3.4.0-dev14 the tags exiftool does not know are read too (`exiftool -u`). One that sits in
+the EXIF, GPS or Interoperability directory cannot be carried -- exiftool copies only the tags it
+knows -- so a file with one is refused: `ERROR (metadata not carried: ExifIFD:Exif_0xbeef lost
+...)`, the original untouched (until then it was dropped with `OK`; see
+[known_issues.md](known_issues.md)). None was found in 160 test TIFFs nor in the 1509 TIFFs of a
+real library. Unknown page tags (SilverFast's 35243/35244), IPTC datasets, Photoshop resources,
+PrintIM entries and maker-note tags travel with their blocks and pass.
 
 A tag that cannot be carried (a private tag of the IFD type, very rare) gives:
 - mode 8 and an in-place swap (modes 2/5): `SKIP (private tags <codes> would be lost - original

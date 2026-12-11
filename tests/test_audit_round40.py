@@ -494,7 +494,9 @@ def test_a_maker_note_offset_may_move_in_a_padded_copy(tmp_path, monkeypatch, ca
 # --- every group the comparator reads (round 39's B-1) -----------------------------------------
 
 def test_every_group_of_the_comparator_has_a_purge_case():
-    assert set(GROUP_CHANGES) == set(tw._DIFF_GROUPS)
+    # Round 48: every group but tw._DIFF_NOT_COMPARED; these are the ones read before.
+    assert all(tw.diff_compared(expected.split(": ")[0])
+               for _, expected in GROUP_CHANGES.values())
 
 
 @pytest.mark.parametrize("group", sorted(GROUP_CHANGES))

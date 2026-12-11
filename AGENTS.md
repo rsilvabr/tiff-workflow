@@ -198,13 +198,19 @@ starts it.
   copy-exif, `FLOAT_SAMPLES` in Delete OLD_TIFFs), and no writer changes the colour under alpha 0.
   **The metadata gate** (audit round 36, owner's decision 45): every rewrite, in every mode, is
   compared with its source by `tw.tiff_metadata_diff` -- tiffraw for every tag of every page,
-  one exiftool reading of both files for XMP/IPTC/EXIF/GPS/Interop/Photoshop -- before the pixel
-  gates; a difference is an ERROR and the source stays. What a rewrite may change is ONE list,
+  ONE exiftool reading of both files (`tw.METADATA_READING` through `tw.metadata_readings`, with
+  `-u`: the tags exiftool does not know too, round 48, owner's answer Q3; `-U` measured, not used)
+  of every group but ONE named list, `tw._DIFF_NOT_COMPARED` (the page tags `IFDn`/`SubIFD*`,
+  which tiffraw compares; the ICC profiles; `File`, `System`, `Composite`, `ExifTool`; owner's
+  answer Q4: a list of the groups to compare is how the gate went blind to `IPTC2` and PrintIM,
+  round 48) -- before the pixel gates; a difference is an ERROR and the source stays. A group
+  added to that list is the owner's decision; `MAKER_NOTE_OFFSET_TAGS` stays a list of names (an
+  unknown maker-note tag is compared by value). What a rewrite may change is ONE list,
   `REWRITE_MAY_CHANGE` (plus `THUMBNAIL_PAGE_MAY_CHANGE` on a page the source marks as a
   thumbnail): a tag added to it is the owner's decision, and one taken off too (round 47:
   X/YPosition off, PageNumber kept -- a rewrite that changes the page count changes it). The
   purge does not count an IPTC dataset its copy holds twice, the same value as the backup's
-  Photoshop block (`_iptc_from_photoshop_block`; round 47). The wizard's padded conversion uses the
+  in another IPTC block (`_iptc_from_photoshop_block`; rounds 47, 48). The wizard's padded conversion uses the
   same copy and gate since round 39, with `may_change=PADDED_MAY_CHANGE` (BitsPerSample and the
   four sample-value tags, which `padded_sample_values` writes for 8 bits; owner's decision 3 of
   07/12/2026) -- a tag on a may-change list must still be there. The wizard's Delete OLD_TIFFs
@@ -213,8 +219,12 @@ starts it.
   went 16 -> 8 with equal pixels (`_is_padded_copy`); `thumb_page=True` only for a thumbnail next
   to page 0, and only when no page pair kept every pixel (equal pixels: every page is judged with
   its own tags, and that verdict is final); a removed thumbnail page only when it held nothing of
-  its own. What the copy ADDS (ICC, SubfileType, XMP, IPTC) is checked too (`_copy_additions`), all but
-  an IPTC record version it gained (`tw.IPTC_RECORD_VERSION_TAGS`, the one list; round 41).
+  its own. What the copy ADDS (ICC, SubfileType, and any value of a compared group, the same
+  reading -- `tw.diff_compared`; round 48) is checked too (`_copy_additions`), all but an IPTC
+  record version it gained in the IPTC of any block (`tw.is_iptc_record_version` reads
+  `tw.IPTC_RECORD_VERSION_TAGS`, the one list; rounds 41, 48) and an EXIF tag the writers invent
+  (`tw.WRITER_INVENTED_TAGS`: versions before 3.4.0-dev2 added them, and every purge before
+  round 48 released such a pair).
   Strict (owner's decision 4 of 07/12/2026): a copy an earlier version wrote that lost a tag
   keeps its backup, and the purge says "keep the backup (docs/known_issues.md)"; a copy that only
   differs gets its own message (`_DIFFERS`). A list that only got shorter (one of two keywords)
@@ -317,7 +327,14 @@ starts it.
   the same hole (copy_exif's JPEG -> TIFF copy); there the destination can hold IPTC of its
   own, so its IPTC is copied onto itself first (`-tagsfromfile @ -IPTC:All`) and exiftool
   rewrites the whole block in the new charset -- without that a Latin caption is left
-  mislabelled as UTF-8.
+  mislabelled as UTF-8. Only a TIFF with an IPTC tag (33723) of its own gets that self-copy
+  (`_tiff_has_iptc_tag`; round 48): from IPTC that lives only in a Photoshop block it made a NEW
+  tag without the charset (`???`) nor the times, and `--compress-zip` then wrote it over the block.
+- **exiftool `-m` makes a missing tag an empty text in `-if` and `-p`** (round 48): `defined
+  $Tag` is then true for EVERY file -- test the value (`$IFD0:IPTC-NAA and ...`). A tag exiftool
+  does not know (`-u`) is not there in `-if` at all; in `-p` it is
+  (`${FileName;undef $_ unless ...}` drops the line). Test a `docs/known_issues.md` filter typed
+  at the `cmd` prompt (one `%`; a `.bat` needs `%%`).
 - **exiftool gives an IPTC time without a zone the COMPUTER's zone** when it writes it (round
   32; `WriteIPTC.pl`, no option): any copy that rewrites IPTC turned Capture One's `15:02:12`
   into `+09:00` in Japan, `-03:00` in Brazil. ImageMagick carries the IPTC block byte for byte:

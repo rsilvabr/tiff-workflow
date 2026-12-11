@@ -28,6 +28,60 @@ writes (it adds no history entry).
 
 ## The list, newest first
 
+### copy-exif wrote the IPTC of the Photoshop block again, without its character set -- v2.9.1 to 3.4.0-dev13
+
+**What:** `copy-exif` copies a TIFF's own IPTC onto itself before the camera's tags (so a caption
+keeps its character set when the JPEG brings UTF-8 IPTC). On a TIFF whose IPTC lives only in its
+Photoshop block (Sony's Edit / Exposure X exports; exiftool calls that IPTC `IPTC2`) that self-copy
+made a NEW IPTC tag without the character set and without the times: a Japanese caption came out
+as `???` there. Without `--compress-zip` the Photoshop block still holds the original. **With
+`--compress-zip` ImageMagick then wrote that tag over the block's IPTC: the original text and the
+time are gone from the file**, and the line said `OK+ZIP`. Measured on v3.3.0 and 3.4.0-dev13; rare
+for copy-exif's usual files (Fuji's converter and Capture One write no Photoshop block, or their
+own IPTC tag). Since 3.4.0-dev14 a TIFF without an IPTC tag of its own gets no self-copy. (With
+`--compress-zip` such a file can still come out with its IPTC held twice, with nothing lost, when
+the camera JPEG's resolution differs from the TIFF's: the IPTC block is then copied back.)
+**Which files:** in `cmd`, the TIFFs with an IPTC tag AND IPTC in their Photoshop block that no
+`compress` rewrote, with the caption of each:
+
+```
+exiftool -r -ext tif -ext tiff -m -if "$IFD0:IPTC-NAA and $IPTC2:ApplicationRecordVersion and not $HistorySoftwareAgent" -p "$Directory/$FileName | tag: $IPTC:Caption-Abstract | block: $IPTC2:Caption-Abstract" "D:\Photos"
+```
+
+(`-m` makes a missing tag an empty text, which the condition reads as false; `defined` would be
+true for every file.) Tested on the files v3.3.0 and 3.4.0-dev13 wrote with and without
+`--compress-zip` (listed, `tag: Legenda ç ???`); not listed: the original, the file 3.4.0-dev14
+wrote without `--compress-zip`, and a copy `compress` wrote (it has a History). Listed too, with
+the same text in both: a file 3.4.0-dev14 wrote with `--compress-zip` and the IPTC twice.
+**What to do:** where `block:` still holds the right text (`--compress-zip` not used), delete the
+tag the self-copy made: `exiftool -overwrite_original -IFD0:IPTC-NAA= <file>` (tested: the IPTC
+is then the block's, Japanese and time included). Where both show `?`, the text is not in the
+file any more: export the photo again from the program that made it.
+
+### A tag ExifTool does not know, in the EXIF or GPS directory, was dropped -- before 3.4.0-dev14
+
+**What:** a rewrite copies the EXIF, GPS and Interoperability directories with exiftool, which
+copies only the tags it knows; a tag it does not know there (a maker's or an app's private EXIF
+tag) was left out, and the metadata gate, which read the files the same way, did not see it: the
+line said `OK`, and Delete OLD_TIFFs let the backup -- the tag's last copy -- go. Every version
+(measured on v3.3.0 and 3.4.0-dev6, `compress` mode 8, and the padded conversion). None known
+among real files: no such tag in the 160 test TIFFs nor in the 1509 TIFFs of a real library
+(read with `exiftool -u`). Since 3.4.0-dev14 the gate reads them (`-u`): such a file is refused,
+`ERROR (metadata not carried: ExifIFD:Exif_0xbeef lost ...)`, the original untouched, and
+Delete OLD_TIFFs keeps the backup of a copy that lost one.
+**Which files:** the originals (in `OLD_TIFFs\`, or anywhere) that hold such a tag, in `cmd`:
+
+```
+exiftool -q -q -r -ext tif -ext tiff -u -ExifIFD:all -GPS:all -InteropIFD:all -p "$Directory/${FileName;undef $_ unless grep /_0x[0-9a-f]{4}$/i, keys %{$self->{VALUE}}}" "D:\Photos"
+```
+
+(exiftool names a tag it does not know `Exif_0xbeef`, `GPS_0x0050`: its number; in a `.bat` file
+write `%%` for `%`.) Tested, typed at the `cmd` prompt, on a file with an unknown tag in each of
+the EXIF and GPS directories in `OLD_TIFFs\` (listed) and its copy 3.4.0-dev13 wrote (not listed).
+A copy that lost the tag has no trace of it; mode 8 replaced the original, so only a backup tells.
+**What to do:** for a listed backup in `OLD_TIFFs\`, keep it (Delete OLD_TIFFs keeps it since
+3.4.0-dev14) or put it back over the copy by hand.
+
 ### IPTC written twice, a page position rounded, an ExifVersion added -- before 3.4.0-dev13
 
 **What:** three things a rewrite added or changed that the source did not have. None touches the
@@ -40,7 +94,8 @@ picture, and none lost data.
   after it was written?" -- it was not. Every version that rewrote such a file.
 - **A page position rounded.** `XPosition` / `YPosition` (where a page sits on a page of paper,
   in inches) were rounded to whole pixels: 1.2345 in at 300 dpi became 1.2333. The 49 positions of
-  the test files are all 0, which does not change. Every version.
+  the test files are all 0, which does not change. 3.4.0-dev2 to dev12 (development versions only;
+  v3.3.0 kept the position).
 - **An ExifVersion added.** Where a file's EXIF had no version (Photoshop CS6, Windows Photos,
   SilverFast r9), the copy says `0232`. Every version.
 
@@ -56,13 +111,15 @@ exiftool -r -ext tif -ext tiff -if "defined $IFD0:IPTC-NAA and defined $IPTC2:En
 and the files with a page position that is not 0 (a candidate: compare it with its original):
 
 ```
-exiftool -r -ext tif -ext tiff -if "($XPosition or $YPosition) and $HistorySoftwareAgent =~ /tiff-workflow ([0-2]\.|3\.[0-3]\.|3\.4\.0-dev([1-9]|1[0-2]) )/" -p "$Directory/$FileName $XPosition $YPosition" "D:\Photos"
+exiftool -r -ext tif -ext tiff -m -if "($XPosition or $YPosition) and $HistorySoftwareAgent =~ /tiff-workflow 3\.4\.0-dev([2-9]|1[0-2]) /" -p "$Directory/$FileName $XPosition $YPosition" "D:\Photos"
 ```
 
 Tested on the copies v3.3.0 and 3.4.0-dev12 wrote of a Sony Edit export and of a file with its
-IPTC only in the Photoshop block (listed by the first), and of a file with XPosition 1.2345
-(listed by the second, as 1.233333349); not listed: their originals in `OLD_TIFFs\`, a SilverFast
-scan whose IPTC is its own tag, and the copies 3.4.0-dev13 wrote. An added ExifVersion cannot be
+IPTC only in the Photoshop block (listed by the first), and the copies 3.4.0-dev12 wrote of a file
+with XPosition 1.2345 and of one with only an XPosition (listed by the second, as 1.233333349; `-m`
+lists a file that has one of the two); not listed: their originals in `OLD_TIFFs\`, a SilverFast
+scan whose IPTC is its own tag, the copies 3.4.0-dev13 wrote, and v3.3.0's copy of the position
+file (1.2345, kept). An added ExifVersion cannot be
 told from one the source had: `exiftool -ExifIFD:ExifVersion` on the copy and its original shows
 it. Not found this way: the ZIP `copy-exif --compress-zip` wrote (no history).
 **What to do:** nothing for the IPTC and the ExifVersion: the IPTC is the photo's own, twice, and

@@ -222,10 +222,12 @@ def find_jpeg_pair(run, tif, jpg_index):
     return None
 
 
-def _jpeg_copy_args(source, tag_source, icc_tag, target):
+def _jpeg_copy_args(source, tag_source, icc_tag, target, self_copy=True):
     """The exiftool tag arguments that copy the camera's EXIF onto the TIFF `target`.
     `source` is "JPEG" or "RAF"; `tag_source` the file the tags are read from (the JPEG/RAF
-    itself, or the container made for a '%' name); `icc_tag` "-ICC_Profile" or "".
+    itself, or the container made for a '%' name); `icc_tag` "-ICC_Profile" or "";
+    `self_copy`: whether the TIFF's own IPTC is copied onto itself first (below; False for a TIFF
+    without an IPTC tag of its own, _tiff_has_iptc_tag).
 
     No -unsafe: it stamps the JPEG's GEOMETRY (ImageWidth/Height, ExifImageWidth/Height,
     Orientation) onto a TIFF whose dimensions legitimately differ (Capture One crops and
@@ -239,8 +241,14 @@ def _jpeg_copy_args(source, tag_source, icc_tag, target):
     charset, so a Latin caption the TIFF already had is not left mislabelled as UTF-8. The
     IPTC times stay out of that self-copy: rewritten, a time without a zone gets the computer's
     (audit round 32); left alone, it stays as it was. A time the JPEG brings is still copied
-    (exiftool then adds the zone: a camera's JPEG has no IPTC)."""
-    tags = (["-tagsfromfile", "@", "-IPTC:All"] + [f"--IPTC:{t}" for t in tw.IPTC_TIME_TAGS]
+    (exiftool then adds the zone: a camera's JPEG has no IPTC).
+    Only a TIFF with an IPTC tag (33723) of its own gets that self-copy (audit round 48, round 47's
+    checker m3): one whose IPTC lives only in its Photoshop block (Sony Edit / Exposure X) got a
+    NEW tag from it, without the charset (a Japanese caption came out as '???') and without the
+    times -- and with --compress-zip ImageMagick then wrote that tag over the block's IPTC, the
+    original text gone. There is no IPTC of its own to relabel, so nothing to copy."""
+    own = ["-tagsfromfile", "@", "-IPTC:All"] + [f"--IPTC:{t}" for t in tw.IPTC_TIME_TAGS]
+    tags = ((own if self_copy else [])
             + ["-tagsfromfile", tag_source, "-EXIF:All", "-XMP:All", "-IPTC:All",
                "-IPTC:CodedCharacterSet<IPTC:CodedCharacterSet",
                "--ImageWidth", "--ImageHeight", "--ImageLength",
@@ -254,6 +262,16 @@ def _jpeg_copy_args(source, tag_source, icc_tag, target):
         tags.append(icc_tag)
     tags.append(target)
     return tags
+
+
+def _tiff_has_iptc_tag(tiff):
+    """Whether page 0 of `tiff` holds an IPTC tag (33723) -- where exiftool writes the IPTC of a
+    TIFF; None when tiffraw cannot read the file (the caller then keeps the self-copy, as every
+    version before 3.4.0-dev14 did)."""
+    try:
+        return 33723 in tw.tiffraw.read_structure(tiff).pages[0].tags
+    except tw.tiffraw.TiffRawError:
+        return None
 
 
 class ZipStaged(NamedTuple):
@@ -502,7 +520,8 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
         own.append(jpeg_meta)
     jpeg_tag_source = jpeg_meta or p.jpeg
 
-    tags = _jpeg_copy_args(p.source, jpeg_tag_source, icc_tag, tiff_target)
+    tags = _jpeg_copy_args(p.source, jpeg_tag_source, icc_tag, tiff_target,
+                           self_copy=_tiff_has_iptc_tag(tiff_target) is not False)
 
     # ONE -q, not two: the second suppresses WARNINGS, and a warning is the only signal
     # exiftool gives when the tagsfromfile source could not be opened -- it still exits 0.

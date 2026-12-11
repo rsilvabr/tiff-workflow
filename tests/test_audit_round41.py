@@ -131,7 +131,8 @@ def test_the_record_version_tags_are_one_tuple_in_the_common_module():
     assert tw.IPTC_RECORD_VERSION_TAGS == ("IPTC:EnvelopeRecordVersion",
                                            "IPTC:ApplicationRecordVersion")
     src = (ROOT / "tiff_workflow" / "wizard.py").read_text(encoding="utf-8")
-    assert "tw.IPTC_RECORD_VERSION_TAGS" in src
+    # round 48: read through tw.is_iptc_record_version (the IPTC of any block), still this tuple
+    assert "tw.is_iptc_record_version" in src
     assert "EnvelopeRecordVersion\"" not in src and "ApplicationRecordVersion\"" not in src
 
 
