@@ -10,6 +10,22 @@ the [GitHub Releases page](https://github.com/rsilvabr/tiff-workflow/releases).
 
 ---
 
+## v3.4.0-dev13
+
+Development version, not published (tag only). Audit round 47: what the rewrite writes.
+
+- **A TIFF whose IPTC lives only in its Photoshop block keeps it as it is**: Sony's Edit / Exposure X exports came out with the IPTC written a second time (its own IPTC tag) and the record versions added to the Photoshop block's copy, and Delete OLD_TIFFs then kept the backup for ever ("edited after it was written?"). The Photoshop block now goes through byte for byte with nothing added, and Delete OLD_TIFFs releases a copy an earlier version wrote that way. [known_issues.md](known_issues.md)
+- **A page's XPosition / YPosition comes back exactly**: ImageMagick rounded them to whole pixels (1.2345 in -> 1.2333 at 300 dpi) and nothing compared them; they are compared now
+- **No ExifVersion is added** to an EXIF directory that had none (Photoshop CS6, Windows Photos, SilverFast r9)
+- Measured and left: a big-endian SilverFast scan whose IPTC ImageMagick cannot carry still gains `ApplicationRecordVersion` (exiftool writes it back); Delete OLD_TIFFs does not count it, as since 3.4.0-dev7
+- `docs/known_issues.md`: a float TIFF rewritten before 3.4.0-dev12 is put back from `OLD_TIFFs\` by hand -- Restore keeps such a pair (round 46's checker, m1)
+
+For the release notes:
+- A TIFF with its IPTC in the Photoshop block (Sony Edit / Exposure X) keeps it exactly, without a second copy
+- Page positions (XPosition / YPosition) are kept exactly, and no ExifVersion is added to an EXIF that had none
+
+---
+
 ## v3.4.0-dev12
 
 Development version, not published (tag only). Audit round 46: float TIFFs and the sample layout.

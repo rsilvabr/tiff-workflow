@@ -3121,8 +3121,9 @@ def _copy_additions(old_path: Path, new_path: Path, pairs, timeout) -> List[str]
     anywhere but what a rewrite writes on purpose (tw._DIFF_OWN: its History entry, the XMP
     toolkit's name), nor an IPTC record version (tw.IPTC_RECORD_VERSION_TAGS: exiftool adds
     them when it rewrites the block, as v3.3.0 did -- the IIM's version, no data of the photo;
-    audit round 41). tw.tiff_metadata_diff answers the other way, what the copy lost or
-    changed. Raises when a reader cannot read -- the caller refuses."""
+    audit round 41), nor an IPTC dataset the backup holds with the same value in its Photoshop
+    block (_iptc_from_photoshop_block; round 47). tw.tiff_metadata_diff answers the other way,
+    what the copy lost or changed. Raises when a reader cannot read -- the caller refuses."""
     s = tw.tiffraw.read_structure(str(old_path))
     d = tw.tiffraw.read_structure(str(new_path))
     out = []
@@ -3140,9 +3141,20 @@ def _copy_additions(old_path: Path, new_path: Path, pairs, timeout) -> List[str]
     for key, value in new_keys.items():
         if (key.startswith(("XMP-", "IPTC:")) and not key.startswith(tw._DIFF_OWN)
                 and key not in tw.IPTC_RECORD_VERSION_TAGS
-                and key not in old_keys and value not in ("", [], {})):
+                and key not in old_keys and value not in ("", [], {})
+                and not _iptc_from_photoshop_block(key, value, old_keys)):
             out.append(f"{key} added")
     return out
+
+
+def _iptc_from_photoshop_block(key: str, value, old_keys: Dict) -> bool:
+    """Whether an IPTC dataset the copy holds in its IPTC tag (`IPTC:X`) is one the backup holds,
+    with the same value, in its Photoshop block (`IPTC2:X`): every version before 3.4.0-dev13
+    wrote the IPTC of a file that had it only in that block a second time, as a 33723 block
+    (audit round 47, C-2; measured on the v3.3.0 and 3.4.0-dev12 copies of a Sony Edit / Exposure X
+    export: every IPTC dataset they added is such a duplicate, or a record version). A duplicate
+    of the photo's own data is no edit."""
+    return key.startswith("IPTC:") and old_keys.get("IPTC2:" + key[len("IPTC:"):]) == value
 
 
 def _removed_thumbnail_losses(old_path: Path, pages,

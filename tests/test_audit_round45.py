@@ -470,7 +470,9 @@ def test_page_0_s_white_point_is_still_compared(tmp_path, thumb_page):
     assert any("318" in d or "WhitePoint" in d for d in diff), diff
     # FillOrder, X/YPosition and PageNumber are ImageMagick's own on every page since round 36
     # (REWRITE_MAY_CHANGE, unchanged here); the two colorimetry tags are compared on page 0.
-    assert set(SIX) & tw.REWRITE_MAY_CHANGE == {266, 286, 287, 297}
+    # (286/287 left REWRITE_MAY_CHANGE in audit round 47, C-3: still on THUMBNAIL_PAGE_OWN.)
+    assert set(SIX) & tw.REWRITE_MAY_CHANGE == {266, 297}
+    assert {286, 287} <= tw.THUMBNAIL_PAGE_OWN
     assert not {318, 319} & (tw.REWRITE_MAY_CHANGE | tw.THUMBNAIL_PAGE_MAY_CHANGE)
     assert set(SIX) <= tw.THUMBNAIL_PAGE_OWN
 

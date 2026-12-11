@@ -201,7 +201,10 @@ starts it.
   one exiftool reading of both files for XMP/IPTC/EXIF/GPS/Interop/Photoshop -- before the pixel
   gates; a difference is an ERROR and the source stays. What a rewrite may change is ONE list,
   `REWRITE_MAY_CHANGE` (plus `THUMBNAIL_PAGE_MAY_CHANGE` on a page the source marks as a
-  thumbnail): a tag added to it is the owner's decision. The wizard's padded conversion uses the
+  thumbnail): a tag added to it is the owner's decision, and one taken off too (round 47:
+  X/YPosition off, PageNumber kept -- a rewrite that changes the page count changes it). The
+  purge does not count an IPTC dataset its copy holds twice, the same value as the backup's
+  Photoshop block (`_iptc_from_photoshop_block`; round 47). The wizard's padded conversion uses the
   same copy and gate since round 39, with `may_change=PADDED_MAY_CHANGE` (BitsPerSample and the
   four sample-value tags, which `padded_sample_values` writes for 8 bits; owner's decision 3 of
   07/12/2026) -- a tag on a may-change list must still be there. The wizard's Delete OLD_TIFFs
@@ -294,9 +297,20 @@ starts it.
   `crs:HealVersion`). The History entry is `+=` when the XMP is left out (`=` would replace the
   source's entries with this one) and `=` when it is copied (jxl-photo #531). The tags the
   writers invent, `WRITER_INVENTED_TAGS` (sRGB primaries and white point on every page, ExifIFD
-  ColorSpace/ComponentsConfiguration, YCbCrPositioning), are deleted in the same command where
-  the SOURCE lacks them (`tiff_facts().present`). Protected tags are copied only when named
-  (`-ExifIFD:Padding`).
+  ColorSpace/ComponentsConfiguration/ExifVersion, YCbCrPositioning), are deleted in the same
+  command where the SOURCE lacks them (`tiff_facts().present`). magick ROUNDS a page's
+  XPosition/YPosition to whole pixels (round 47): where the source has them, magick's are deleted
+  in the same command (`position_deletions`) and `carry_missing_tags` puts the source's bytes back.
+  Protected tags are copied only when named (`-ExifIFD:Padding`).
+- **IPTC inside the Photoshop block** (34377, resource 0x0404; exiftool's group `IPTC2`; Sony's
+  Edit / Exposure X exports; round 47): magick carries the block byte for byte AND writes a 33723
+  of its own from it; copied by exiftool, the IPTC came out twice, the block edited.
+  `carried_groups` counts that IPTC as carried when the block came through and magick's 33723
+  holds exactly its datasets, and `photoshop_iptc_copy_deletion` deletes that 33723 by its tag,
+  `-IFD0:IPTC-NAA=` -- never `-IPTC:all=`, which deletes the IPTC inside the block as well.
+  exiftool (13.59) writes `IPTC:ApplicationRecordVersion` back when it writes record 2, even when
+  the same command deletes it (only a second command removes it): the purge tolerates the record
+  versions instead (`tw.IPTC_RECORD_VERSION_TAGS`).
 - **`-tagsfromfile ... -all:all` does not copy `IPTC:CodedCharacterSet`** (round 28): into a
   file (or the MIE container) without it, UTF-8 IPTC text is written as Latin, Japanese as
   `?`. Add `-IPTC:CodedCharacterSet<IPTC:CodedCharacterSet` after `-all:all`. `-IPTC:All` has

@@ -12,6 +12,69 @@ This document tracks critical and significant bug fixes applied to the TIFF Work
 > that way now. Rounds 8-14 shipped after v2.2 and make up **v2.3**. Rounds 15-16 make up **v2.4**,
 > rounds 17-22 **v2.5**.
 
+## v3.4.0-dev13 - Audit round 47: what the rewrite writes
+
+The seventh round of the fixes for the audit of 2026-12-10 (the unified report's U-13, U-18, U-31;
+auditor C's C-2 written half, C-3, C-4's ExifVersion), from the plan
+`261211_Fable_plan_audit-fixes.md`, round 47, and round 46's checker m1. Owner's answers Q5 first
+half (both (a) and (b), (b) only if exiftool keeps the deletion), Q6 (X/YPosition off the list;
+PageNumber measured), Q7 (ExifVersion deleted). Reproduced with auditor C's
+`repro_C2_iptc_rewritten.py --real`, `repro_C3_xposition.py`, `repro_C4_added_tags.py` and
+`padded_check.py`; every new test that is not a guard fails on dev12 (`tests/test_audit_round47.py`).
+
+### MEDIUM - the IPTC of a file that has it only in its Photoshop block was written a second time
+**Issue:** Sony's Edit / Exposure X exports hold their IPTC only inside the Photoshop block (tag
+34377, resource 0x0404; exiftool's group IPTC2). ImageMagick carried the block byte for byte but
+wrote a 33723 of its own from it, and `carried_groups` counted the IPTC carried only through a
+33723 of the source, so exiftool copied the IPTC again: the copy held it twice, with the two
+record versions added to both blocks. `compress` said OK; Delete OLD_TIFFs kept the backup for
+ever, `METADATA_MISMATCH (IPTC:CodedCharacterSet added; +4 more) -- ... (edited after it was
+written?)`. Every version; the gate cannot see the IPTC2 side (round 48).
+- **Fix:** with no 33723 on any page of the source and the Photoshop block carried byte for byte,
+  the IPTC counts as carried when magick's 33723 holds exactly the block's datasets
+  (`tiffraw.photoshop_resources`, `_is_photoshop_iptc_copy`), and the copy's own command deletes
+  that 33723 by its tag (`photoshop_iptc_copy_deletion`: `-IFD0:IPTC-NAA=`; `-IPTC:all=` would
+  delete the block's IPTC too). Delete OLD_TIFFs does not count an IPTC dataset a copy holds with
+  the same value as the backup's Photoshop block (`_iptc_from_photoshop_block`): measured on the
+  v3.3.0 and dev12 copies of the Sony export and of a synthetic file, every IPTC dataset they
+  added was such a duplicate or a record version. The tests read the IPTC directly (exiftool
+  `-IPTC:all` and the block's bytes), not through the gate.
+- **Files:** `tiff_workflow/tiffraw.py`, `tiff_workflow/common.py`, `tiff_workflow/wizard.py`,
+  `docs/known_issues.md`, `AGENTS.md`, `tests/test_audit_round47.py`.
+
+### LOW (measured, not changed) - the IPTC record versions of a SilverFast scan
+**Issue:** a big-endian SilverFast scan whose IPTC is typed LONG (magick byte-swaps it, so the copy
+writes it) gains `ApplicationRecordVersion`. C-2(b) was to delete it in the same command.
+- **Fix:** none: exiftool 13.59 writes `ApplicationRecordVersion` back when it writes record 2,
+  even when the same command deletes it (with and without `-m`; only a second command removes it,
+  and the copy is one command). Round 41's tolerance (`IPTC_RECORD_VERSION_TAGS`) stays the
+  answer; a guard test pins exiftool's behaviour.
+- **Files:** `tiff_workflow/common.py` (comment), `AGENTS.md`, `tests/test_audit_round47.py`.
+
+### MEDIUM - XPosition / YPosition were rounded and never compared
+**Issue:** 286 and 287 were in `REWRITE_MAY_CHANGE` ("ImageMagick writes 0"); magick reads a
+source's value as an offset in whole pixels and writes that back: 1.2345 in at 300 dpi became
+1.233333349. `compress` said OK and the purge IDENTICAL.
+- **Fix:** off the list (owner's answer Q6); where the source has them, the copy's command deletes
+  magick's (`position_deletions`) and `carry_missing_tags` puts the source's bytes back, on every
+  page. PageNumber (297) stays on the list, measured: the 35 fixtures that have it hold the
+  (page, pages) magick writes, but `--generate-thumbnail` turns (0, 1) into (0, 2). A pair an
+  earlier version wrote with a rounded position is now kept by Delete OLD_TIFFs (all 49 positions
+  of the fixtures are 0).
+- **Files:** `tiff_workflow/common.py`, `tests/test_audit_round47.py`.
+
+### LOW - an ExifVersion was added to an EXIF directory that had none
+**Issue:** exiftool adds `ExifVersion 0232` when it writes an EXIF directory without one (Photoshop
+CS6, Windows Photos, SilverFast r9).
+- **Fix:** `ExifIFD:ExifVersion` joins `WRITER_INVENTED_TAGS` (and so `tiff_facts` reads it): deleted
+  in the copy's command where the source had none (owner's answer Q7). magick's Orientation 1,
+  ResolutionUnit 2 and ExtraSamples 0 stay (TIFF defaults; documented in round 53).
+- **Files:** `tiff_workflow/common.py`, `tests/test_audit_round47.py`.
+
+### LOW (docs) - the float entry of known_issues sent the reader to Restore (round 46's checker, m1)
+- **Fix:** move `OLD_TIFFs\<name>` over the copy by hand; Restore keeps such a pair (`FLOAT_SAMPLES`).
+- **Files:** `docs/known_issues.md`.
+
 ## v3.4.0-dev12 - Audit round 46: float TIFFs and the sample layout
 
 The sixth round of the fixes for the audit of 2026-12-10 (the unified report's U-07, U-24, U-11;

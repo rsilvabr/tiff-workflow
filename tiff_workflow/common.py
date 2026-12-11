@@ -1671,10 +1671,11 @@ def carried_groups(src, dst):
     """The groups of CARRIED_GROUPS that `dst` (a TIFF magick wrote from `src`) already holds
     exactly as `src`, read with tiffraw: the XMP packet (tag 700 of page 0) byte for byte;
     every page's ICC profile (34675) byte for byte, page by page; the IPTC datasets (33723 of
-    page 0) as a list of (record, dataset, bytes), the padding after them ignored; the
-    Photoshop resources (34377 of page 0) byte for byte. A group the source does not have is
-    not in the answer (nothing to leave out). Anything that cannot be read: not carried --
-    copied as before, never lost."""
+    page 0) as a list of (record, dataset, bytes), the padding after them ignored -- or, when
+    neither file has a 33723, the Photoshop block that holds the source's IPTC carried (audit
+    round 47); the Photoshop resources (34377 of page 0) byte for byte. A group the source does
+    not have is not in the answer (nothing to leave out), but for that IPTC. Anything that
+    cannot be read: not carried -- copied as before, never lost."""
     try:
         s = tiffraw.read_structure(src)
         d = tiffraw.read_structure(dst)
@@ -1700,11 +1701,47 @@ def carried_groups(src, dst):
                 out.add("IPTC")
         except tiffraw.TiffRawError:
             pass
+    elif (a is None and "Photoshop" in out
+          and not any(33723 in p.tags for p in s.pages)
+          and (b is None or _is_photoshop_iptc_copy(b, raw(s, 0, 34377)))):
+        # No IPTC tag on any page of the source, and the Photoshop block came through byte for
+        # byte: the source's IPTC, if it has any, lives in that block (Sony's Edit / Exposure X
+        # exports; exiftool's IPTC2) and is there exactly as it was. Copied, exiftool wrote it
+        # again, added the record versions and edited the Photoshop block too (audit round 47,
+        # C-2(a)). ImageMagick writes a 33723 of its own from that block: it counts only when
+        # it holds exactly the block's datasets, and the copy then deletes it
+        # (photoshop_iptc_copy_deletion).
+        out.add("IPTC")
     icc = [(i, raw(s, i, 34675)) for i in range(len(s.pages))]
     icc = [(i, v) for i, v in icc if v is not None]
     if icc and all(raw(d, i, 34675) == v for i, v in icc):
         out.add("ICC_Profile")
     return frozenset(out)
+
+
+def _is_photoshop_iptc_copy(iptc, photoshop):
+    """Whether the IPTC tag value `iptc` (33723) holds exactly the datasets of the IPTC resource
+    (0x0404) of the Photoshop block `photoshop` (34377): what ImageMagick writes when its source
+    has its IPTC only there. Anything that cannot be read: False."""
+    if photoshop is None:
+        return False
+    try:
+        blocks = [v for rid, v in tiffraw.photoshop_resources(photoshop) if rid == 0x0404]
+        return len(blocks) == 1 and tiffraw.iptc_datasets(iptc) == tiffraw.iptc_datasets(blocks[0])
+    except tiffraw.TiffRawError:
+        return False
+
+
+def photoshop_iptc_copy_deletion(src, dst, carried):
+    """["-IFD0:IPTC-NAA="] when `dst` (a TIFF magick wrote) holds on page 0 an IPTC tag its
+    source never had: magick's copy of the IPTC in the source's Photoshop block, which
+    carried_groups found equal to it (audit round 47, C-2(a)). Deleted in the copy's own command
+    -- by its tag, never `-IPTC:all=`, which deletes the IPTC inside the Photoshop block as well.
+    `src`, `dst`: tiffraw structures."""
+    if ("IPTC" in carried and dst.pages and 33723 in dst.pages[0].tags
+            and not any(33723 in p.tags for p in src.pages)):
+        return ["-IFD0:IPTC-NAA="]
+    return []
 
 
 #: The tags the writers ADD to a file that did not have them (audit round 36, F2-1-06,
@@ -1714,8 +1751,15 @@ def carried_groups(src, dst):
 #: ComponentsConfiguration, and YCbCrPositioning through the metadata container of the '%'
 #: route. Each is deleted in the copy's own command, after the copy, on every page where the
 #: SOURCE does not have it ("IFDn" = each page). What the source has is copied as it is.
+#: ExifVersion too (audit round 47, C-4; owner's answer Q7): exiftool adds 0232 to an EXIF
+#: directory that had none (Photoshop CS6, Windows Photos, SilverFast r9).
+#: Not here, measured (audit round 47, C-2(b)): the IPTC record versions exiftool adds when it
+#: writes the IPTC of a big-endian SilverFast scan (typed LONG, byte-swapped by magick) -- the
+#: delete in the same command does not hold, exiftool 13.59 writes ApplicationRecordVersion
+#: back; the purge tolerates them instead (IPTC_RECORD_VERSION_TAGS).
 WRITER_INVENTED_TAGS = ("IFDn:WhitePoint", "IFDn:PrimaryChromaticities", "ExifIFD:ColorSpace",
-                        "ExifIFD:ComponentsConfiguration", "IFD0:YCbCrPositioning")
+                        "ExifIFD:ComponentsConfiguration", "IFD0:YCbCrPositioning",
+                        "ExifIFD:ExifVersion")
 
 
 def invented_tag_deletions(present, pages):
@@ -1732,6 +1776,25 @@ def invented_tag_deletions(present, pages):
     return out
 
 
+#: The page tags ImageMagick writes from its own reading of the source's value (audit round 47,
+#: C-3): it reads XPosition / YPosition as an offset in whole pixels and writes that back
+#: (1.2345 in at 300 dpi -> 1.2333). Code -> exiftool name.
+POSITION_TAGS = {286: "XPosition", 287: "YPosition"}
+
+
+def position_deletions(src, pages, thumb_page=False):
+    """The deletions (`-IFDn:XPosition=`, `-IFDn:YPosition=`) of what magick wrote on each page
+    of the written file where the SOURCE has the tag: the copy leaves the page tags out
+    (`--IFDn:all`), and carry_missing_tags, which runs after the command, appends the source's
+    bytes in their place. `src`: the source's tiffraw structure; `pages`: the written file's
+    page count; with `thumb_page` only page 0 is the source's (_page_pairs)."""
+    out = []
+    for i in range(min(pages, 1 if thumb_page else len(src.pages))):
+        out += [f"-IFD{i}:{name}=" for code, name in POSITION_TAGS.items()
+                if code in src.pages[i].tags]
+    return out
+
+
 #: The tags of a page that describe how its pixels are STORED: a ZIP rewrite changes them on
 #: purpose, so they are neither carried over (carry_missing_tags) nor compared
 #: (tiff_metadata_diff). What the pixels ARE (layout, bits) is tiff_sample_layout_kept's.
@@ -1742,10 +1805,17 @@ STRUCTURAL_TAGS = frozenset({256, 257, 258, 259, 262, 273, 277, 278, 279, 284, 3
 #: hold the written file to the source's value for these. A tag added to this list is the
 #: owner's decision (audit round 36, decision 45): every other tag must come back with the
 #: same value, or the rewrite is refused.
+#: XPosition / YPosition (286, 287) are not on it since audit round 47 (C-3; owner's answer
+#: Q6): ImageMagick rounds a source's value to whole pixels (1.2345 in at 300 dpi -> 370/300),
+#: so the copy deletes the ones magick wrote where the source has them (position_deletions)
+#: and carry_missing_tags puts the source's bytes back; the 0 magick writes where the source
+#: had none is not compared (the comparator iterates the source's tags).
 REWRITE_MAY_CHANGE = STRUCTURAL_TAGS | frozenset({
     266,            # FillOrder: ImageMagick writes 1 (the default when absent)
-    286, 287,       # XPosition / YPosition: ImageMagick writes 0
-    297,            # PageNumber: ImageMagick writes it on every page
+    297,            # PageNumber: ImageMagick writes (page, pages) on every page -- measured in
+                    # audit round 47 (Q6): the 35 fixtures that have it hold exactly that, but a
+                    # healthy rewrite that changes the page count changes it
+                    # (--generate-thumbnail: (0, 1) -> (0, 2)), so it stays
     700,            # XMP: compared field by field from exiftool's reading (part c)
     33723,          # IPTC: compared dataset by dataset from exiftool's reading (part c)
     34377,          # Photoshop resources: compared from exiftool's reading (part c)
@@ -2289,7 +2359,9 @@ def finish_written_tiff(dst, tag_source, markers, history=None, src_iptc_times=(
                         src_present=None, thumb_page=False, timeout=None):
     """The writes onto a TIFF magick just wrote, in ONE exiftool command, so the file is
     rewritten ONCE: the metadata from `tag_source`, then the deletions of what the writers
-    invented (invented_tag_deletions), then the page `markers` (subfile_marker_args: [] =
+    invented (invented_tag_deletions), the page positions magick rounded
+    (position_deletions) and magick's copy of an IPTC that lives in the Photoshop block
+    (photoshop_iptc_copy_deletion), then the page `markers` (subfile_marker_args: [] =
     none to write, None = could not be read, so failed), then, with `history`, this rewrite
     in xmpMM:History (`history` is its Parameters text; _history_assignment says when it is
     `=` and when `+=`). Then the tags neither tool carried are appended (carry_missing_tags).
@@ -2328,18 +2400,25 @@ def finish_written_tiff(dst, tag_source, markers, history=None, src_iptc_times=(
         except ToolError:
             keep = []       # cannot tell: copied as before, never lost
     try:
-        pages = len(tiffraw.read_structure(dst).pages)
+        dst_structure = tiffraw.read_structure(dst)
+        pages = len(dst_structure.pages)
     except tiffraw.TiffRawError:
+        dst_structure = None
         pages = 0
     try:
-        tiffraw.read_structure(original)
+        src_structure = tiffraw.read_structure(original)
         raw_pages = pages       # the page tags go byte for byte (carry_missing_tags)
         if pages:
             carry_maker_note_condition(original, dst)
     except tiffraw.TiffRawError:
+        src_structure = None
         raw_pages = 0           # the original cannot be read raw: copied by exiftool as before
     command = _restore_metadata_args(tag_source, dst, keep, carried, raw_pages)
     extra = invented_tag_deletions(src_present, pages) if pages else []
+    if src_structure is not None:
+        extra += position_deletions(src_structure, raw_pages, thumb_page)
+        if dst_structure is not None:
+            extra += photoshop_iptc_copy_deletion(src_structure, dst_structure, carried)
     extra += list(markers or [])
     if history is not None:
         extra.append(_history_assignment(history, append="XMP" in carried))

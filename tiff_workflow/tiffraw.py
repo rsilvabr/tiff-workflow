@@ -253,6 +253,36 @@ def iptc_datasets(data):
     return out
 
 
+def photoshop_resources(data):
+    """The image resources of a tag 34377 value (Photoshop's "8BIM" blocks) as [(id, bytes)],
+    in file order: the signature, the resource id, a Pascal name padded to an even length, the
+    data's length and the data, padded to an even length. Zero padding after the last one is
+    ignored. TiffRawError on a block that is not that (audit round 47: the IPTC of a file that
+    has it only there is resource 0x0404)."""
+    out = []
+    i = 0
+    n = len(data)
+    while i < n:
+        if data[i:i + 4] not in (b"8BIM", b"MeSa", b"PHUT", b"AgHg", b"DCSR"):
+            if any(data[i:]):
+                raise TiffRawError(f"Photoshop block: byte {i} is not a resource signature")
+            break
+        if i + 7 > n:
+            raise TiffRawError("Photoshop block cut inside a resource header")
+        rid = struct.unpack(">H", data[i + 4:i + 6])[0]
+        name_len = data[i + 6]
+        i += 6 + ((name_len + 2) & ~1)
+        if i + 4 > n:
+            raise TiffRawError("Photoshop block cut inside a resource header")
+        size = struct.unpack(">I", data[i:i + 4])[0]
+        i += 4
+        if i + size > n:
+            raise TiffRawError("Photoshop block: a resource runs past the end")
+        out.append((rid, bytes(data[i:i + size])))
+        i += size + (size & 1)
+    return out
+
+
 def _ints(page, code, byteorder, default=None):
     t = page.tags.get(code)
     if t is None:

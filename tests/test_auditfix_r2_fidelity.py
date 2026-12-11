@@ -494,7 +494,8 @@ def test_a_block_is_left_out_only_when_the_written_file_has_it_exactly(tmp_path)
     assert tw.invented_tag_deletions(None, 2) == [], "the source unread: nothing deleted"
     assert tw.invented_tag_deletions(frozenset({"IFD0:WhitePoint", "ExifIFD:ColorSpace"}), 2) == [
         "-IFD1:WhitePoint=", "-IFD0:PrimaryChromaticities=", "-IFD1:PrimaryChromaticities=",
-        "-ExifIFD:ComponentsConfiguration=", "-IFD0:YCbCrPositioning="]
+        "-ExifIFD:ComponentsConfiguration=", "-IFD0:YCbCrPositioning=",
+        "-ExifIFD:ExifVersion="]          # audit round 47, C-4 (owner's answer Q7)
 
 
 def test_the_comparator_says_unreadable_never_the_same(tmp_path, monkeypatch):

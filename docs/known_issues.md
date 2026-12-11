@@ -28,6 +28,48 @@ writes (it adds no history entry).
 
 ## The list, newest first
 
+### IPTC written twice, a page position rounded, an ExifVersion added -- before 3.4.0-dev13
+
+**What:** three things a rewrite added or changed that the source did not have. None touches the
+picture, and none lost data.
+- **The IPTC written a second time.** A TIFF whose IPTC lives only in its Photoshop block (Sony's
+  Edit / Exposure X exports; exiftool calls that IPTC `IPTC2`) came out with the same IPTC in a
+  second block (the TIFF's own IPTC tag), and the Photoshop block's copy gained the two IPTC
+  record versions (`EnvelopeRecordVersion`, `ApplicationRecordVersion`: the IIM's version, no
+  data of the photo). Delete OLD_TIFFs kept the backup for ever, saying the copy was "edited
+  after it was written?" -- it was not. Every version that rewrote such a file.
+- **A page position rounded.** `XPosition` / `YPosition` (where a page sits on a page of paper,
+  in inches) were rounded to whole pixels: 1.2345 in at 300 dpi became 1.2333. The 49 positions of
+  the test files are all 0, which does not change. Every version.
+- **An ExifVersion added.** Where a file's EXIF had no version (Photoshop CS6, Windows Photos,
+  SilverFast r9), the copy says `0232`. Every version.
+
+Not changed in 3.4.0-dev13: a big-endian SilverFast scan whose IPTC ImageMagick cannot carry
+gains `ApplicationRecordVersion` (exiftool writes it back even when the same command deletes
+it); Delete OLD_TIFFs does not count it (since 3.4.0-dev7).
+**Which files:** in `cmd`, the files with the IPTC twice:
+
+```
+exiftool -r -ext tif -ext tiff -if "defined $IFD0:IPTC-NAA and defined $IPTC2:EnvelopeRecordVersion and $HistorySoftwareAgent =~ /tiff-workflow ([0-2]\.|3\.[0-3]\.|3\.4\.0-dev([1-9]|1[0-2]) )/" -p "$Directory/$FileName" "D:\Photos"
+```
+
+and the files with a page position that is not 0 (a candidate: compare it with its original):
+
+```
+exiftool -r -ext tif -ext tiff -if "($XPosition or $YPosition) and $HistorySoftwareAgent =~ /tiff-workflow ([0-2]\.|3\.[0-3]\.|3\.4\.0-dev([1-9]|1[0-2]) )/" -p "$Directory/$FileName $XPosition $YPosition" "D:\Photos"
+```
+
+Tested on the copies v3.3.0 and 3.4.0-dev12 wrote of a Sony Edit export and of a file with its
+IPTC only in the Photoshop block (listed by the first), and of a file with XPosition 1.2345
+(listed by the second, as 1.233333349); not listed: their originals in `OLD_TIFFs\`, a SilverFast
+scan whose IPTC is its own tag, and the copies 3.4.0-dev13 wrote. An added ExifVersion cannot be
+told from one the source had: `exiftool -ExifIFD:ExifVersion` on the copy and its original shows
+it. Not found this way: the ZIP `copy-exif --compress-zip` wrote (no history).
+**What to do:** nothing for the IPTC and the ExifVersion: the IPTC is the photo's own, twice, and
+since 3.4.0-dev13 Delete OLD_TIFFs releases such a backup. For a position that mattered (a
+document laid out on a page), put the original back from `OLD_TIFFs\` -- since 3.4.0-dev13
+Delete OLD_TIFFs keeps such a pair, the rounded position being a difference.
+
 ### A floating-point TIFF was rewritten with its samples rounded -- before 3.4.0-dev12
 
 **What:** a TIFF with 32- or 64-bit floating-point samples (SampleFormat 3: HDR merges,
@@ -52,7 +94,9 @@ mode 9 rewrote (listed), its original in `OLD_TIFFs\`, a 16-bit file and a float
 compressed as ZIP in a copy-exif session folder is one (`-if "$SampleFormat =~ /Float/ and
 $Compression =~ /Deflate/"` lists every float ZIP, whoever wrote it).
 **What to do:** where the exact values matter, put the original back from `OLD_TIFFs\` (modes 0
-and 9, if the backup was not deleted: Restore OLD_TIFFs) or from another copy. Since 3.4.0-dev12
+and 9, if the backup was not deleted) by hand: move `OLD_TIFFs\<name>` over the copy. Restore
+OLD_TIFFs keeps such a pair (`FLOAT_SAMPLES`), as Delete OLD_TIFFs does. Or put it back from
+another copy. Since 3.4.0-dev12
 such a file is never rewritten: `SKIP (not rewritten - floating-point samples: ImageMagick would
 round them)` in every mode, `OK+SKIP-ZIP` in copy-exif, and Delete OLD_TIFFs keeps a float pair
 (`FLOAT_SAMPLES (the pixel compare cannot prove floating-point values: the backup is kept)`).
