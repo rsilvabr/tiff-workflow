@@ -335,7 +335,7 @@ def test_a_reading_that_fails_is_never_a_pass(tmp_path, monkeypatch):
         raise tw.ToolError("exiftool failed", "Error: boom", 1)
     monkeypatch.setattr(tw, "exiftool", failing)
     assert tw.tiff_metadata_diff(str(src), str(copy))[-1].startswith("the metadata cannot be read")
-    monkeypatch.setattr(tw, "exiftool", lambda args, **kw: "[{}]")
+    monkeypatch.setattr(tw, "exiftool", lambda args, **kw: "[{}, {}]")
     assert tw.tiff_metadata_diff(str(src), str(copy))[-1].startswith("the metadata cannot be read")
     with pytest.raises(ValueError):
         tw.metadata_readings([src, copy])

@@ -254,17 +254,36 @@ Staged and temporary files left behind by an interrupted run are skipped the sam
 counts are logged.
 
 Since v3.3 (audit round 34) the next run over the same files also REMOVES what a killed run left
-next to them -- the temp sibling `<name>.<8 hex>_<12 hex>.tif`, a staged file, exiftool's
-`<name>_exiftool_tmp` (with it there every later exiftool write of that photo fails) -- but only
-when all of these hold: it is the leftover shape of a file this run writes in that folder,
+next to them -- the temp sibling `<name>.<8 hex>_<12 hex>.tif` (also a temp sibling of a temp
+sibling, which versions before 3.4.0-dev8 wrote), a staged file, exiftool's temp file of either
+-- but only when all of these hold: it is the leftover shape of a file this run writes in that folder,
 another run made it, it is a regular file, it is at least an hour old (write and creation time:
 another run working on the same folder at the same time keeps its files), its original is
 there, and its 8 + 12 hex characters are not all digits (the toolkit never writes such a name:
 `20190815_201908151430_scan.tif` next to `scan.tif` is a photo renamed with a date and a time,
 and is never touched). Anything else of that shape is kept and named in the log; `--dry-run`
 says `Would remove`. The toolkit's own `tw_*` temp files older than an hour go from the temp
-folder. A `--staging-dir` is shared by presets of different folders: what an earlier run left
-there is only reported (`NOTE: N file(s) ... left in the staging folder by an earlier run`).
+folder (`Removed N old temp file(s) named tw_* from <folder>`), and so do the ImageMagick alias
+files of a wizard that ended. A `--staging-dir` is shared by presets of different folders: what
+an earlier run left there is only reported (`NOTE: N file(s) ... left in the staging folder by
+an earlier run`). So is a mode 8 staging folder an earlier mode 8 run left inside the photo tree:
+`NOTE: N file(s) (X GB) left by an earlier mode 8 run in <folder>\_cs8_<id> - not touched` --
+look at it, then delete the folder yourself (since 3.4.0-dev15).
+
+exiftool's `<photo>_exiftool_tmp` right next to a PHOTO (not next to a temp or staged file) is
+**never deleted** (since 3.4.0-dev15): any program that uses exiftool writes that name, and when
+such a program is killed while it copies the new file back over the photo, that file is the
+photo's only whole copy. On the same conditions it is renamed aside, which frees the name
+exiftool needs:
+
+```
+WARN | Set aside 1 file another exiftool left next to D:\Photos\0014.tif: D:\Photos\0014.tif_exiftool_tmp.1a2b3c4d.leftover - it may be the only whole copy of that photo; compare it, then delete it yourself
+```
+
+If the photo then fails, its ERROR line ends with `| set aside next to it: <path>`. Nothing ever
+deletes a `.leftover` file and no run reads it as a photo; every later run over that folder says
+`NOTE: N file(s) set aside by an earlier run (*.leftover) ...` until you delete it. To use it,
+compare it with the photo (rename a copy of it to `.tif` and open it), keep the good one.
 
 Do not start a second run over a folder while the first is still working on it for more than
 an hour: copy-exif `--compress-zip` without a staging folder keeps its staged ZIPs next to the

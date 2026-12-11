@@ -132,8 +132,12 @@ alone. `--dry-run` skips the cap entirely (nothing runs).
    the alpha; an ERROR until v3.2). A ZIP that cannot be moved into place (the TIFF held open by
    another program) is `ERROR (move failed) | <name> | EXIF copied, the TIFF stays uncompressed`,
    and its staged file is removed
-9. What a killed run left next to the TIFFs (a staged file, exiftool's `<name>_exiftool_tmp`)
-   is removed by the next run under the rules of compress (`docs/README_compress_tiff_zip.md`)
+9. What a killed run left next to the TIFFs (a staged file, exiftool's temp file of one) is
+   removed by the next run under the rules of compress (`docs/README_compress_tiff_zip.md`).
+   exiftool's `<photo>_exiftool_tmp` right next to the TIFF is never deleted (since
+   3.4.0-dev15): it may be another program's only whole copy of that photo. It is renamed
+   `<photo>_exiftool_tmp.<run id>.leftover` -- which frees the name, so the EXIF copy works --
+   and reported; delete it yourself once you have compared it
 
 Each run writes its log to `Logs\Copy-S5Pro-Exif\<timestamp>.log` under the **current
 folder** (the one you start it from), like the other backends -- through the wizard, that is

@@ -1377,32 +1377,55 @@ class TestKeepOriginal:
         assert len(names) == 2 and (d / "OLD_TIFFs" / "p.tif").read_bytes() == b"EARLIER BACKUP"
 
     def test_interrupt_puts_back_an_original_whose_copy_never_landed(self, tmp_path, monkeypatch):
-        """Round 16: Ctrl+C between the archive and the swap. A final file that does not
-        decode must not veto the restore."""
+        """Round 16: Ctrl+C between the archive and the swap (step 4 never ran: its temp
+        sibling is still there) -> the original goes back to its free name."""
         d, src, written, st = self._setup(tmp_path)
         (d / "OLD_TIFFs").mkdir()
         backup = d / "OLD_TIFFs" / "p.tif"
         os.rename(src, backup)
+        tmp = d / "p.tif.abcdef12_0123456789ab.tif"
+        tmp.write_bytes(b"VERIFIED COPY")
         run = compress_run("--mode", "9")
-        run.moved_originals.append({"backup": str(backup), "original": str(src), "final_dst": str(src)})
-        run.temp_files.add(str(written))
-        src.write_bytes(b"PARTIAL OUTPUT")
-        monkeypatch.setattr(tw, "zip_integrity", lambda *a, **k: False)
+        run.moved_originals.append({"backup": str(backup), "original": str(src),
+                                    "final_dst": str(src), "tmp": str(tmp)})
+        run.temp_files.update({str(written), str(tmp)})
         cz.cleanup_after_stop(run)
         assert src.read_bytes() == b"ORIGINAL"
-        assert not backup.exists() and not written.exists()
+        assert not backup.exists() and not written.exists() and not tmp.exists()
+
+    def test_interrupt_never_deletes_what_is_at_the_originals_name(self, tmp_path, monkeypatch):
+        """Round 16 deleted a 'partial output' there first; since round 42 step 4 is one rename
+        that never replaces, so a file there before it ran is somebody else's (audit round 49,
+        round 42's m4): kept, and the original stays in OLD_TIFFs, said by name."""
+        d, src, written, st = self._setup(tmp_path)
+        (d / "OLD_TIFFs").mkdir()
+        backup = d / "OLD_TIFFs" / "p.tif"
+        os.rename(src, backup)
+        tmp = d / "p.tif.abcdef12_0123456789ab.tif"
+        tmp.write_bytes(b"VERIFIED COPY")
+        run = compress_run("--mode", "9")
+        run.moved_originals.append({"backup": str(backup), "original": str(src),
+                                    "final_dst": str(src), "tmp": str(tmp)})
+        src.write_bytes(b"ANOTHER PROGRAM'S FILE")
+        monkeypatch.setattr(tw, "zip_integrity", lambda *a, **k: False)
+        cz.cleanup_after_stop(run)
+        assert src.read_bytes() == b"ANOTHER PROGRAM'S FILE"
+        assert backup.read_bytes() == b"ORIGINAL"
 
     def test_interrupt_keeps_an_archived_original_whose_copy_is_good(self, tmp_path, monkeypatch):
+        """Step 4 ran (its temp sibling is gone): the copy stays, the original in OLD_TIFFs."""
         d, src, written, st = self._setup(tmp_path)
         (d / "OLD_TIFFs").mkdir()
         backup = d / "OLD_TIFFs" / "p.tif"
         os.rename(src, backup)
         src.write_bytes(b"GOOD COPY")
         run = compress_run("--mode", "9")
-        run.moved_originals.append({"backup": str(backup), "original": str(src), "final_dst": str(src)})
+        run.moved_originals.append({"backup": str(backup), "original": str(src), "final_dst": str(src),
+                                    "tmp": str(d / "p.tif.abcdef12_0123456789ab.tif")})
         monkeypatch.setattr(tw, "zip_integrity", lambda *a, **k: True)
         cz.cleanup_after_stop(run)
         assert src.read_bytes() == b"GOOD COPY" and backup.read_bytes() == b"ORIGINAL"
+        assert run.moved_originals == []
 
 
 # ---------------------------------------------------------------------------

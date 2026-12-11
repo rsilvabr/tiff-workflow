@@ -182,7 +182,10 @@ scan.tif; move the right one by hand)`. A `scan_<date>_<time>.tif` alone -- its 
 -- whose own name is free while `scan.tif` is in the folder goes back as `scan.tif`, through the
 comparison above (`OVERWRITE: scan_<date>_<time>.tif -> scan.tif`; with Overwrite = no, `SKIP
 (exists)`). Without a `scan.tif` anywhere the date is part of the photo's own name (a phone's
-`IMG_20190815_143000.tif`) and it goes back under it.
+`IMG_20190815_143000.tif`) and it goes back under it. So does a stamped backup whose own name
+holds a file (since 3.4.0-dev15): `scan.tif` and `scan_20190815_143000.tif` are then two photos,
+compressed apart, and each goes back to its own name through the comparison (until then both
+were kept as "claimed").
 
 ### Stranded originals after a compress run
 
@@ -198,7 +201,10 @@ dimensions and pages, every page's pixels (RMSE), the sample layout, and -- sinc
 every tag and metadata field read back by the check every rewrite passes (`tw.tiff_metadata_diff`:
 every tag of every page by value, XMP, IPTC, EXIF, GPS, Photoshop, maker notes), and that the
 copy added no ICC profile, SubfileType, XMP or IPTC entry. A thumbnail page added or regenerated
-next to page 0 is allowed, and one removed when it held nothing of its own; the padded
+next to page 0 is allowed, and one removed when it held nothing of its own -- a camera's thumbnail
+without the REDUCEDIMAGE marker counts as one too, by the rule `--generate-thumbnail` uses (since
+3.4.0-dev15: the backup of a camera TIFF rewritten with `--generate-thumbnail` was kept for ever);
+the padded
 conversion's 8-bit copy of a 16-bit backup may differ only in the depth and the sample values.
 Anything else keeps the backup: `MISMATCH` with the reason. A copy that lost metadata (what
 compress wrote before 3.4.0-dev2, the padded conversion before 3.4.0-dev5) never lets its backup
@@ -208,6 +214,9 @@ after it was written) keeps its backup too, said as such: compare the two. An IP
 version the copy gained (`EnvelopeRecordVersion`, `ApplicationRecordVersion`: the IIM format's
 version, no data of the photo; v3.3.0 added one to every file with IPTC it compressed) is not a
 difference (since 3.4.0-dev7).
+
+The time typed back to confirm must be a clock time within a minute of the computer's
+(`H:MM` or `HH:MM`; `99:99` passed until 3.4.0-dev15).
 
 A read-only backup (a scan copied from a CD keeps the attribute in `OLD_TIFFs`) is deleted like
 any other once it verified (since 3.4.0-dev7; before, every run failed on it). A delete that

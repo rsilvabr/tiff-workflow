@@ -88,6 +88,8 @@ class Run:
         # Staged ZIPs kept because their TIFF vanished before they could land (owner's
         # decision 42): named in their ERROR line, never removed by the interrupt clean-up.
         self.kept_copies = set()
+        # what the sweep set aside next to the photos (B-4): a photo's ERROR line names it
+        self.swept = tw.Swept([], [], [])
 
     def count(self, line):
         self.counter += 1
@@ -381,7 +383,7 @@ def process_pair(run, p, write_dir, final_dir, load_factor):
         return _copy_pair(run, p, write_dir, final_dir, load_factor, own)
     except BaseException:
         for path in own:
-            tw.remove_quietly(path)
+            tw.remove_temp_file(path)       # with its _exiftool_tmp (E-5)
         raise
 
 
@@ -483,7 +485,7 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
 
     def drop_copy():
         if tiff_copied:
-            tw.remove_quietly(copy_tmp)
+            tw.remove_temp_file(copy_tmp)   # with its _exiftool_tmp (E-5)
 
     def land_copy():
         """The copy in --output-dir, its EXIF written, takes its name: None, or the ERROR
@@ -813,6 +815,8 @@ def process_folder(run, root):
             + [(tw.join_path(final_dir, p.dest_name), p.tiff) for p in pairs],
             run.run_id, opt["dry_run"])
         tw.report_swept(log, swept, opt["dry_run"])
+        for photo, aside in swept.set_aside:
+            run.swept.set_aside.append((photo, aside))
 
         # The cap is about how many ImageMagick processes run at once; --dry-run starts none.
         workers = opt["workers"]
@@ -840,7 +844,10 @@ def process_folder(run, root):
                 counted[p.tiff.lower()] = result.line
                 read_state[p.tiff.lower()] = (result.src_length, result.src_mtime_ns)
                 seen_dst[p.tiff.lower()] = result.dst_seen
-            run.count(result.line)
+            line = result.line
+            if tw.result_kind(line) is tw.Kind.ERROR:
+                line += tw.set_aside_note(run.swept, p.tiff)
+            run.count(line)
 
         _move_staged(run, group_files, staging_map, dest_names, write_dir, final_dir, counted,
                      read_state, seen_dst)
@@ -982,10 +989,7 @@ def run_main(argv, state):
         f"OutputDir: {opt['output_dir'] or '(overwrite in place)'} | "
         f"Staging: {opt['staging_dir'] or 'disabled'} | DryRun: {opt['dry_run']}")
 
-    if not opt["dry_run"]:
-        n = tw.sweep_temp_files()
-        if n:
-            log(f"Removed {n} temp file(s) an interrupted run left in the temp folder")
+    tw.report_temp_sweep(log, opt["dry_run"])
     if opt["staging_dir"] and opt["compress_zip"]:
         tw.report_staged_leftovers(log, opt["staging_dir"], run.run_id)
 

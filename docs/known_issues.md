@@ -72,7 +72,7 @@ Delete OLD_TIFFs keeps the backup of a copy that lost one.
 **Which files:** the originals (in `OLD_TIFFs\`, or anywhere) that hold such a tag, in `cmd`:
 
 ```
-exiftool -q -q -r -ext tif -ext tiff -u -ExifIFD:all -GPS:all -InteropIFD:all -p "$Directory/${FileName;undef $_ unless grep /_0x[0-9a-f]{4}$/i, keys %{$self->{VALUE}}}" "D:\Photos"
+exiftool -q -q -r -ext tif -ext tiff -u -ExifIFD:all -GPS:all -InteropIFD:all -p "$Directory/${FileName;my $et=$self;undef $_ unless grep {/_0x[0-9a-f]{4}( \(\d+\))?$/i and $et->GetGroup($_,1)=~/^(ExifIFD|GPS|InteropIFD)$/} keys %{$$et{VALUE}}}" "D:\Photos"
 ```
 
 (exiftool names a tag it does not know `Exif_0xbeef`, `GPS_0x0050`: its number; in a `.bat` file

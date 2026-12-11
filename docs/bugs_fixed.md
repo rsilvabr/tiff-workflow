@@ -12,6 +12,98 @@ This document tracks critical and significant bug fixes applied to the TIFF Work
 > that way now. Rounds 8-14 shipped after v2.2 and make up **v2.3**. Rounds 15-16 make up **v2.4**,
 > rounds 17-22 **v2.5**.
 
+## v3.4.0-dev15 - Audit round 49: leftovers
+
+The ninth round of the fixes for the audit of 2026-12-10, from the plan
+`261211_Fable_plan_audit-fixes.md`, round 49 (B-4, B-8, E-3, E-5), round 48's checker m1 and m2,
+and the minors carried from rounds 41-46 (41 m5, 42 m3/m4, 44 m3, 45 m4/m7, 46 m2, a06 part b, and
+the padded conversion's two source gates). Every new test that is not a guard fails on dev14
+(`tests/test_audit_round49.py`).
+
+### HIGH - the stop clean-up of modes 0/9 deleted the file at the destination (round 42's m4)
+**Issue:** after Ctrl+C, `_restore_moved_originals` deleted whatever was at the photo's name
+unless it was a verified ZIP, then put the original back: a file another program saved there in
+the meantime -- or the toolkit's own copy, when the check could not finish -- was gone.
+- **Fix:** nothing at a destination is deleted. The track of each archived original now carries
+  its temp sibling: gone with the copy at the photo's name means step 4 ran (the copy landed, the
+  original stays in `OLD_TIFFs`); the original goes back only to a free name
+  (`tw.move_file_to_empty`), else `NOT RESTORED (interrupt cleanup) | <name> - something is at
+  its name now and is kept` and `ORIGINAL LEFT IN OLD_TIFFs`. The Ctrl+C hold now covers the
+  whole clean-up (a second Ctrl+C cut the temp files' removal short). Round 42's m3: a name taken
+  between steps 3 and 4 (`DESTINATION_APPEARED`) leaves no temp copy and no track behind.
+- **Files:** `tiff_workflow/compress_tiff_zip.py`, `tests/test_backend_invariants.py`,
+  `tests/test_audit_round49.py`.
+
+### HIGH - another program's `<photo>_exiftool_tmp` was deleted (B-4)
+**Issue:** the sweep (round 34) removed an hour-old `<photo>_exiftool_tmp` next to a photo. Any
+exiftool writes that name; when a program is killed while exiftool copies the new file back over
+the photo, the photo is cut short and that file is its only whole copy.
+- **Fix:** that id-less shape is never deleted: on the sweep's conditions it is renamed
+  `<photo>_exiftool_tmp.<run id>.leftover` (which frees the name exiftool needs), a WARN says
+  where, the photo's ERROR line ends with `| set aside next to it: <path>` (`tw.set_aside_note`),
+  and every later run counts the `.leftover` files it sees (`tw.SET_ASIDE_RE`, a NOTE). Nothing
+  deletes them. The `_exiftool_tmp` of the toolkit's OWN temp and staged files is still removed.
+  B-8: no sweep line claims who left a file ("an interrupted run").
+- **Files:** `tiff_workflow/common.py`, `tiff_workflow/compress_tiff_zip.py`,
+  `tiff_workflow/copy_exif_to_tiff.py`, `tests/test_audit_round34.py`,
+  `tests/test_audit_round49.py`.
+
+### MEDIUM - a Google Pixel TIFF was refused, its maker note "lost" (round 48's checker, m1)
+**Issue:** exiftool 13.59 with `-u`, given two files in one process (one command, or two joined
+by `-execute`), answers the second file's Pixel maker note with 29 keys fewer (2207 against
+2178 on the same bytes). The gate read both sides in one process: a byte-identical copy "lost"
+19 tags, every rewrite of such a TIFF was an ERROR and every purge kept its backup.
+- **Fix:** `tw.metadata_readings` starts one exiftool per file (the same reading,
+  `tw.METADATA_READING`). The cost is one exiftool start per file and side (battery: see the
+  round's report).
+- **Files:** `tiff_workflow/common.py`, `AGENTS.md`, `tests/test_audit_round48.py`,
+  `tests/test_audit_round49.py`.
+
+### MEDIUM - the wizard left the ImageMagick alias of a read-only TIFF (round 45's m7)
+**Issue:** a read-only TIFF in a `[ ]` folder gets a hard-link alias that shares its read-only
+attribute, and its removal failed silently: Delete OLD_TIFFs, Restore, Diagnose and the padded
+conversion left one per file, a full copy when the alias crossed to another drive. A killed
+wizard's alias folder stayed in the temp folder for ever.
+- **Fix:** `tw.remove_alias_file` deletes a read-only hard link without clearing the attribute
+  (`tw.delete_ignoring_read_only`, POSIX delete semantics with IGNORE_READONLY_ATTRIBUTE), else
+  clears it and puts it back on the photo; the wizard holds a lock file open in its alias folder,
+  and the next run removes the folders whose lock can be deleted (`tw.sweep_alias_folders`,
+  Windows; a line with the count and size).
+- **Files:** `tiff_workflow/common.py`, `tiff_workflow/wizard.py`, `AGENTS.md`,
+  `tests/test_audit_round49.py`.
+
+### MEDIUM - Delete OLD_TIFFs kept the backup of every camera TIFF rewritten with `--generate-thumbnail` (round 45's m4)
+**Issue:** compress drops a camera's UNMARKED small page as a thumbnail (the one rule,
+`tw.thumbnail_page_refusal`), but the purge read the backup's pages with the marked half only:
+page 1 was an image page, `PIXEL_DIFF`, the backup kept.
+- **Fix:** `_image_page_indices` also skips a page the one rule calls a thumbnail (tiffraw's
+  structure of the backup); a small page with a tag of its own stays an image page (guard).
+- **Files:** `tiff_workflow/wizard.py`, `tests/test_audit_round49.py`.
+
+### MEDIUM - the padded 16 -> 8 conversion read a damaged Deflate source and a float16 file
+**Issue:** the conversion had neither of compress's source gates (round 45's damaged Deflate,
+round 46's float).
+- **Fix:** `float_refused` (SKIPPED) and `source_damaged` (FAILED, nothing written), before
+  magick runs.
+- **Files:** `tiff_workflow/wizard.py`, `tests/test_audit_round49.py`.
+
+### LOW
+- **Round 46's m2:** with tiffraw blind and the first exiftool reading failing, the float check
+  had no verdict and `_metadata_gate` did not look at the format of the layouts it re-read: a
+  float pair was `IDENTICAL`. It refuses `FLOAT_SAMPLES` there too.
+- **Round 41's m5:** the time typed back to confirm Delete OLD_TIFFs was matched by digits
+  (`99:99` passed); it must be a clock time within a minute (`_typed_time_matches`).
+- **Round 44's m3:** Restore kept `x.tif` and `x_<date>_<time>.tif` as "claimed" when both names
+  hold a file: they are two photos, each goes back to its own name.
+- **a06 part b:** a temp sibling of a temp sibling (one id twice, versions before dev8) is swept.
+- **E-3:** mode 8 reports the `_cs8_<id>` folders an earlier mode 8 run left in the tree (count,
+  size), never touches them. **E-5:** the stop clean-up removes exiftool's temp file of each temp
+  file it removes (`tw.remove_temp_file`).
+- **Round 48's m2 (docs):** known_issues' filter for unknown EXIF/GPS tags listed a file with an
+  unknown tag in any group; it asks each tag's own group (tested through `cmd`: 0 of 160).
+- **Files:** `tiff_workflow/wizard.py`, `tiff_workflow/common.py`,
+  `tiff_workflow/compress_tiff_zip.py`, `docs/known_issues.md`, `tests/test_audit_round49.py`.
+
 ## v3.4.0-dev14 - Audit round 48: what the metadata gate reads
 
 The eighth round of the fixes for the audit of 2026-12-10 (the unified report's U-06, U-10;

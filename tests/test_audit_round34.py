@@ -350,11 +350,16 @@ class TestSweepLeftovers:
     alone keeps it."""
 
     def test_all_five_hold_and_the_three_shapes_go(self, tmp_path, monkeypatch):
+        """The two shapes with a run id go; `<photo>_exiftool_tmp`, which has none, is set
+        aside (audit round 49, B-4: it may be another program's only whole copy)."""
         monkeypatch.setattr(tw, "LEFTOVER_MIN_AGE_S", -60)  # any age (a file time can be a hair ahead of time.time())
         photo = _photo(tmp_path / HOSTILE)
         made = _shapes(photo)
         swept = tw.sweep_leftovers([(str(photo), str(photo))], RUN_ID, False)
-        assert sorted(swept.removed) == sorted(str(m) for m in made)
+        assert sorted(swept.removed) == sorted(str(m) for m in made[:2])
+        aside = f"{made[2]}.{RUN_ID}.leftover"
+        assert swept.set_aside == [(str(photo), aside)]
+        assert Path(aside).read_bytes() == b"LEFTOVER"
         assert not any(m.exists() for m in made) and photo.read_bytes() == b"PHOTO"
 
     def test_too_recent_is_kept(self, tmp_path):
@@ -423,7 +428,8 @@ class TestSweepLeftovers:
                       _photo(folder, f"20190815_201908151430_{photo.name}_exiftool_tmp", b"P4")]
         real = _shapes(photo)
         swept = tw.sweep_leftovers([(str(photo), str(photo))], RUN_ID, False)
-        assert sorted(swept.removed) == sorted(str(m) for m in real)
+        assert sorted(swept.removed) == sorted(str(m) for m in real[:2])
+        assert [a for _p, a in swept.set_aside] == [f"{real[2]}.{RUN_ID}.leftover"]
         assert swept.kept == []
         assert [p.read_bytes() for p in lookalikes] == [b"PHOTO 2", b"PHOTO 3", b"P4"]
         assert photo.read_bytes() == b"PHOTO"
@@ -480,7 +486,9 @@ class TestSweepLeftovers:
         photo = _photo(tmp_path / HOSTILE)
         made = _shapes(photo)
         swept = tw.sweep_leftovers([(str(photo), str(photo))], RUN_ID, True)
-        assert len(swept.removed) == 3 and all(m.exists() for m in made)
+        assert len(swept.removed) == 2 and len(swept.set_aside) == 1
+        assert all(m.exists() for m in made)
+        assert not list(photo.parent.glob("*.leftover"))
 
     def test_the_age_counts_from_the_creation_too(self, tmp_path, monkeypatch):
         """A staged file keeps its original's old write time (_keep_source_times): the
@@ -553,7 +561,10 @@ def test_copy_exif_cleans_what_a_killed_run_left_and_then_works(tmp_path, monkey
     out = capsys.readouterr().out
     assert rc == 0, out
     assert not any(p.exists() for p in left), out
-    assert "Removed 3 leftover file(s) of an interrupted run" in out, out
+    assert ("Removed 2 old temporary file(s) named like this toolkit's, next to the files this "
+            "run writes") in out, out
+    assert f"Set aside 1 file another exiftool left next to {a}" in out, out
+    assert len(list(folder.glob(f"{a.name}_exiftool_tmp.*.leftover"))) == 1, out
     assert out.count("] OK+ZIP |") == 2, out
     assert compression(a) == "Adobe Deflate" and compression(b) == "Adobe Deflate"
 
@@ -567,12 +578,14 @@ def test_copy_exif_keeps_recent_leftovers_and_a_dry_run_removes_nothing(tmp_path
     rc = cx.main(["--input-dir", str(folder), "--compress-zip", "--dry-run"])
     out = capsys.readouterr().out
     assert rc == 0 and all(p.exists() for p in left), out
-    assert "Kept 3 file(s) shaped like the leftovers" in out, out
+    assert "Kept 3 file(s) named like this toolkit's temporary files" in out, out
     monkeypatch.setattr(tw, "LEFTOVER_MIN_AGE_S", -60)  # any age (a file time can be a hair ahead of time.time())
     rc = cx.main(["--input-dir", str(folder), "--compress-zip", "--dry-run"])
     out = capsys.readouterr().out
     assert rc == 0 and all(p.exists() for p in left), out
-    assert "Would remove 3 leftover file(s)" in out, out
+    assert "Would remove 2 old temporary file(s)" in out, out
+    assert "Would set aside 1 file another exiftool left" in out, out
+    assert not list(folder.glob("*.leftover")), out
 
 
 def test_sweep_temp_files_takes_only_its_own_old_names(tmp_path, monkeypatch):

@@ -513,7 +513,10 @@ def test_the_comparator_says_unreadable_never_the_same(tmp_path, monkeypatch):
     monkeypatch.setattr(tw, "exiftool", boom)
     assert tw.tiff_metadata_diff(str(victim), str(victim)) == [
         "the metadata cannot be read (exiftool timed out)"]
-    monkeypatch.setattr(tw, "exiftool", lambda *a, **k: '[{"SourceFile": "x"}]')
+    # (round 49: one exiftool per file -- an answer for another count of files than one; an
+    # answer with no tag at all is round 48's m5, for round 53)
+    monkeypatch.setattr(tw, "exiftool",
+                        lambda *a, **k: '[{"SourceFile": "x"}, {"SourceFile": "y"}]')
     diff = tw.tiff_metadata_diff(str(victim), str(victim))
     assert len(diff) == 1 and diff[0].startswith("the metadata cannot be read"), diff
 

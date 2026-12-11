@@ -194,6 +194,11 @@ class Run:
         # (owner's decision 42): named in their ERROR line, never removed by this run's
         # clean-up (cleanup_after_stop, cleanup_run_files).
         self.kept_copies = set()
+        # what the sweep set aside next to the photos (B-4): a photo's ERROR line names it
+        self.swept = tw.Swept([], [], [])
+        # mode 8: {folder lower: [folder, files, bytes]} of the staging folders an earlier
+        # run left in the photo tree (E-3: reported, never removed)
+        self.earlier_staging = {}
 
     def count(self, line):
         """Log one result line with its [n/total] prefix and count it."""
@@ -558,7 +563,8 @@ def complete_keep_original(run, written, src, final_dst, keep_dir, src_length, s
         while os.path.exists(backup):
             backup = f"{base}_{n}{ext}"
             n += 1
-    track = {"backup": backup, "original": src, "final_dst": final_dst}
+    # `tmp`: step 4 ran exactly when it is gone (the stop clean-up asks; audit round 49)
+    track = {"backup": backup, "original": src, "final_dst": final_dst, "tmp": tmp}
     run.moved_originals.append(track)
     try:
         os.rename(src, backup)      # never overwrites
@@ -580,6 +586,12 @@ def complete_keep_original(run, written, src, final_dst, keep_dir, src_length, s
                 return Appeared(tw.DESTINATION_APPEARED)
             return f"could not put the compressed file in place ({e}) - original restored"
         except OSError:
+            if isinstance(e, FileExistsError) and not replace:
+                # a file saved at the original's own name between steps 3 and 4 (round 42's
+                # m3): nothing replaced, nothing for the stop clean-up to undo, no copy left
+                run.moved_originals.remove(track)
+                tw.remove_quietly(tmp)
+                return (f"{tw.DESTINATION_APPEARED}; the original is in OLD_TIFFs: {backup}")
             return (f"could not put the compressed file in place ({e}) - "
                     f"ORIGINAL LEFT IN OLD_TIFFs: {backup}")
     run.moved_originals.remove(track)
@@ -625,8 +637,31 @@ def discover(run, mode, root, unreadable):
                        for i in range(len(parts) - 1))
         files = [f for f in files if below_marker(f)]
     elif mode == 8:
-        files = [f for f in files if not _STAGING_DIR_RE.search(f.dir)]
+        files = [f for f in files if not _earlier_mode8_staging(run, f)]
     return files
+
+
+def _earlier_mode8_staging(run, f):
+    """True for a file inside a mode 8 staging folder (`_cs8_<8 hex>`, or the long form of an
+    older version): never input. It is counted for a NOTE (audit round 49, E-3; owner's answer
+    Q14: reported, never removed) -- the whole ZIP copies a killed mode 8 run left INSIDE the
+    photo tree, which every later mode 8 run used to pass over without a word."""
+    m = _STAGING_DIR_RE.search(f.dir)
+    if not m:
+        return False
+    folder = f.dir[:m.end(1)]
+    if not (run.staging and tw.same_path(folder, run.staging)):
+        entry = run.earlier_staging.setdefault(folder.lower(), [folder, 0, 0])
+        entry[1] += 1
+        entry[2] += f.size or 0
+    return True
+
+
+def _report_earlier_staging(run):
+    """The NOTE of each mode 8 staging folder an earlier run left (E-3): report only."""
+    for folder, n, size in sorted(run.earlier_staging.values(), key=lambda e: e[0].lower()):
+        run.log(f"NOTE: {n} file(s) ({size / 1e9:.2f} GB) left by an earlier mode 8 run in "
+                f"{folder} - not touched; check them, then delete the folder yourself", "WARN")
 
 
 # -- One TIFF -> ZIP job --------------------------------------------
@@ -1660,6 +1695,8 @@ def _run_group(run, group_tasks, workers, collision_notes):
             run.no_gain.record(t.src)
         if r.final_dst and key_dst in collision_notes:
             text += collision_notes[key_dst]
+        if tw.result_kind(text) is tw.Kind.ERROR:
+            text += tw.set_aside_note(run.swept, t.src)
         run.count(text)
     return _GroupOutcome(staging_map, unlanded_srcs, integrity_failed_dst, results)
 
@@ -1967,6 +2004,7 @@ def _collect_files(run, mode, input_roots):
             log(f"  Found {len(dir_files)} TIFF(s) in: {root}")
     for d in unreadable:
         log(f"cannot read folder (skipped): {d}", "WARN")
+    _report_earlier_staging(run)
     if run.exclude_names:
         log(f"Excluded {excluded} file(s) under: {'; '.join(run.exclude_names)}")
     if run.include_names:
@@ -2160,16 +2198,15 @@ def _exit_code(run):
 
 def _sweep_leftovers(run, tasks):
     """What a killed run left next to the files this run writes (tw.sweep_leftovers: removed
-    only on all five conditions), the temp folder's own temp files, and a note about the files
-    an earlier run left in a --staging-dir (reported, never removed). On the caller's thread,
-    before the first group (audit round 34)."""
+    only on all six conditions; another exiftool's temp file next to a photo set aside, never
+    removed), the temp folder's own temp files, and a note about the files an earlier run left
+    in a --staging-dir (reported, never removed). On the caller's thread, before the first group
+    (audit round 34)."""
     dry = run.opt["dry_run"]
     swept = tw.sweep_leftovers([(t.final_dst, t.src) for t in tasks], run.run_id, dry)
     tw.report_swept(run.log, swept, dry)
-    if not dry:
-        n = tw.sweep_temp_files()
-        if n:
-            run.log(f"Removed {n} temp file(s) an interrupted run left in {tempfile.gettempdir()}")
+    run.swept = swept
+    tw.report_temp_sweep(run.log, dry)
     if run.staging and not run.created_default_staging:
         tw.report_staged_leftovers(run.log, run.staging, run.run_id)
 
@@ -2306,20 +2343,30 @@ def run_main(argv, state):
 
 
 def _restore_moved_originals(run):
-    """Put back every original whose compressed copy never landed: it goes back unless its
-    output exists AND decodes cleanly (modes 0/9 keep archived originals for completed files);
-    a partial output is deleted first. What does not go back is said by name."""
+    """Put back every original whose compressed copy never landed (complete_keep_original
+    stopped between its steps 3 and 4). Step 4 ran exactly when its temp sibling is gone: the
+    copy is in place and the original stays in OLD_TIFFs, as for every completed file.
+
+    Nothing at the destination is ever deleted (audit round 49, round 42's m4: whatever stood
+    there went unless it was a ZIP TIFF that verified -- a photo another program saved there
+    meanwhile too). Step 4 is one rename that never replaces, so nothing of this run is ever
+    half-written there. The original goes back to its own name only where NOTHING is (the
+    rename that never replaces); anything else keeps it in OLD_TIFFs, said by name."""
     for mv in list(run.moved_originals):
         try:
-            if not os.path.exists(mv["backup"]):
+            if tw.presence(mv["backup"]) != "file":
                 continue
-            if mv["final_dst"] and os.path.exists(mv["final_dst"]) and \
-                    tw.zip_integrity(mv["final_dst"], run.opt["magick_timeout"]):
+            tmp = mv.get("tmp")
+            if tmp and tw.presence(tmp) == "absent" and tw.presence(mv["final_dst"]) == "file":
+                run.moved_originals.remove(mv)      # landed: kept in OLD_TIFFs as planned
                 continue
-            if mv["final_dst"]:
-                tw.remove_quietly(mv["final_dst"])
+            if tw.presence(mv["original"]) != "absent":
+                run.log(f"NOT RESTORED (interrupt cleanup) | {mv['original']} - something is at "
+                        f"its name now and is kept", "ERROR")
+                run.log(f"ORIGINAL LEFT IN OLD_TIFFs: {mv['backup']}", "ERROR")
+                continue
             os.makedirs(os.path.dirname(mv["original"]), exist_ok=True)
-            os.rename(mv["backup"], mv["original"])
+            tw.move_file_to_empty(mv["backup"], mv["original"])
             run.moved_originals.remove(mv)
             run.log(f"RESTORED (interrupt cleanup) | {mv['original']}", "WARN")
         except Exception as e:
@@ -2331,10 +2378,12 @@ def cleanup_after_stop(run):
     """After Ctrl+C or an unhandled error: put back any original whose compressed copy never
     landed, THEN remove this run's staged and temp files.
 
-    The originals come first, and a second Ctrl+C cannot cut that step short: SIGINT is
+    The originals come first, and a second Ctrl+C cannot cut the clean-up short: SIGINT is
     ignored until it is done (audit round 35, F2-2-05; until then a second Ctrl+C during the
-    clean-up of the temporaries ended it silently and left the original in OLD_TIFFs). The
-    copies kept because their original vanished (run.kept_copies) stay."""
+    clean-up of the temporaries ended it silently and left the original in OLD_TIFFs). Since
+    audit round 49 the hold covers the temporaries too (a handful of deletes): a second Ctrl+C
+    there left a temp sibling next to the photos. The copies kept because their original
+    vanished (run.kept_copies) stay."""
     held = False
     previous = None
     try:
@@ -2344,21 +2393,21 @@ def cleanup_after_stop(run):
         pass                    # not the main thread: nothing to hold
     try:
         _restore_moved_originals(run)
+        tw.cleanup_run_files(run.cleanup_dirs, run.run_id, keep=run.kept_copies)
+        for path in list(run.temp_files):
+            if path not in run.kept_copies:
+                tw.remove_temp_file(path)       # with its _exiftool_tmp (E-5)
+        if run.created_default_staging:
+            try:
+                os.rmdir(run.staging)     # only when it is empty
+            except OSError:
+                pass
     finally:
         if held:
             try:
                 signal.signal(signal.SIGINT, previous if previous is not None else signal.default_int_handler)
             except (ValueError, OSError, TypeError):
                 pass
-    tw.cleanup_run_files(run.cleanup_dirs, run.run_id, keep=run.kept_copies)
-    for path in list(run.temp_files):
-        if path not in run.kept_copies:
-            tw.remove_quietly(path)
-    if run.created_default_staging:
-        try:
-            os.rmdir(run.staging)     # only when it is empty
-        except OSError:
-            pass
     # what --recompress-zip learned before the stop is kept
     if run.no_gain is not None:
         run.no_gain.save()

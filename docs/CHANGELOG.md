@@ -10,6 +10,27 @@ the [GitHub Releases page](https://github.com/rsilvabr/tiff-workflow/releases).
 
 ---
 
+## v3.4.0-dev15
+
+Development version, not published (tag only). Audit round 49: leftovers.
+
+- **A Google Pixel TIFF is no longer refused with a false "lost"**: exiftool, reading two files in one process, answered the Pixel maker note short for the second; each file is read by an exiftool of its own now (round 48's checker, m1)
+- **Another program's `<photo>_exiftool_tmp` is never deleted**: it can be the only whole copy of a photo whose copy-back was killed. It is renamed `<photo>_exiftool_tmp.<run id>.leftover` and reported, the photo's ERROR line names it, and every later run says how many such files it sees; nothing deletes them
+- **The stop clean-up of modes 0/9 never deletes the file at the destination** (it removed anything but a verified ZIP, a photo another program saved there too); the original goes back only to a free name, else it stays in `OLD_TIFFs`, said by name. A name taken between the two renames leaves no temporary copy behind
+- **Wizard: the ImageMagick alias of a read-only TIFF in a `[ ]` folder is removed** (Delete OLD_TIFFs, Restore, Diagnose and the padded conversion left one per file -- a whole copy on another drive), without touching the photo's read-only attribute; the alias folders a killed wizard left are removed by the next run
+- **Restore OLD_TIFFs puts back `x.tif` and `x_<date>_<time>.tif`**, two photos compressed apart (both were kept as "claimed")
+- **Delete OLD_TIFFs releases the backup of a camera TIFF rewritten with `--generate-thumbnail`** (its unmarked thumbnail is judged by the one thumbnail rule); refuses a time typed back that is no clock time (`99:99` passed); and refuses a float pair also when its first reading failed
+- **The padded 16 -> 8-bit conversion refuses a float file and a damaged Deflate source**, as compress does
+- Mode 8 says what an earlier mode 8 run left in a `_cs8_<id>` folder (`NOTE: N file(s) (X GB) left by an earlier mode 8 run in ...`, never removed); Ctrl+C also removes exiftool's temp file of a temp file; a temp copy of a temp copy an older version left is swept; the sweeps' lines no longer claim "an interrupted run" left the files
+- `docs/known_issues.md`: the filter for the unknown EXIF / GPS tags listed a file with an unknown tag in any group (round 48's checker, m2); it asks each tag's own group now (0 of the 160 test TIFFs)
+
+For the release notes:
+- A file another program's exiftool left next to a photo (`<photo>_exiftool_tmp`) is set aside as `.leftover`, never deleted
+- Ctrl+C in modes 0/9 never deletes what is at the photo's name
+- Delete OLD_TIFFs releases the backups of camera TIFFs rewritten with `--generate-thumbnail`; Restore puts back two photos whose names differ by a date stamp
+
+---
+
 ## v3.4.0-dev14
 
 Development version, not published (tag only). Audit round 48: what the metadata gate reads.

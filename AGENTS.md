@@ -160,13 +160,24 @@ starts it.
   empty (`tools/move_old_backups.py`, the wizard's Delete OLD_TIFFs). A timestamped (or
   `_vN`) backup is read by ONE rule (`tw.STAMPED_BACKUP_RE`, `backup_counterparts`), and a base
   backup goes only once no renamed sibling of it is left in its folder (round 34).
-  What a KILLED run left (staged file, temp sibling, `<name>_exiftool_tmp`, `tw_*` temp files)
-  is removed by `tw.sweep_leftovers` only when all six hold: a leftover shape of a file THIS
-  run writes in that folder; another run's id; a regular file, not a link; older than
-  `LEFTOVER_MIN_AGE_S` by write AND creation time (a safety constant, never a setting); its
+  What a KILLED run left (staged file, temp sibling -- also a temp sibling of a temp sibling
+  with one id twice, which versions before 3.4.0-dev8 wrote -- the `_exiftool_tmp` of either,
+  `tw_*` temp files) is removed by `tw.sweep_leftovers` only when all six hold: a leftover shape
+  of a file THIS run writes in that folder; another run's id; a regular file, not a link; older
+  than `LEFTOVER_MIN_AGE_S` by write AND creation time (a safety constant, never a setting); its
   source a file right now; its id and hex not digits only (a date-prefixed PHOTO has the staged
-  shape; `_name_hex` never writes such a name -- review of v3.3.0). A shared `--staging-dir`
-  is only reported, never swept (round 34).
+  shape; `_name_hex` never writes such a name -- review of v3.3.0). `<photo>_exiftool_tmp`
+  directly next to a photo has NO id: any exiftool writes that name, and another program's
+  killed copy-back leaves it the photo's only whole copy (audit round 49, B-4). It is NEVER
+  deleted: on the same conditions (its id counts as another run's) it is renamed aside,
+  `<photo>_exiftool_tmp.<run id>.leftover` (`tw.move_file_to_empty`), reported, and named in
+  the photo's ERROR line; nothing deletes a `.leftover` (`tw.SET_ASIDE_RE`, a NOTE in every
+  later run). A shared `--staging-dir` is only reported, never swept (round 34), and so is a
+  `_cs8_<id>` an earlier mode 8 run left in the photo tree (E-3, owner's answer Q14). No sweep
+  line claims who left a file (B-8). The stop clean-up removes the `_exiftool_tmp` of each
+  temp file it removes (`tw.remove_temp_file`, E-5), with Ctrl+C held until it is done, and
+  never deletes what is at a destination: modes 0/9 put an original back only where nothing is
+  (`_restore_moved_originals`; its track's temp sibling tells whether step 4 ran; round 49).
   A file that did not land is never also counted OK: `Run.uncount` takes its line back.
   Only an OK/WARN result lands (`_run_group`'s `unlanded_srcs`): a SKIP that drops its output
   after writing it (`--recompress-zip`'s size gate) must not have a leftover landed.
@@ -198,7 +209,8 @@ starts it.
   copy-exif, `FLOAT_SAMPLES` in Delete OLD_TIFFs), and no writer changes the colour under alpha 0.
   **The metadata gate** (audit round 36, owner's decision 45): every rewrite, in every mode, is
   compared with its source by `tw.tiff_metadata_diff` -- tiffraw for every tag of every page,
-  ONE exiftool reading of both files (`tw.METADATA_READING` through `tw.metadata_readings`, with
+  ONE exiftool reading (`tw.METADATA_READING` through `tw.metadata_readings`, ONE exiftool
+  process per file -- see the tool traps; with
   `-u`: the tags exiftool does not know too, round 48, owner's answer Q3; `-U` measured, not used)
   of every group but ONE named list, `tw._DIFF_NOT_COMPARED` (the page tags `IFDn`/`SubIFD*`,
   which tiffraw compares; the ICC profiles; `File`, `System`, `Composite`, `ExifTool`; owner's
@@ -330,6 +342,11 @@ starts it.
   mislabelled as UTF-8. Only a TIFF with an IPTC tag (33723) of its own gets that self-copy
   (`_tiff_has_iptc_tag`; round 48): from IPTC that lives only in a Photoshop block it made a NEW
   tag without the charset (`???`) nor the times, and `--compress-zip` then wrote it over the block.
+- **exiftool `-u` reads the second file of a process short** (round 49, round 48's checker m1):
+  13.59, given two files in one process -- one command, or two joined by `-execute` -- answered a
+  Google Pixel maker note with 29 keys fewer for the second; a file "lost" 19 tags against a
+  byte-identical copy of itself. `tw.metadata_readings` starts one exiftool per file; never read
+  the two sides of a comparison in one process.
 - **exiftool `-m` makes a missing tag an empty text in `-if` and `-p`** (round 48): `defined
   $Tag` is then true for EVERY file -- test the value (`$IFD0:IPTC-NAA and ...`). A tag exiftool
   does not know (`-u`) is not there in `-if` at all; in `-p` it is
@@ -359,7 +376,11 @@ starts it.
   match wins over the literal file (`foo[1].tif[0]` reads `foo1.tif` when both
   exist; no escape works on Windows). The wizard routes such paths through a
   bracket-free hard-link alias (`_magick_spec`, released per file: across
-  drives the alias is a full COPY). The backends do not: their compares would
+  drives the alias is a full COPY). A read-only TIFF's alias is read-only too (a hard link
+  shares the FILE's attribute): `tw.remove_alias_file` deletes it without clearing the attribute
+  (`tw.delete_ignoring_read_only`), else clears it and puts it back on the photo; a killed
+  wizard's alias folder is removed by the next run once its lock file (held open while the
+  wizard lives) can be deleted (`tw.sweep_alias_folders`; round 49, round 45's m7). The backends do not: their compares would
   copy every scan of a library that lives in a `[FINAL]` folder on another
   drive. There the literal file wins unless a file matching the glob really
   exists, and then the gate compares the wrong file and refuses unless its

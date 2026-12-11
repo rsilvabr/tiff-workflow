@@ -1404,6 +1404,34 @@ _magick_alias_dir: Optional[Path] = None
 _magick_alias_lock = threading.Lock()
 # Per-thread {source: alias} of the file being worked on (see _scoped_magick_aliases).
 _magick_alias_scope = threading.local()
+# {alias: its source} of every alias alive: a read-only hard link shares its photo's attribute,
+# which tw.remove_alias_file puts back on the photo when it had to clear it (audit round 49).
+_magick_alias_sources: Dict[str, Optional[str]] = {}
+# The lock file the wizard holds open in its alias folder while it lives: tw.sweep_alias_folders
+# removes a folder only once that file can be deleted, i.e. once this wizard has ended.
+_magick_alias_lock_file = None
+
+
+def _release_alias(alias: Path) -> None:
+    """Remove one alias (also a read-only one: round 45's m7) and forget it."""
+    with _magick_alias_lock:
+        source = _magick_alias_sources.pop(str(alias), None)
+    tw.remove_alias_file(str(alias), source)
+
+
+def _remove_alias_folder() -> None:
+    """At exit: every alias still alive (made outside a scope), the lock, the folder."""
+    global _magick_alias_lock_file
+    for alias in list(_magick_alias_sources):
+        _release_alias(Path(alias))
+    if _magick_alias_lock_file is not None:
+        try:
+            _magick_alias_lock_file.close()
+        except OSError:
+            pass
+        _magick_alias_lock_file = None
+    if _magick_alias_dir is not None:
+        shutil.rmtree(str(_magick_alias_dir), True)
 
 
 def _bracket_free_alias(path: Path) -> Optional[Path]:
@@ -1418,7 +1446,7 @@ def _bracket_free_alias(path: Path) -> Optional[Path]:
     fallback is a FULL COPY of the TIFF: before the scope, a Diagnose over 5000 files
     left ~3 copies of each in %TEMP% until the run ended -- 434 GB on 2026-10-17.
     """
-    global _magick_alias_dir
+    global _magick_alias_dir, _magick_alias_lock_file
     try:
         if not path.is_file():
             return None
@@ -1428,14 +1456,21 @@ def _bracket_free_alias(path: Path) -> Optional[Path]:
             return scope[key]
         with _magick_alias_lock:
             if _magick_alias_dir is None:
-                _magick_alias_dir = Path(tempfile.mkdtemp(prefix="magick_alias_"))
-                atexit.register(shutil.rmtree, str(_magick_alias_dir), True)
+                _magick_alias_dir = Path(tempfile.mkdtemp(prefix=tw.MAGICK_ALIAS_PREFIX))
+                _magick_alias_lock_file = open(_magick_alias_dir / tw.MAGICK_ALIAS_LOCK, "wb")
+                atexit.register(_remove_alias_folder)
         alias = _magick_alias_dir / (
             f"{uuid.uuid4().hex}_{path.name.replace('[', '(').replace(']', ')')}")
         try:
             os.link(path, alias)
+            linked = True
         except OSError:
             shutil.copy2(path, alias)
+            linked = False
+            if tw.is_read_only(str(alias)):
+                os.chmod(alias, 0o666)      # this copy is ours: removable (round 45's m7)
+        with _magick_alias_lock:
+            _magick_alias_sources[str(alias)] = str(path) if linked else None
         if scope is not None:
             scope[key] = alias
         return alias
@@ -1458,10 +1493,7 @@ def _scoped_magick_aliases(fn):
         finally:
             items, _magick_alias_scope.items = _magick_alias_scope.items, None
             for alias in items.values():
-                try:
-                    alias.unlink()
-                except OSError:
-                    pass
+                _release_alias(alias)
     return wrapper
 
 
@@ -2888,13 +2920,18 @@ def _restore_targets(parent: Path, backups: List[Path]) -> Dict[Path, Path]:
     - alone, when nothing is in its own places and a file is in its base name's place (that
       photo's compressed copy -- or not: the caller's gate decides): its base name.
     Anything else keeps its own name: without its base backup the stamp can be part of the
-    photo's own name (IMG_20190815_143000.tif), as the stranded check reads it. A place that
-    cannot be read counts as taken."""
+    photo's own name (IMG_20190815_143000.tif), as the stranded check reads it. So does one
+    whose OWN place holds a file, base backup or not (audit round 49, round 44's m3: `x.tif` and
+    `x_20190815_143000.tif`, two photos compressed apart, were both "claimed" and neither was
+    restored; Delete OLD_TIFFs tries the backup's own name first too): the gate then decides. A
+    place that cannot be read counts as taken."""
     out = {}
     for f in backups:
         places = [Path(p) for p in tw.backup_counterparts(str(f), tw.STAMPED_BACKUP_RE)]
         m = tw.STAMPED_BACKUP_RE.match(f.stem)
-        if len(places) > 2:
+        if m and any(tw.presence(str(p)) != "absent" for p in places[:2]):
+            out[f] = parent / f.name
+        elif len(places) > 2:
             # its base backup is here: the base name with the extension that backup has
             base_backups = [f.parent / p.name for p in places[2:]]
             same_ext = [b for b in base_backups if b.suffix.lower() == f.suffix.lower()]
@@ -2957,9 +2994,15 @@ def _tiff_page_geometry(path) -> Optional[List[Tuple[str, int, int]]]:
     return geo or None
 
 
-def _image_page_indices(geo: List[Tuple[str, int, int]]) -> List[int]:
+def _image_page_indices(geo: List[Tuple[str, int, int]], structure=None) -> List[int]:
     """Indices of the pages that carry the actual image, i.e. everything that is not a
     thumbnail. Page 0 is always an image page.
+
+    With `structure` (the BACKUP's, read with tiffraw) a page is a thumbnail also by the one
+    rule of what --generate-thumbnail may drop, tw.thumbnail_page_refusal -- a camera's unmarked
+    thumbnail, with nothing of its own (audit round 49, round 45's m4: the purge never let go of
+    the backup of a camera TIFF rewritten with --generate-thumbnail, PIXEL_DIFF page 1). The
+    copy's pages are read without it: every thumbnail this toolkit writes is marked.
 
     A later page counts as a thumbnail only when it is BOTH tagged REDUCEDIMAGE/REDUCED
     AND strictly smaller than page 0. That is deliberately stricter than SafeMode's rule
@@ -2973,11 +3016,15 @@ def _image_page_indices(geo: List[Tuple[str, int, int]]) -> List[int]:
     if not geo:
         return []
     main_w, main_h = geo[0][1], geo[0][2]
+    whole_rule = structure is not None and len(structure.pages) == len(geo)
     keep = [0]
     for i, (subfile, w, h) in enumerate(geo[1:], start=1):
         # the marked half of the one thumbnail rule (audit round 45): its facts, its answer
-        if not tw.marked_thumbnail(subfile in tw.THUMBNAIL_PAGE_TYPES, w, h, main_w, main_h):
-            keep.append(i)
+        if tw.marked_thumbnail(subfile in tw.THUMBNAIL_PAGE_TYPES, w, h, main_w, main_h):
+            continue
+        if whole_rule and tw.thumbnail_page_refusal(structure, i) == "":
+            continue
+        keep.append(i)
     return keep
 
 
@@ -3052,6 +3099,13 @@ _METADATA_MISMATCH = "METADATA_MISMATCH"
 _BACKUP_DAMAGED = "BACKUP_DAMAGED"
 #: The verdict of a pair with a floating-point page (audit round 46, D-2).
 _FLOAT_PAIR = "FLOAT_SAMPLES"
+_FLOAT_REFUSAL = (f"{_FLOAT_PAIR} (the pixel compare cannot prove floating-point values: "
+                  f"the backup is kept)")
+
+
+def _layout_is_float(layout) -> bool:
+    """A page of a _tiff_sample_layout holds floating-point samples (SampleFormat 3)."""
+    return layout is not None and any("3" in str(p.get("fmt", "")).split(",") for p in layout)
 #: Owner's decision 4 of 07/12/2026: a backup whose copy lost something is the only full copy of
 #: it, and the purge says so -- "keep it" and where the affected versions are listed.
 _KEEP_IT = ("its copy lost metadata this backup holds: keep the backup "
@@ -3204,6 +3258,11 @@ def _metadata_gate(old_path: Path, new_path: Path, pairs, thumb_page: bool) -> T
     verdict | the refusal)."""
     old_layout = _tiff_sample_layout(old_path)
     new_layout = _tiff_sample_layout(new_path)
+    if _layout_is_float(old_layout) or _layout_is_float(new_layout):
+        # audit round 49 (round 46's m2): the float check before the gate had no verdict when
+        # tiffraw could not read the pair and exiftool's first reading failed; these readings
+        # are the gate's own, and a float page is refused here too
+        return False, _FLOAT_REFUSAL
     # The layout stays here: magick can write a neutral RGB page as one gray channel and keep
     # every pixel equal through its own decode (round 28); the tags carry no trace of it.
     layout_diff = _sample_layout_diff(old_layout, new_layout, pages=list(pairs), compare_bits=False)
@@ -3268,12 +3327,9 @@ def _compare_tiff_metadata(old_path: Path, new_path: Path) -> tuple[bool, str]:
     for path in (old_path, new_path):
         has_float = tw.tiff_has_float_page(str(path))
         if has_float is None:                          # tiffraw cannot read it: exiftool's layout
-            layout = _tiff_sample_layout(path)
-            has_float = layout is not None and any(
-                "3" in str(p.get("fmt", "")).split(",") for p in layout)
+            has_float = _layout_is_float(_tiff_sample_layout(path))
         if has_float:
-            return False, (f"{_FLOAT_PAIR} (the pixel compare cannot prove floating-point values: "
-                           f"the backup is kept)")
+            return False, _FLOAT_REFUSAL
 
     old_w, old_h = _tiff_dimensions(old_path)
     new_w, new_h = _tiff_dimensions(new_path)
@@ -3330,7 +3386,11 @@ def _compare_tiff_metadata(old_path: Path, new_path: Path) -> tuple[bool, str]:
             or len(old_geo) != old_pages or len(new_geo) != new_pages):
         return False, strict_detail
 
-    old_img = _image_page_indices(old_geo)
+    try:
+        old_structure = tw.tiffraw.read_structure(str(old_path))
+    except tw.tiffraw.TiffRawError:
+        old_structure = None                # the marked rule alone: in doubt, keep
+    old_img = _image_page_indices(old_geo, old_structure)
     new_img = _image_page_indices(new_geo)
     if not old_img or len(old_img) != len(new_img):
         return False, strict_detail
@@ -4174,6 +4234,17 @@ def _process_single_padded(tiff_path, staging) -> PaddedResult:
     src_layout = _tiff_sample_layout(tiff_path)
     if src_layout is None:
         return res("layout_unreadable")
+    # audit round 49 (rounds 45/46 notes): the backends' two source gates, here too -- a float
+    # page (float16 reads as 16-bit to magick; its compare cannot prove float values) is never
+    # rewritten, and a Deflate source that does not inflate is damaged, never "converted"
+    if _layout_is_float(src_layout) or tw.tiff_has_float_page(str(tiff_path)):
+        return res("float_refused")
+    try:
+        tw.tiffraw.check_deflate(str(tiff_path))
+    except tw.tiffraw.TiffDamaged as e:
+        return res("source_damaged", str(e))
+    except (tw.tiffraw.TiffRawError, OSError):
+        pass                    # a structure tiffraw does not read: no verdict (as compress)
     type_args = _magick_keep_type_args(src_layout)
 
     try:
@@ -4428,7 +4499,8 @@ _PADDED_FAILED_STATUSES = ("magick_not_found", "error", "magick_error", "missing
                            "page_layout_unreadable", "subfile_restore_failed",
                            "integrity_error", "dimension_mismatch", "dimension_unreadable",
                            "page_count_mismatch", "pixel_compare_failed",
-                           "layout_unreadable", "layout_changed", "metadata_not_carried")
+                           "layout_unreadable", "layout_changed", "metadata_not_carried",
+                           "source_damaged")
 
 
 def _padded_outcome(status: str, error: Optional[str]) -> Optional[Tuple[str, str]]:
@@ -4449,6 +4521,12 @@ def _padded_outcome(status: str, error: Optional[str]) -> Optional[Tuple[str, st
                   if status == "multi_page_refused"
                   else "page layout unreadable")
         return f"    SKIPPED: {reason} -- original preserved", "yellow"
+    if status == "float_refused":
+        return ("    SKIPPED: floating-point samples -- the pixel compare cannot prove them; "
+                "original preserved", "yellow")
+    if status == "source_damaged":
+        return (f"    FAILED: source damaged ({error}) -- original preserved, nothing written",
+                "red")
     if status == "subfile_restore_failed":
         # audit round 16: the page markers could not be
         # restored, so the rewrite's metadata is not trustworthy -- degraded, not OK.
@@ -4805,24 +4883,22 @@ def _purge_confirm() -> bool:
         return False
     # Time confirmation (like mode 8)
     time_str = _ask("Type current time (HH:MM) to confirm deletion", style="red")
-    try:
-        now = datetime.now()
-        current_time = now.strftime("%H:%M")
-        # Allow ±1 minute tolerance for typing delay
-        time_parts = time_str.split(':')
-        current_parts = current_time.split(':')
-        time_min = int(time_parts[0]) * 60 + int(time_parts[1])
-        current_min = int(current_parts[0]) * 60 + int(current_parts[1])
-        diff = abs(time_min - current_min)
-        diff = min(diff, 1440 - diff)  # Handle midnight wraparound
-        if diff > 1:
-            _error(f"Time mismatch: expected {current_time}, got {time_str}.")
-            _say("Cancelled.", "dim")
-            return False
-    except Exception as e:
-        _error(f"Error validating time: {e}")
+    if not _typed_time_matches(time_str, datetime.now()):
+        _error(f"Time mismatch: expected {datetime.now().strftime('%H:%M')}, got {time_str}.")
+        _say("Cancelled.", "dim")
         return False
     return True
+
+
+def _typed_time_matches(typed: str, now: datetime) -> bool:
+    """The time typed back to confirm a delete: H:MM or HH:MM, a real clock time (hours 0-23,
+    minutes 0-59), within one minute of `now` -- also across midnight. Anything else is a "no"
+    (audit round 49, round 41's m5: `99:99` passed, its distance to the clock came out negative)."""
+    m = re.fullmatch(r"\s*(\d{1,2}):(\d{2})\s*", str(typed or ""))
+    if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
+        return False
+    diff = (int(m.group(1)) * 60 + int(m.group(2)) - (now.hour * 60 + now.minute)) % 1440
+    return min(diff, 1440 - diff) <= 1     # a minute either way for typing
 
 
 def _purge_delete(folder: Path, old_dirs: list, deletable: list,
@@ -6967,6 +7043,14 @@ def main(argv: Optional[List[str]] = None) -> None:
         sys.exit(0)
 
     _overlay_notice()
+    if not args.dry_run:
+        # the alias folders of a wizard that was killed (round 45's m7): on another volume
+        # than the photos each alias is a whole copy of a TIFF
+        swept = tw.sweep_alias_folders()
+        if swept.files:
+            print(f"Removed {swept.files} old ImageMagick alias file(s) of the wizard"
+                  + (f" ({swept.size / 1e9:.2f} GB)" if swept.size else "")
+                  + f" from {tempfile.gettempdir()}")
 
     if args.run_preset:
         presets = cfg.config.presets or {}

@@ -1344,6 +1344,15 @@ def remove_quietly(path):
             pass
 
 
+def remove_temp_file(path):
+    """Delete a temp or staged file of THIS run and exiftool's `<path>_exiftool_tmp` of it --
+    exiftool killed while it wrote that file (a Ctrl+C reaches it too) leaves that one, and only
+    the sweep of a later run took it, an hour on (audit round 49, E-5). Never raises."""
+    remove_quietly(path)
+    if path:
+        remove_quietly(f"{path}_exiftool_tmp")
+
+
 def remove_file(path):
     """Delete a file, a read-only one too. Raises OSError (remove_quietly never does)."""
     try:
@@ -2054,14 +2063,22 @@ def is_iptc_record_version(key):
 
 
 def metadata_readings(paths, timeout=None):
-    """METADATA_READING of `paths`, in one exiftool: one dict per file, keyed as _diff_keys
-    names them. Raises ToolError (exiftool failed) or ValueError (not one answer per file, or
-    no JSON): the caller refuses -- a gate never passes on a reading it does not have."""
-    data = json.loads(exiftool([*METADATA_READING, *map(str, paths)], **_timeout_arg(timeout)))
-    if not isinstance(data, list) or len(data) != len(paths):
-        raise ValueError(f"{len(data) if isinstance(data, list) else 'no'} answers for "
-                         f"{len(paths)} files")
-    return [_diff_keys(x) for x in data]
+    """METADATA_READING of `paths`, ONE exiftool process per file: one dict per file, keyed as
+    _diff_keys names them. Raises ToolError (exiftool failed) or ValueError (not one answer, or
+    no JSON): the caller refuses -- a gate never passes on a reading it does not have.
+
+    One process per file (audit round 49, round 48's m1): exiftool 13.59 with `-u`, given two
+    files in one process -- one command or two joined by `-execute` alike -- answered for a
+    Google Pixel maker note 29 keys fewer for the second file than for the first, and a file
+    compared with a byte-identical copy of itself "lost" 19 tags."""
+    readings = []
+    for path in paths:
+        data = json.loads(exiftool([*METADATA_READING, str(path)], **_timeout_arg(timeout)))
+        if not isinstance(data, list) or len(data) != 1:
+            raise ValueError(f"{len(data) if isinstance(data, list) else 'no'} answers for "
+                             f"{path}")
+        readings.append(_diff_keys(data[0]))
+    return readings
 
 
 #: A whole number as exiftool prints it, and the TIFF types that hold a real number
@@ -3509,6 +3526,15 @@ def cleanup_run_files(dirs, run_id, keep=()):
 #      a name (_name_hex); one is not a leftover, and is neither removed nor reported.
 # exiftool's `_exiftool_tmp` of a staged file or a temp sibling (exiftool killed while writing
 # it) is that file's leftover: the same conditions, with that file's run id.
+# `<photo>_exiftool_tmp` directly next to a photo carries NO run id: every exiftool user writes
+# that name, and another program's exiftool killed in its copy-back
+# (-overwrite_original_in_place) leaves the photo half written and that file its only whole
+# copy (audit round 49, B-4). It is never deleted: on the same conditions it is RENAMED aside to
+# `<photo>_exiftool_tmp.<run id>.leftover` (the rename that never replaces), which frees the
+# name exiftool needs, and reported; nothing ever deletes a `.leftover`, and every later run says
+# how many it sees (SET_ASIDE_RE). A temp sibling of a temp sibling (`X.tif.<id>_<hex>.tif.<id>_
+# <hex>.tif`, the same id twice: versions before 3.4.0-dev8 wrote it with staging on another
+# volume) is that target's leftover too.
 # A SAFETY constant, not a setting: never in an OVERLAY_SPECS table.
 LEFTOVER_MIN_AGE_S = 3600
 
@@ -3516,12 +3542,16 @@ _SWEEP_TEMP_SIBLING = re.compile(
     r"^(?P<target>.+)\.(?P<id>[0-9a-f]{8})_(?P<hex>[0-9a-f]{12})\.tif$", re.I)
 _SWEEP_STAGED = re.compile(r"^(?P<id>[0-9a-f]{8})_(?P<hex>[0-9a-f]{12})_(?P<target>.+)$", re.I)
 _SWEEP_EXIFTOOL_TMP = re.compile(r"^(?P<target>.+)_exiftool_tmp$", re.I)
+#: What sweep_leftovers sets aside (`<photo>_exiftool_tmp.<run id>.leftover`): never deleted,
+#: never discovered (not .tif), counted in a NOTE by every later run.
+SET_ASIDE_RE = re.compile(r"^.+_exiftool_tmp\.[0-9a-f]{8}\.leftover$", re.I)
 
 
 def _sweep_match(name, targets):
     """(the source, the run id or None) when `name` is a leftover shape built from the name of
-    a target (`targets`: {lower-case name: source}); else None. Condition 6 is here: a name
-    whose id and hex are digits only is no leftover."""
+    a target (`targets`: {lower-case name: source}); else None. None for the run id: the
+    id-less `<photo>_exiftool_tmp`, which is set aside, never removed (B-4). Condition 6 is
+    here: a name whose id and hex are digits only is no leftover."""
     m = _SWEEP_EXIFTOOL_TMP.match(name)
     if m:
         inner = m.group("target")
@@ -3538,6 +3568,14 @@ def _sweep_match_named(name, targets):
             if (m.group("id") + m.group("hex")).isdigit():
                 return None
             return targets[m.group("target").lower()], m.group("id")
+    # a temp sibling of a temp sibling of a target, the same run id twice (round 42's a06 b)
+    m = _SWEEP_TEMP_SIBLING.match(name)
+    inner = _SWEEP_TEMP_SIBLING.match(m.group("target")) if m else None
+    if (inner and inner.group("target").lower() in targets
+            and inner.group("id").lower() == m.group("id").lower()
+            and not (m.group("id") + m.group("hex")).isdigit()
+            and not (inner.group("id") + inner.group("hex")).isdigit()):
+        return targets[inner.group("target").lower()], m.group("id")
     return None
 #: The temp files of this toolkit (temp_file_path): metadata containers, predictor samples,
 #: thumbnails.
@@ -3545,10 +3583,14 @@ TEMP_FILE_RE = re.compile(r"^tw_[0-9a-f]{16}\.(mie|tif|tiff|jpg|jpeg|png)$", re.
 
 
 class Swept(NamedTuple):
-    """What sweep_leftovers did: the paths removed (or, in a dry run, that would be), and the
-    leftover-shaped ones kept, as (path, why)."""
+    """What sweep_leftovers did: the paths removed (or, in a dry run, that would be), the
+    leftover-shaped ones kept, as (path, why), the id-less `_exiftool_tmp` set aside (or that
+    would be), as (its photo, the path it has now), and how many `.leftover` files an earlier
+    run set aside are in the folders swept (audit round 49, B-4)."""
     removed: list
     kept: list
+    set_aside: list = []
+    leftovers: int = 0
 
 
 def _leftover_old_enough(st, now):
@@ -3565,7 +3607,8 @@ def sweep_leftovers(pairs, run_id, dry_run):
         d = os.path.dirname(str(target))
         entry = folders.setdefault(d.lower(), (d, {}))
         entry[1].setdefault(os.path.basename(str(target)).lower(), str(source))
-    removed, kept = [], []
+    removed, kept, set_aside = [], [], []
+    leftovers = 0
     now = time.time()
     for d, targets in folders.values():
         try:
@@ -3574,7 +3617,11 @@ def sweep_leftovers(pairs, run_id, dry_run):
         except OSError:
             continue
         for e in entries:
+            if SET_ASIDE_RE.match(e.name):
+                leftovers += 1
+                continue
             source = None
+            its_id = ""
             other_run = True
             found = _sweep_match(e.name, targets)
             if found is not None:
@@ -3592,6 +3639,17 @@ def sweep_leftovers(pairs, run_id, dry_run):
             if why:
                 kept.append((path, why))
                 continue
+            if its_id is None:
+                # B-4: the id-less exiftool temp next to a photo: renamed aside, never deleted
+                aside = f"{path}.{run_id}.leftover"
+                if not dry_run:
+                    try:
+                        move_file_to_empty(long_path(path), long_path(aside))
+                    except OSError as err:
+                        kept.append((path, f"not set aside: {err}"))
+                        continue
+                set_aside.append((source, aside))
+                continue
             if not dry_run:
                 try:
                     os.remove(long_path(path))
@@ -3599,24 +3657,43 @@ def sweep_leftovers(pairs, run_id, dry_run):
                     kept.append((path, f"not removed: {err}"))
                     continue
             removed.append(path)
-    return Swept(removed, kept)
+    return Swept(removed, kept, set_aside, leftovers)
 
 
 def report_swept(log, swept, dry_run):
     """The lines of a sweep_leftovers result, on the caller's thread: what was removed (up to
-    ten names) and what of that shape was kept."""
+    ten names), what was set aside (each), what of that shape was kept, and the `.leftover`
+    files of earlier runs. No line claims who left a file (audit round 49, B-8)."""
     if swept.removed:
         verb = "Would remove" if dry_run else "Removed"
-        log(f"{verb} {len(swept.removed)} leftover file(s) of an interrupted run")
+        log(f"{verb} {len(swept.removed)} old temporary file(s) named like this toolkit's, next "
+            f"to the files this run writes")
         for path in swept.removed[:10]:
             log(f"  {path}")
         if len(swept.removed) > 10:
             log(f"  ... and {len(swept.removed) - 10} more")
+    for photo, aside in swept.set_aside:
+        verb = "Would set aside" if dry_run else "Set aside"
+        log(f"{verb} 1 file another exiftool left next to {photo}: {aside} - it may be the only "
+            f"whole copy of that photo; compare it, then delete it yourself", "WARN")
     kept = [(p, why) for p, why in swept.kept if why != "this run's own"]
     if kept:
-        log(f"Kept {len(kept)} file(s) shaped like the leftovers of an interrupted run (too "
-            f"recent, or their original is missing): {kept[0][0]} ({kept[0][1]})"
+        log(f"Kept {len(kept)} file(s) named like this toolkit's temporary files (too recent, "
+            f"or their original is missing): {kept[0][0]} ({kept[0][1]})"
             + (f" and {len(kept) - 1} more" if len(kept) > 1 else ""), "WARN")
+    if swept.leftovers:
+        log(f"NOTE: {swept.leftovers} file(s) set aside by an earlier run (*.leftover) next to the "
+            f"files of this run - compare each with its photo, then delete it yourself", "WARN")
+
+
+def set_aside_note(swept, source):
+    """The words a photo's ERROR line ends with when a file next to it was set aside
+    (B-4: the half-written photo fails, and its line says where the whole copy may be)."""
+    key = os.path.normcase(os.path.abspath(str(source)))
+    for photo, aside in swept.set_aside:
+        if os.path.normcase(os.path.abspath(str(photo))) == key:
+            return f" | set aside next to it: {aside}"
+    return ""
 
 
 def _leftover_kept_why(entry, now, other_run, source):
@@ -3661,6 +3738,168 @@ def sweep_temp_files(dry_run=False):
         except OSError:
             continue
     return count
+
+
+def delete_ignoring_read_only(path):
+    """Delete the NAME `path` without touching its read-only attribute: True when it is gone.
+    Windows 10 1809+ on NTFS (FileDispositionInfoEx with IGNORE_READONLY_ATTRIBUTE); False
+    anywhere else, and on any failure. For a hard link that matters: the attribute belongs to
+    the FILE, so clearing it on the link to delete it cleared it on the photo (audit round 49,
+    round 45's m7)."""
+    if os.name != "nt":
+        return False
+    try:
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        create = k32.CreateFileW
+        create.restype = wintypes.HANDLE
+        create.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                           wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+        setinfo = k32.SetFileInformationByHandle
+        setinfo.restype = wintypes.BOOL
+        setinfo.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
+        close = k32.CloseHandle
+        close.argtypes = [wintypes.HANDLE]
+        # DELETE access, every share mode, OPEN_EXISTING, a link itself (never its target)
+        handle = create(long_path(os.path.abspath(str(path))), 0x00010000, 0x7, None, 3,
+                        0x00200000, None)
+        if handle is None or handle == wintypes.HANDLE(-1).value:
+            return False
+        try:
+            # FILE_DISPOSITION_FLAG_DELETE | POSIX_SEMANTICS | IGNORE_READONLY_ATTRIBUTE
+            flags = wintypes.DWORD(0x1 | 0x2 | 0x10)
+            ok = setinfo(handle, 21, ctypes.byref(flags), ctypes.sizeof(flags))
+        finally:
+            close(handle)
+        return bool(ok) and presence(path) == "absent"
+    except (OSError, AttributeError, ValueError):
+        return False
+
+
+def remove_alias_file(alias, source=None):
+    """Remove a magick alias (the wizard's bracket-free hard link, or its copy on another
+    volume): True when it is gone. A read-only alias is removed too (audit round 49, round 45's
+    m7: `unlink` refuses it, and Delete OLD_TIFFs, Restore, Diagnose and the padded conversion
+    left one per read-only TIFF with '[' or ']' in its path -- on another volume a whole copy).
+    The attribute of a hard link is its photo's: it is never cleared when the delete can ignore
+    it, and otherwise put back on `source` (the photo) right after the delete."""
+    try:
+        os.remove(alias)
+        return True
+    except FileNotFoundError:
+        return True
+    except OSError:
+        if is_read_only(alias) is not True:
+            return False
+    if delete_ignoring_read_only(alias):
+        return True
+    try:
+        os.chmod(alias, 0o666)
+    except OSError:
+        return False
+    try:
+        os.remove(alias)
+    except OSError:
+        try:
+            os.chmod(alias, 0o444)
+        except OSError:
+            pass
+        return False
+    if source is not None and presence(source) == "file":
+        set_read_only(source)
+    return True
+
+
+#: The folders of the wizard's magick aliases in the temp folder (tempfile.mkdtemp with this
+#: prefix), and the file a LIVE wizard holds open in its own: Windows refuses to delete a file
+#: that is open, so a folder whose lock can be removed belongs to a run that has ended.
+MAGICK_ALIAS_PREFIX = "magick_alias_"
+MAGICK_ALIAS_LOCK = ".in_use"
+
+
+class AliasSweep(NamedTuple):
+    files: int
+    size: int
+
+
+def sweep_alias_folders():
+    """Remove the magick alias folders a wizard that was KILLED left in the temp folder (audit
+    round 49, round 45's m7: on another volume than the photos every alias is a whole copy of a
+    TIFF, and nothing removed them). A folder whose lock file is held open is a live wizard's
+    and is not touched; one without a lock (an older version's) only when every file in it is
+    older than LEFTOVER_MIN_AGE_S. Only regular files are removed; a hard link is only a name
+    (its photo stays), and a read-only one is removed without clearing its attribute or kept.
+    Windows only (the lock is the proof the owner ended). Never raises. -> AliasSweep(files
+    removed, bytes freed by the copies among them)."""
+    if os.name != "nt":
+        return AliasSweep(0, 0)
+    folder = tempfile.gettempdir()
+    files = size = 0
+    now = time.time()
+    try:
+        with os.scandir(folder) as it:
+            dirs = [e for e in it if e.name.startswith(MAGICK_ALIAS_PREFIX)]
+    except OSError:
+        return AliasSweep(0, 0)
+    for d in dirs:
+        try:
+            if not d.is_dir(follow_symlinks=False) or entry_flags(d)[1]:
+                continue
+            with os.scandir(d.path) as it:
+                entries = list(it)
+        except OSError:
+            continue
+        lock = os.path.join(d.path, MAGICK_ALIAS_LOCK)
+        names = [e for e in entries if e.name != MAGICK_ALIAS_LOCK]
+        if any(e.name == MAGICK_ALIAS_LOCK for e in entries):
+            try:
+                os.remove(lock)
+            except OSError:
+                continue              # held open: a live wizard's
+        else:
+            try:
+                if not all(e.is_file(follow_symlinks=False)
+                           and _leftover_old_enough(e.stat(follow_symlinks=False), now)
+                           for e in names):
+                    continue
+            except OSError:
+                continue
+        for e in names:
+            try:
+                if not e.is_file(follow_symlinks=False) or entry_flags(e)[1]:
+                    continue
+                st = os.stat(e.path, follow_symlinks=False)   # DirEntry has no st_nlink here
+            except OSError:
+                continue
+            if st.st_nlink > 1 and not st.st_mode & 0o200:
+                # a read-only hard link: the attribute is its photo's, never cleared here
+                gone = delete_ignoring_read_only(e.path)
+            else:
+                gone = remove_alias_file(e.path)
+            if gone:
+                files += 1
+                size += st.st_size if st.st_nlink <= 1 else 0
+        try:
+            os.rmdir(d.path)
+        except OSError:
+            pass
+    return AliasSweep(files, size)
+
+
+def report_temp_sweep(log, dry_run=False):
+    """The temp folder's sweep and its lines, for every backend (audit round 49, B-8: no line
+    claims who left a file). tw_* temp files older than LEFTOVER_MIN_AGE_S, then the alias
+    folders of a wizard that ended (sweep_alias_folders). Nothing in a dry run."""
+    if dry_run:
+        return
+    folder = tempfile.gettempdir()
+    n = sweep_temp_files()
+    if n:
+        log(f"Removed {n} old temp file(s) named tw_* from {folder}")
+    swept = sweep_alias_folders()
+    if swept.files:
+        log(f"Removed {swept.files} old ImageMagick alias file(s) of the wizard"
+            + (f" ({swept.size / 1e9:.2f} GB)" if swept.size else "") + f" from {folder}")
 
 
 def staged_leftovers(staging_dir, run_id):
