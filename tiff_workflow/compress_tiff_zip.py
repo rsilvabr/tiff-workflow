@@ -136,11 +136,12 @@ _OVERLAY_PATH_NAMES = ("zip_suffix", "zip_subfolder_name", "export_marker", "exp
 MAX_PATH_CHARS = 259     # Windows refuses longer paths and magick.exe is not long-path aware
 TEMP_SIBLING_CHARS = 26  # ".<8 hex>_<12 hex>.tif"
 
-# A copy mode's output that is its own source by another path -- a junction, a `subst` letter,
-# a mapped drive, an 8.3 name, a hard link (audit round 51, A-6; owner's answer Q18: refused,
-# never re-routed to the in-place swap): tw.same_file says "same", or cannot tell.
-OUTPUT_IS_SOURCE = "the output is this file by another path - refused"
-OUTPUT_MAYBE_SOURCE = "cannot tell whether the output is this file by another path - refused"
+# A copy mode's output that is its own source by another path (audit round 51, A-6): the common
+# module's words, which copy-exif says too (tw.output_is_source).
+OUTPUT_IS_SOURCE = tw.OUTPUT_IS_SOURCE
+OUTPUT_MAYBE_SOURCE = tw.OUTPUT_MAYBE_SOURCE
+# Mode 2's discovery: a file whose folder the system cannot compare with --output-dir (F-6, B2)
+FOLDER_MAYBE_OUTPUT = "cannot tell whether its folder is the output folder - left out"
 
 # --recompress-zip remembers the files whose rewrite was not kept (the predictor makes some
 # images larger: +39 % on one Capture One export), so a later run skips them without reading
@@ -1033,9 +1034,8 @@ def _compress_job(run, t, load, own):
         if there != "absent":
             # the source itself by another path (audit round 51, A-6): never replaced as an
             # "earlier output", whatever --overwrite says -- the plan asked too
-            verdict = tw.same_file(final_dst, src)
-            if verdict != "different":
-                why = OUTPUT_IS_SOURCE if verdict == "same" else OUTPUT_MAYBE_SOURCE
+            why = tw.output_is_source(final_dst, src)
+            if why:
                 return res(f"ERROR ({why}) | {name} | {final_dst}")
         if there != "absent" and t.planned_free:
             # The PLAN looked and saw the name free (modes 0/9, mode 2's numbering, a collision
@@ -1743,9 +1743,8 @@ def _plan_jobs(run, files, comp_map):
         # something is there.
         if 1 <= mode <= 7 and not tw.same_path(final_dst, f.path) \
                 and tw.presence(final_dst) in ("file", "other"):
-            verdict = tw.same_file(final_dst, f.path)
-            if verdict != "different":
-                why = OUTPUT_IS_SOURCE if verdict == "same" else OUTPUT_MAYBE_SOURCE
+            why = tw.output_is_source(final_dst, f.path)
+            if why:
                 run.count(f"ERROR ({why}) | {f.name} | {final_dst}")
                 continue
 
@@ -2234,6 +2233,7 @@ def _collect_files(run, mode, input_roots):
     excluded = backups = leftovers = outside = 0
     unreadable = []
     in_output = {}
+    cannot_tell = []        # (root, file): left out because the system could not compare
     for root in input_roots:
         dir_files = discover(run, mode, root, unreadable)
         in_flat_output = _flat_output_below(run, mode, root)
@@ -2244,9 +2244,11 @@ def _collect_files(run, mode, input_roots):
             seen_files.add(f.path.lower())
             # mode 2's own output folder inside the input (F-6): never input
             where = in_flat_output(f.dir) if in_flat_output is not None else None
+            if where == "unknown":
+                cannot_tell.append((root, f))
+                continue
             if where is not None:
-                key = (root, where)
-                in_output[key] = in_output.get(key, 0) + 1
+                in_output[root] = in_output.get(root, 0) + 1
                 continue
             # this toolkit's own backups, in EVERY mode, relative to THIS root
             if tw.path_excluded(f.dir, root, SKIPPED_BACKUP_NAMES):
@@ -2269,14 +2271,21 @@ def _collect_files(run, mode, input_roots):
             log(f"  Found {len(dir_files)} TIFF(s) in: {root}")
     for d in unreadable:
         log(f"cannot read folder (skipped): {d}", "WARN")
-    for (root, where), n in in_output.items():
+    for root, n in in_output.items():
         out = tw.full_path(run.opt["output_dir"])
-        if where == "in":
-            log(f"Left out {n} file(s) in the output folder {out}: it lies inside the input "
-                f"folder {root}, and mode 2 does not read its own output")
-        else:
-            log(f"Left out {n} file(s) in folder(s) of {root} that cannot be compared with the "
-                f"output folder {out} (a read failed): it may be one of them", "WARN")
+        log(f"Left out {n} file(s) in the output folder {out}: it lies inside the input "
+            f"folder {root}, and mode 2 does not read its own output")
+    # A file left out because the system could not tell whether its folder is the output folder
+    # is not "nothing to do": each is an ERROR and the run ends with exit 1, in a dry run too
+    # (round 51's checker, B2: an output folder whose stat is denied left the whole tree out,
+    # "No TIFF files found", exit 0 -- dev16 said 2 ERRORs, exit 1). Still never read as input:
+    # it may be this run's own output.
+    if cannot_tell:
+        out = tw.full_path(run.opt["output_dir"])
+        log(f"Left out {len(cannot_tell)} file(s): the system cannot tell whether their folder is "
+            f"the output folder {out} (a read failed) - mode 2 does not read its own output", "WARN")
+        for _root, f in cannot_tell:
+            run.error(f"ERROR ({FOLDER_MAYBE_OUTPUT}) | {f.name} | {f.path}")
     _report_earlier_staging(run)
     if run.exclude_names:
         log(f"Excluded {excluded} file(s) under: {'; '.join(run.exclude_names)}")
@@ -2379,7 +2388,11 @@ def run_modes(run, bound):
     run.total = len(files)
 
     if run.total == 0:
-        log(f"No TIFF files found for mode {mode} in: {'; '.join(input_roots)}", "WARN")
+        if run.err:     # every file left out by an ERROR above (B2): not "none found"
+            log(f"No TIFF file left to process for mode {mode} in: {'; '.join(input_roots)} "
+                f"(see the ERROR lines above)", "WARN")
+        else:
+            log(f"No TIFF files found for mode {mode} in: {'; '.join(input_roots)}", "WARN")
         run.summary()
         log(f"Log: {log.path}")
         return _exit_code(run)

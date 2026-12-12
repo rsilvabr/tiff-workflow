@@ -473,6 +473,15 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
         there = tw.presence(dest_tiff)
         if there == "unknown":
             return PairResult(f"ERROR ({tw.UNREADABLE_DESTINATION}) | {name} | {dest_tiff}")
+        # "Another folder" is TEXT: --output-dir the TIFF's own folder through a junction, a
+        # `subst` letter or a UNC name made the "copy" land over the TIFF itself with --overwrite
+        # -- its bytes and date changed, through the "over what was seen" route, no verify (audit
+        # round 51, B1, as compress's A-6). Asked of the system wherever something is there, with
+        # and without --overwrite: "same" or "cannot tell" refuses, and the TIFF is not touched.
+        if there != "absent":
+            why = tw.output_is_source(dest_tiff, tiff)
+            if why:
+                return PairResult(f"ERROR ({why}) | {name} | {dest_tiff}")
         if there != "absent" and not opt["overwrite"]:
             return PairResult(f"SKIP (exists in OutputDir) | {name}")
         dst_seen = there != "absent"
@@ -600,6 +609,11 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
         there = tw.presence(final_dst)
         if there == "unknown":
             return PairResult(f"ERROR ({tw.UNREADABLE_DESTINATION}) | {name} | {final_dst}")
+        if there != "absent":
+            # the TIFF itself by another name (a hard link): never replaced as "what was seen"
+            why = tw.output_is_source(final_dst, tiff)
+            if why:
+                return PairResult(f"ERROR ({why}) | {name} | {final_dst}")
         if there != "absent" and not opt["overwrite"]:
             return PairResult(f"OK+SKIP-ZIP (exists) | {name}{raw_suffix}")
         dst_seen = there != "absent"

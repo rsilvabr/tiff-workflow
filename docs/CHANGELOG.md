@@ -18,11 +18,14 @@ Development version, not published (tag only). Audit round 51: mode 2 -- the out
 - **Mode 2 does not read its own output folder back**: with the wizard's default `<input>\ZIP_flat`, a repeat read the earlier copies as input, and with `--overwrite` refused every photo as "would replace another source file of this run". A run now says `Left out N file(s) in the output folder ...`. (`Numbered` still adds a `_v2` set on a repeat into the same folder, inside or outside the input: that is its documented rule for a name already on disk)
 - **The wizard no longer starts mode 2 into its own input folder**: an output folder set for one folder and kept after `b` is checked against the new folder (it goes back to `<folder>\ZIP_flat`, said), and `d`, `s` and `r` check the pair once more
 - **A manifest row with mode 2 and an empty Destination (or Destination = Source) refuses the manifest**, with the row's number -- it ran in place with no backup after a "Note"; a manifest preset reads the CSV again and is refused too. A compress preset saved earlier runs as it was saved, with the backend's WARN
+- **copy-exif never writes over its own TIFF through another path**: `--output-dir` the TIFF's own folder named another way (a junction, a `subst` letter, a UNC name) made the "copy" land over the TIFF with `--overwrite` (with `--compress-zip`, an uncompressed TIFF became Deflate). Now `ERROR (the output is this file by another path - refused)`, exit 1, the TIFF as it is
+- **Mode 2: a folder the system cannot compare with the output folder is an ERROR**: its TIFFs are left out (one may be the output), and the run ends with exit 1 instead of "No TIFF files found", exit 0
 
 For the release notes ("changed behaviour"):
 - A manifest line `"<folder>",,2` (mode 2, empty Destination) is refused; give it a Destination or use mode 9
 - Mode 2 with its output folder inside the input folder no longer compresses TIFFs that are inside that output folder
 - Mode 2 into the input folder by another path (junction, `subst`, UNC) is an ERROR, where it made `_v2` copies or, with `--overwrite`, replaced the photo
+- copy-exif with `--output-dir` the TIFF's own folder by another path is an ERROR, where it skipped the TIFF or, with `--overwrite`, wrote over it
 
 ---
 

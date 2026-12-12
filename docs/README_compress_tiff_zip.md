@@ -215,8 +215,13 @@ So a repeat of mode 2 into the same folder with `Numbered` adds another set (`ph
   A TIFF you put into that folder yourself is therefore not compressed by a mode 2 run over its
   parent; run it on that folder. The folder is recognised by its name below the input folder, and
   also when `--output-dir` names it another way (a junction, a `subst` letter): the system is asked
-  whether a folder of the tree is that folder. A folder the system cannot compare is left out too,
-  with a WARN.
+  whether a folder of the tree is that folder. A folder the system cannot compare (a read that
+  fails, a volume that gives no file index) is left out too -- it may be the output -- and each of
+  its TIFFs is an ERROR, so the run ends with exit 1, also in a dry run:
+
+  ```
+  ERROR (cannot tell whether its folder is the output folder - left out) | X.tif | D:\Photos\roll\X.tif
+  ```
 - **`--output-dir` = the input folder itself** still runs, as before: the TIFFs of that folder are
   recompressed in place (temp sibling, every gate, the date kept; no `OLD_TIFFs`), the TIFFs of
   its subfolders are copied into it, and a WARN says so. For in place with a backup, use mode 9.

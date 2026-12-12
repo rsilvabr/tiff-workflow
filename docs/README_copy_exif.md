@@ -119,7 +119,14 @@ alone. `--dry-run` skips the cap entirely (nothing runs).
    that name -- is `ERROR (cannot create the output folder) | <name> | <reason>` for each TIFF of
    its folder, and the run goes on (since 3.4.0-dev16; until then `FATAL`). A file there that cannot be read (access denied, a share that dropped)
    is never taken for an empty place, also with `--overwrite`: `ERROR (the destination cannot be
-   read - nothing written) | <name> | <path>`, as in compress
+   read - nothing written) | <name> | <path>`, as in compress.
+   "Different from the source folder" is asked of the system, not only of the text (since
+   3.4.0-dev17): an `--output-dir` that is the TIFF's own folder named another way -- a junction,
+   a `subst` letter, a mapped drive and its UNC name -- made the "copy" land over the TIFF itself
+   with `--overwrite`. Now, with and without `--overwrite` and `--compress-zip`, the TIFF is left
+   as it is and the line is `ERROR (the output is this file by another path - refused) | <name> |
+   <path>` (exit 1); when the system cannot tell, `ERROR (cannot tell whether the output is this
+   file by another path - refused)`
 5. **Otherwise:** write EXIF directly to the original TIFF
 6. If `--compress-zip` is set, compress the TIFF (with EXIF) to ZIP format; the ZIP replaces the
    TIFF only after it is proven pixel-identical to it. Since 3.4.0-dev1, also only while the TIFF

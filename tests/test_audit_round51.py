@@ -460,3 +460,107 @@ def test_a_saved_compress_preset_runs_as_it_is(tmp_path, monkeypatch):
     assert ct._run_journal(cfg, entry, "Preset: flat", unattended=True) == 0
     (cmd,) = calls
     assert _arg(cmd, "--input-dir") == str(lib) and _arg(cmd, "--output-dir") == str(lib)
+
+
+# --- the fix pass (round 51's checker) ----------------------------------------------------------
+#
+# B1: copy-exif decided "another folder" by TEXT. --output-dir the TIFF's own folder through a
+# junction, a `subst` letter or a UNC name: with --overwrite the "copy" landed over the TIFF itself
+# (its bytes and date changed, exit 0; with --compress-zip an uncompressed TIFF became Deflate
+# through the "over what was seen" route, no verify). Now the system is asked (tw.output_is_source)
+# wherever something is at the destination: "same" or "cannot tell" is an ERROR, exit 1, the TIFF
+# untouched -- with and without --overwrite and --compress-zip.
+# B2: mode 2 with an output folder the system cannot compare left the whole tree out, "No TIFF
+# files found", exit 0 (dev16: 2 ERRORs, exit 1). Each file left out for "cannot tell" is now an
+# ERROR, exit 1, in a dry run too.
+
+FOLDER_MAYBE_OUTPUT = "cannot tell whether its folder is the output folder - left out"
+CX_RUNS = {"plain": [], "overwrite": ["--overwrite"], "zip": ["--compress-zip"],
+           "zip-overwrite": ["--compress-zip", "--overwrite"]}
+
+
+def add_camera_jpeg(folder: Path):
+    """The Fuji JPEG of the folder's TIFF (copy-exif's pair), made under a plain name."""
+    from test_audit_round34 import make_jpeg
+    make_jpeg(folder / NAME.replace(".tif", ".jpg"), folder.parent.parent / "plain")
+
+
+def copy_exif_in_process(folder: Path, monkeypatch, capsys, *extra):
+    from tiff_workflow import copy_exif_to_tiff as cx
+    monkeypatch.chdir(folder.parent)
+    monkeypatch.setenv("TIFFWORKFLOW_SETTINGS", "")
+    rc = cx.main(["--input-dir", str(folder), "--workers", "1", *extra])
+    return rc, capsys.readouterr().out
+
+
+@need_tools
+@windows_only
+@pytest.mark.parametrize("run_", list(CX_RUNS))
+@pytest.mark.parametrize("spelling", ["junction", "subst", "unc"])
+def test_b1_copy_exif_never_writes_over_its_tiff_by_another_path(roll, tmp_path, monkeypatch,
+                                                                capsys, subst_letter, spelling,
+                                                                run_):
+    if spelling == "junction":
+        other = str(junction(roll, tmp_path / HOSTILE / "alias [J] 50%"))
+    elif spelling == "subst":
+        other = subst_letter(roll)
+    else:
+        other = unc_name(roll)
+    add_camera_jpeg(roll)
+    before = stamp(roll / NAME)
+    listing = sorted(os.listdir(roll))
+    rc, out = copy_exif_in_process(roll, monkeypatch, capsys, "--output-dir", other,
+                                   *CX_RUNS[run_])
+    assert f"ERROR ({IS_SOURCE}) | {NAME}" in out, out
+    assert rc == 1, out
+    assert stamp(roll / NAME) == before, "the TIFF itself was written"
+    assert sorted(os.listdir(roll)) == listing
+
+
+@need_tools
+@windows_only
+@pytest.mark.parametrize("dry", [False, True], ids=["run", "dry-run"])
+def test_b2_an_output_folder_that_cannot_be_compared_is_an_error_not_a_no_op(tmp_path, monkeypatch,
+                                                                            capsys, dry):
+    """The checker's ck_f6_unknown: the output folder lies OUTSIDE the tree and its stat is
+    denied (the real WinError 5). dev17 left both photos out with a WARN, "No TIFF files found",
+    exit 0. Still left out (it may be this run's output), but each is an ERROR and the run exit 1."""
+    from backends import allow_read, deny_read
+    lib = _tree(tmp_path)
+    out = tmp_path / HOSTILE / "elsewhere [x]" / "flat out"
+    out.mkdir(parents=True)
+    before = {p: stamp(p) for p in lib.rglob("*.tif")}
+    deny_read(out)
+    try:
+        with pytest.raises(OSError):
+            os.stat(out)
+        extra = ["--dry-run"] if dry else []
+        rc, screen = compress(lib, monkeypatch, capsys, 2, "--output-dir", str(out), *extra)
+    finally:
+        allow_read(out)
+    assert screen.count(f"ERROR ({FOLDER_MAYBE_OUTPUT})") == len(before) == 2, screen
+    assert rc == 1, screen
+    assert {p: stamp(p) for p in lib.rglob("*.tif")} == before
+    assert os.listdir(out) == []
+
+
+@need_tools
+def test_b2_one_folder_that_cannot_be_compared_is_its_files_error(tmp_path, monkeypatch, capsys):
+    """The same per folder: the output folder is named another way (here: the system says one
+    subfolder cannot be compared), that folder's photo is an ERROR, the others run, exit 1."""
+    lib = _tree(tmp_path)
+    out = tmp_path / HOSTILE / "flat out"
+    out.mkdir()
+    subs = [d for d in lib.iterdir() if d.is_dir()]
+    assert len(subs) == 1
+    real = tw.disk_id
+
+    def cannot(path):
+        if tw.same_path(str(path), str(subs[0])):
+            raise OSError("cannot read")
+        return real(path)
+    monkeypatch.setattr(tw, "disk_id", cannot)
+    rc, screen = compress(lib, monkeypatch, capsys, 2, "--output-dir", str(out))
+    assert screen.count(f"ERROR ({FOLDER_MAYBE_OUTPUT})") == 1, screen
+    assert rc == 1, screen
+    assert len(os.listdir(out)) == 1, "the root's photo still ran"

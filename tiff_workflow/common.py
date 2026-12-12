@@ -3300,6 +3300,24 @@ def same_file(a, b):
     return "same" if ida == idb else "different"
 
 
+# An output that is its own source by another path -- a junction, a `subst` letter, a mapped drive,
+# an 8.3 name, a hard link (audit round 51, A-6; owner's answer Q18: refused, never re-routed to the
+# in-place swap): same_file says "same", or cannot tell. compress and copy-exif say the same words.
+OUTPUT_IS_SOURCE = "the output is this file by another path - refused"
+OUTPUT_MAYBE_SOURCE = "cannot tell whether the output is this file by another path - refused"
+
+
+def output_is_source(dst, src):
+    """None, or why the output `dst` -- named by another path than its source `src`, and there --
+    may not be written: it is `src` itself as the system sees it (OUTPUT_IS_SOURCE), or the system
+    cannot tell (OUTPUT_MAYBE_SOURCE). Asked by compress (plan and worker) and copy-exif wherever
+    the TEXT says "another folder" and something is at the destination (round 51)."""
+    verdict = same_file(dst, src)
+    if verdict == "different":
+        return None
+    return OUTPUT_IS_SOURCE if verdict == "same" else OUTPUT_MAYBE_SOURCE
+
+
 def move_file_replacing(src, dst):
     """Rename `src` onto `dst`, replacing `dst` in ONE step: there is never a moment with
     nothing at `dst` (MoveFileEx REPLACE_EXISTING; a delete followed by a rename left the

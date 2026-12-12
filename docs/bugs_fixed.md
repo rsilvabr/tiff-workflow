@@ -16,8 +16,9 @@ This document tracks critical and significant bug fixes applied to the TIFF Work
 
 The eleventh round of the fixes for the audit of 2026-12-10, from the plan
 `261211_Fable_plan_audit-fixes.md`, round 51 (A-6, F-1, F-3, F-6; owner's answers Q15, Q16, Q18
-with their defaults). Every new test that is not a guard fails on dev16
-(`tests/test_audit_round51.py`).
+with their defaults), and a fix pass for its checker's two blocking findings (B1, B2: the last two
+sections). Every new test that is not a guard fails on dev16, and the fix pass's on the first
+commit of this round (`tests/test_audit_round51.py`).
 
 ### MEDIUM - the input folder by another path was "another folder" (A-6)
 **Issue:** `same_path` compares lower-cased TEXT. Mode 2 with `--output-dir` naming the input
@@ -46,7 +47,7 @@ them was "another source file of this run", and the repeat refused every photo (
   `_flat_output_below`: an `--output-dir` below an input root, by its segments, or -- named
   another way -- by `tw.same_file`'s ids, asked once per folder of the tree (only on the root's
   volume), is left out of the discovery with one line, `Left out N file(s) in the output folder
-  ...`; a folder that cannot be compared is left out too, with a WARN. The output being the root
+  ...`; a folder that cannot be compared is left out too (an ERROR since the fix pass, B2 below). The output being the root
   ITSELF keeps its WARN and its in-place route.
 - **Not changed:** the auditor's "every repeat adds a `_vN` set" is `--duplicate-action Numbered`'s
   documented rule for a name already on disk, the same with an output folder outside the input
@@ -67,6 +68,34 @@ B recompressed in place with no backup, the thing the screen says it refuses. A 
   runs as it was saved (owner's answer Q16; the backend's in-place route has every gate and
   WARNs); a manifest preset reads the CSV through the loader and is refused.
 - **Files:** `tiff_workflow/wizard.py`, `tests/test_audit_round51.py`.
+
+### MEDIUM - copy-exif wrote over its own TIFF through a second spelling (round 51's checker, B1)
+**Issue:** copy-exif decided "another folder" by TEXT (`final_dir.lower() != src_dir.lower()`).
+`--output-dir` the TIFF's own folder through a junction, a `subst` letter or a UNC name: the
+destination was the TIFF itself, and with `--overwrite` the "copy" landed over it through the "over
+what was seen" route -- its bytes and date changed, exit 0; with `--compress-zip --overwrite` an
+uncompressed TIFF became Deflate, no verify. Without `--overwrite` it was `SKIP (exists in
+OutputDir)`. Older than this round (dev16 the same), found by its checker.
+- **Fix:** where the text says "another folder" and something is at the destination, copy-exif asks
+  the system, `tw.output_is_source` (`tw.same_file`; the words are compress's, now in the common
+  module): `ERROR (the output is this file by another path - refused)` or `ERROR (cannot tell
+  whether ...)`, exit 1, with and without `--overwrite` and `--compress-zip`; the TIFF untouched.
+  The same question on the ZIP's own destination (a hard link). No other text-only "another folder"
+  decision leads to a write over a source (the other backends and the wizard searched).
+- **Files:** `tiff_workflow/common.py`, `tiff_workflow/copy_exif_to_tiff.py`,
+  `tiff_workflow/compress_tiff_zip.py`, `tests/test_audit_round51.py`.
+
+### MEDIUM - "cannot tell" left the tree out with exit 0 (round 51's checker, B2)
+**Issue:** a regression of F-6 above. An output folder the system could not compare with the input
+(its stat denied; a volume that gives no file index) made `_flat_output_below` leave every file of
+the tree out with a WARN: "No TIFF files found", `0/0 processed`, exit 0, also in a dry run (dev16:
+two ERRORs, exit 1). A run that did nothing said success -- the wizard reads exit 0 as success.
+- **Fix:** those files are still left out (one of them may be this run's output), but each is
+  `ERROR (cannot tell whether its folder is the output folder - left out)`, counted, exit 1, in a
+  dry run too; the same for a single folder of the tree the system cannot compare. With every file
+  left out that way the last line says `No TIFF file left to process ... (see the ERROR lines
+  above)`.
+- **Files:** `tiff_workflow/compress_tiff_zip.py`, `tests/test_audit_round51.py`.
 
 ---
 
