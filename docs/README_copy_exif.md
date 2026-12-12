@@ -152,7 +152,10 @@ alone. `--dry-run` skips the cap entirely (nothing runs).
    (`OK+SKIP-ZIP (page 0 is gray ...)`, since 3.4.0-dev21: the kinds are in
    `docs/README_compress_tiff_zip.md`). The ZIP's size and metadata are compared with the TIFF's before it
    lands (since 3.4.0-dev21: `ERROR (metadata not carried: ...)`, the TIFF stays; the resolution inside a
-   Photoshop block may follow the TIFF's new one, the JPEG's); a TIFF with a tag that
+   Photoshop block may follow the TIFF's new one, the JPEG's. A JPEG whose EXIF gives a resolution without
+   a unit -- a program wrote it, no camera does -- with a TIFF that has a Photoshop block is such an
+   ERROR on every run, `... tag 296 [1] -> [2]`: ImageMagick takes the unit of the block, and the TIFF
+   would say inches where the JPEG says none); a TIFF with a tag that
    cannot be read for that is compressed as before, and its line says `[tags not checked: ...]`. A ZIP
    that cannot be moved into place (the TIFF held open by another program) is `ERROR (move failed) | <name> | EXIF copied, the TIFF stays uncompressed`,
    and its staged file is removed

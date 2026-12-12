@@ -2904,6 +2904,11 @@ def _move_compressed_twin_aside(restored: Path) -> int:
     if there != "file":
         return 0
     same, detail = _compare_tiff_metadata(restored, twin)
+    if isinstance(detail, _WrongCopy):
+        # no compare can say whose copy it is (audit round 55): never "not its copy"
+        _say(f"  KEPT BESIDE IT: {twin.name} -- if it is the compressed copy of the restored "
+             f"{restored.name}, it is a wrong one ({detail})", "yellow")
+        return 0
     if not same:
         _say(f"  KEPT BESIDE IT: {twin.name} -- not the compressed copy of the restored "
              f"{restored.name} ({detail})", "yellow")

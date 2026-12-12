@@ -12,6 +12,24 @@ This document tracks critical and significant bug fixes applied to the TIFF Work
 > that way now. Rounds 8-14 shipped after v2.2 and make up **v2.3**. Rounds 15-16 make up **v2.4**,
 > rounds 17-22 **v2.5**.
 
+## v3.4.0-dev22 - Audit round 55b: Diagnose reads the samples itself, every page of them
+
+Tests: `tests/test_audit_round55b.py`.
+
+### LOW - a wrong thumbnail of a 24- to 32-bit gray page, `OK` (round 55a's re-check, m1)
+**Issue:** `written_wrong` asked its rule "more than 23 bits" first, and that rule calls a thumbnail fine. So a gray
+page of 24 bits or more that is also MinIsWhite, or planar with an extra channel, got a negative or its alpha as the
+thumbnail, as in 3.4.0-dev20. The photo was never touched.
+- **Fix:** that rule is asked last. compress and copy-exif name the other reason of such a file now.
+- **Files:** `tiff_workflow/common.py` (`_page_written_wrong`)
+
+### LOW - Restore called a wrong copy "not the compressed copy" (round 55a's checker, b)
+**Issue:** Restore of an `x.tiff` whose copy is an `x.tif` that an earlier version wrote wrong put the original back, and
+said `KEPT BESIDE IT: x.tif -- not the compressed copy of the restored x.tiff (WRONG_COPY ...)`. It is its copy, a wrong one.
+- **Fix:** `if it is the compressed copy of the restored x.tiff, it is a wrong one (WRONG_COPY ...)`: no compare can say
+  whose copy such a file is. Both files stay, as before.
+- **Files:** `tiff_workflow/wizard.py` (`_move_compressed_twin_aside`)
+
 ## v3.4.0-dev21 - Audit round 55a: no backend rewrites a TIFF that ImageMagick writes wrong
 
 The faults round 54's checker and coder found in the padded conversion (B2, B3, the "fourth kind"), in the

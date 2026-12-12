@@ -805,8 +805,10 @@ Each one it lists inside `OLD_TIFFs\` has a compressed copy of the same name nex
 that holds other values. A file mode 8, 2/5 or copy-exif replaced has no original left to find:
 only you know whether that source was signed.
 **What to do:** keep every original the command lists (do not delete that backup) and delete the
-compressed copy next to it, or run 3.4.0-dev3 or later on the original, which refuses it with
-`ERROR (sample layout changed ...)` and leaves it as it is. Without a backup, a signed file
+compressed copy next to it, or run this version on the original: it leaves it as it is. A signed file
+is `ERROR (sample layout changed ...)` since 3.4.0-dev3, a 32-bit integer one `SKIP (not rewritten -
+page 0 has 32 bits per sample ...)` since 3.4.0-dev21 and a 16-bit float one `SKIP (not rewritten -
+floating-point samples ...)` since 3.4.0-dev12. Without a backup, a signed file
 written as unsigned still holds the same bits: a program that can set SampleFormat back to 2
 reads the old values again; the float16 and uint32 cases cannot be put back that way.
 

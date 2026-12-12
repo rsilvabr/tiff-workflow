@@ -2997,10 +2997,6 @@ def _page_written_wrong(index, tags):
         return tags[code][0] if tags.get(code) else default
     photometric, bits = first(262, None), first(258, 1)
     page = f"page {index}"
-    # floating-point samples are another question (layout_has_float), which every writer asks
-    if max(tags.get(258) or [1]) > _EXACT_BITS and first(339, 1) != 3:
-        return WrittenWrong(f"{page} has {max(tags[258])} bits per sample: ImageMagick keeps "
-                            f"{_EXACT_BITS} of them and writes the values changed", picture=False)
     if photometric == 6 and bits not in (8, 16):
         return WrittenWrong(f"{page} is YCbCr with {bits} bits per sample, which ImageMagick writes "
                             f"as RGB with some bright or dark colours turned around", picture=False)
@@ -3022,9 +3018,7 @@ def _page_written_wrong(index, tags):
                             f"{'s' if bits > 1 else ''} per sample and an alpha, which ImageMagick "
                             f"{'reads and ' if bits == 1 else ''}writes wrong",
                             picture=bits == 1 or photometric == 0)
-    if photometric not in (0, 1):
-        return ""
-    if samples > 1 and planar:
+    if photometric in (0, 1) and samples > 1 and planar:
         return WrittenWrong(f"{page} is gray with an alpha or another extra channel, stored one "
                             f"channel after the other (PlanarConfiguration 2): ImageMagick writes "
                             f"only the last channel, not the picture")
@@ -3033,6 +3027,12 @@ def _page_written_wrong(index, tags):
                 "PlanarConfiguration 2" if planar else f"{bits} bits per sample")
         return WrittenWrong(f"{page} is gray with 0 = white (MinIsWhite) and {what}, which "
                             f"ImageMagick writes as a negative")
+    # Last: a thumbnail of such a page is right, and "fine" here hid the wrong pictures above (audit
+    # round 55b, the re-check's m1). Floating-point samples are another question (layout_has_float),
+    # which every writer asks.
+    if max(tags.get(258) or [1]) > _EXACT_BITS and first(339, 1) != 3:
+        return WrittenWrong(f"{page} has {max(tags[258])} bits per sample: ImageMagick keeps "
+                            f"{_EXACT_BITS} of them and writes the values changed", picture=False)
     return ""
 
 

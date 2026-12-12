@@ -10,6 +10,15 @@ the [GitHub Releases page](https://github.com/rsilvabr/tiff-workflow/releases).
 
 ---
 
+## v3.4.0-dev22
+
+Development version, not published (tag only). Audit round 55b.
+
+- `thumbnails` makes no picture of a gray page of 24 to 32 bits that ImageMagick reads as a negative (0 = white) or as its alpha (planar): it did again in 3.4.0-dev21, with `OK`
+- Restore OLD_TIFFs no longer says that an `x.tif` is `not the compressed copy` of the `x.tiff` it put back when it cannot know: `if it is the compressed copy ..., it is a wrong one`
+
+---
+
 ## v3.4.0-dev21
 
 Development version, not published (tag only). Audit round 55a: no backend rewrites a TIFF that ImageMagick writes wrong.
