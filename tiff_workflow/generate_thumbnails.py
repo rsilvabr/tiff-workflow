@@ -133,12 +133,7 @@ def make_thumbnail(src, dest, cfg):
     try:
         dest_dir = os.path.dirname(dest)
         os.makedirs(dest_dir, exist_ok=True)
-        # A '[n]' suffix turns the input into a filename SPEC, where '%' is expanded; a
-        # plain input (--page all) is opened literally and must stay unescaped.
-        if cfg.page == "all":
-            source = src
-        else:
-            source = f"{tw.magick_path_spec(src)}[{cfg.page}]"
+        source = tw.magick_input(src, None if cfg.page == "all" else int(cfg.page))
         args = [source] + tw.thumbnail_magick_args(cfg.srgb_profile, cfg.size)
         # -quality only where it means JPEG quality. ImageMagick reinterprets it for PNG as
         # zlib level + filter (85 -> level 8, filter 5); TIFF ignores it.
@@ -397,18 +392,16 @@ def _own_thumbnail(path, size):
     "hitchhiker_thumb.tif" was deleted: audit round 28; the same photo as a JPEG or PNG until
     audit round 41, B-3). This script never writes a thumbnail larger than --size, so a bigger
     or unreadable file of any format is kept and reported. --dry-run asks the same question."""
-    if tw.TIFF_EXT_RE.match(os.path.splitext(path)[1]):
-        spec = f"{tw.magick_path_spec(path)}[0]"
-    else:
-        # one image: a plain input, read literally (no '[0]' to glob a '[FINAL]' folder)
-        spec = path
-    r = tw.magick_probe(["identify", "-ping", "-format", "%w %h\n", spec], 120)
+    # Every page, by the plain name (`identify` takes no page of a name with '[ ]': the
+    # thumbnail's twin would answer). The largest side of any page decides (audit round 53, round
+    # 41's m1: until then page 0 alone, and a small first page gave away the photo behind it).
+    r = tw.magick_probe(["identify", "-ping", "-format", "%w %h\n", tw.magick_input(path)], 120)
     w = h = 0
-    parts = (r.lines[0] if r.lines else "").split()
-    read_ok = (not r.timed_out and r.exit_code == 0 and len(parts) >= 2
-               and parts[0].isdigit() and parts[1].isdigit())
+    pages = [ln.split() for ln in r.lines if ln.strip()]
+    read_ok = (not r.timed_out and r.exit_code == 0 and bool(pages)
+               and all(len(p) == 2 and p[0].isdigit() and p[1].isdigit() for p in pages))
     if read_ok:
-        w, h = int(parts[0]), int(parts[1])
+        w, h = max(((int(p[0]), int(p[1])) for p in pages), key=max)
     if not read_ok or max(w, h) > size:
         return False, f"{w}x{h} is larger than --size {size}" if read_ok else "size unreadable"
     return True, ""

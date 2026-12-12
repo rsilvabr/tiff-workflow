@@ -400,7 +400,12 @@ starts it.
 - **magick globs `[ ]` in a spec that carries a `[n]` selector**, and a glob
   match wins over the literal file (`foo[1].tif[0]` reads `foo1.tif` when both
   exist; no escape works on Windows, and neither does the `\\?\` prefix: it read the twin
-  wherever the plain path did, round 52). `{a,b}` globs the same way. The wizard routes such
+  wherever the plain path did, round 52). `{a,b}` globs the same way. **In the backends every image
+  magick READS is a `tw.magick_input(path, page)`** (round 53: compress --generate-thumbnail wrote a
+  photo from its twin's pixels, `OK`): for such a name it sends the plain path and `-delete`s the
+  other pages, and refuses a file that is gone or past 259 characters; no alias, no copy. Only the
+  FILE name counts (864 reads with globs in folder names, 0 wrong), and no output name globs.
+  Never write `f"{...}[0]"` by hand (an AST test). The wizard routes such
   paths through a hard-link alias without those characters (`_magick_spec`, released per file) on
   the photo's OWN volume (round 52, F4: until then every photo on another drive than %TEMP% was
   copied whole to it): in %TEMP% on the same volume, else in a hidden `magick_alias_*` folder in
@@ -413,16 +418,15 @@ starts it.
   only what the wizard writes is ever deleted, in ONE place (`tw.clear_alias_folder`, the sweep's and
   the wizard's end's; round 52, its checker's B1: every file went, a photo put there too), never with
   `rmtree`; a link whose photo has no other name left IS the photo and stays (`tw.is_last_name`), so a
-  link ends in `.alias` and a copy in `.alias_copy`. The backends do not: their compares would
-  copy every scan of a library that lives in a `[FINAL]` folder on another
-  drive. There the literal file wins unless a file matching the glob really
-  exists, and then the gate compares the wrong file and refuses unless its
-  pixels happen to be equal. **A plain path globs too when the literal file
+  link ends in `.alias` and a copy in `.alias_copy`. **A plain path globs too when the literal file
   does not exist** (round 38): with `a[1].tif` gone, `magick identify a[1].tif`
   reads `a1.tif` (`0014 [FINAL].tif` -> `0014 F.tif`), so a page count of a
   file that vanished can be the twin's. Never let a magick read of a path that
   may be gone decide a replace or a delete: the gates read pixels through the
-  alias and integrity/metadata through `open()`.
+  alias or `magick_input` and integrity/metadata through `open()`.
+- **`magick compare` is blind to size**: a 64x64 picture against its own 63x64 cut is RMSE 0, exit 0
+  (round 53). Width and height are `tiff_metadata_diff`'s. The `-compare` of a `magick` command (the
+  form `_same_pixels` uses for those names) gives the same figure but exits 0 when they differ.
 - **A wait on a lock cannot be interrupted on Windows**: `run_tasks` polls
   with a timeout so Ctrl+C is seen while files are in flight.
 - **The backend shares the wizard's console and gets the same Ctrl+C** (round 43, E-2):

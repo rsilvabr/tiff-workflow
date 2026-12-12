@@ -10,6 +10,18 @@ the [GitHub Releases page](https://github.com/rsilvabr/tiff-workflow/releases).
 
 ---
 
+## v3.4.0-dev19
+
+Development version, not published (tag only). Audit round 53: no backend reads another photo than the one it was given.
+
+- **`--generate-thumbnail` compressed the WRONG photo where a file name with `[ ]` or `{ }` had a twin in its folder**: for `a[1].tif` next to `a1.tif` ImageMagick opened `a1.tif`, the output was made from it, and the check compared `a1.tif` with itself: `OK`, exit 0. In mode 8 the photo's own pixels were then in no file. Every version before this one; how to find such folders: [known_issues.md](known_issues.md). Such a name is now always given to ImageMagick in the one form it opens as written; nothing is linked or copied for it. The same in `thumbnails` (the thumbnail of the other photo; `--remove` asked the other file's size), in the sample that chooses the predictor and in every pixel check
+- **A photo whose path ImageMagick cannot open by name (260 characters or more, or gone meanwhile) and whose name has `[ ]` or `{ }` is refused**, where ImageMagick would open a twin
+- **Mode 8 compresses such a photo too without thumbnails**: the check read the twin, so a healthy copy was refused (`pixel check failed`)
+- The metadata check of every rewrite compares the width and height of each page: ImageMagick calls a picture and a cut of it identical
+- `thumbnails --remove` judges a file by its largest page: a TIFF named `*_thumb.tif` with a small first page and a photo behind it is kept
+
+---
+
 ## v3.4.0-dev18
 
 Development version, not published (tag only). Audit round 52: the wizard's aliases, relative folders, exclude folders.

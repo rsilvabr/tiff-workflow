@@ -773,9 +773,8 @@ def _write_with_thumbnail(run, src, write_dst, type_args, name):
     old and new side by side). A thumbnail that cannot be made or joined leaves the main
     image alone (the [no thumb] fallback)."""
     opt = run.opt
-    # The main image is always page 0; the thumbnail is appended after it. '[0]' makes
-    # the input a filename SPEC, so '%' is escaped there and in every output path.
-    main_page = f"{tw.magick_path_spec(src)}[0]"
+    # The main image is always page 0; the thumbnail is appended after it.
+    main_page = tw.magick_input(src, 0)
     out_spec = tw.magick_path_spec(write_dst)
     thumb_ext = (opt["thumb_format"] or "jpg").lower()
     thumb_temp = tw.temp_file_path("." + thumb_ext)
@@ -1227,10 +1226,9 @@ def _compress_job(run, t, load, own):
         if written.no_thumb:
             no_thumb_note = " [no thumb]"
     else:
-        # The input stays literal (magick opens a plain path verbatim); the OUTPUT is
-        # escaped, or a '%' in the name silently redirects it.
+        # The OUTPUT is escaped, or a '%' in the name silently redirects it.
         try:
-            tw.magick_run(["-quiet", src, "-compress", "zip"] + tw.zip_level_args(opt["zip_level"])
+            tw.magick_run(["-quiet", tw.magick_input(src), "-compress", "zip"] + tw.zip_level_args(opt["zip_level"])
                           + type_args + predictor_args + [tw.magick_path_spec(write_dst)])
         except tw.ToolError as e:
             tw.remove_quietly(meta_backup)

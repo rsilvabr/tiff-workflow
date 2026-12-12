@@ -4491,12 +4491,15 @@ class TestThumbnails:
         says("1200 800")
         assert gt._own_thumbnail(path, 256) == (False, "1200x800 is larger than --size 256")
         assert seen[-1][0] == "identify", "a probe (with a timeout), never a conversion"
-        assert seen[-1][-1] == path.replace("%", "%%") + "[0]", "a '[n]' spec needs '%' escaped"
+        assert seen[-1][-1] == path, "the plain name: a '[0]' would read a '[ ]' twin (round 53)"
         says("256 171")
         assert gt._own_thumbnail(path, 256) == (True, "")
         says("171 257")
         assert gt._own_thumbnail(path, 256) == (False, "171x257 is larger than --size 256"), \
             "the longer side decides"
+        says("64 48", "1200 800")
+        assert gt._own_thumbnail(path, 256) == (False, "1200x800 is larger than --size 256"), \
+            "the largest page decides (round 41's m1)"
 
     @pytest.mark.parametrize("result", [
         tw.MagickResult(True, -1, []), tw.MagickResult(False, 1, ["64 64"]),

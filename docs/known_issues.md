@@ -5,7 +5,7 @@ a file or printed something wrong. For each one: which versions wrote such files
 and what to do. Everything else that was fixed is in [bugs_fixed.md](bugs_fixed.md).
 
 Most of them are tags and metadata that a compressed file lost or gained next to its original.
-Three lost a photo (the first three below). Two changed pixel values: a signed, 32-bit integer or 16-bit float TIFF rewritten in another
+Four lost a photo (the first four below). Two changed pixel values: a signed, 32-bit integer or 16-bit float TIFF rewritten in another
 sample format, and a 32- or 64-bit float TIFF rewritten with its samples rounded.
 
 ## Find the files a version wrote
@@ -27,6 +27,46 @@ Not found this way: a file rewritten before v2.8.0, and the ZIP that `copy-exif 
 writes (it adds no history entry).
 
 ## The list, newest first
+
+### compress `--generate-thumbnail` wrote a photo from the pixels of another one -- before 3.4.0-dev19
+
+**What:** with embedded thumbnails, a photo whose FILE name has `[ ]` or `{ }` (`a[1].tif`) was read
+by ImageMagick as a pattern, and where a file that matches it was in the same folder (`a1.tif`), that
+one was read instead. The output under the first photo's name holds the second photo; the line says
+`OK`, exit 0, and no check saw it. `0014 [FINAL].tif` next to `0014 F.tif` is such a pair, `b{1,2}.tif`
+next to `b2.tif` too. Every version with embedded thumbnails (measured on v3.3.0 and 3.4.0-dev18);
+only with `--generate-thumbnail` (the wizard's "Generate embedded thumbnails"), and only for such a
+pair in ONE folder. `[ ]` in a folder's name never did it, nor did a `%` anywhere in the path.
+
+- **Mode 8: the photo is lost.** Its own pixels are in no file.
+- Modes 0 and 9: the wrong picture is in place, the original is in `OLD_TIFFs\`. The wizard's
+  Delete OLD_TIFFs keeps such a backup.
+- Modes 1-7: the copy is wrong, the original is where it was.
+
+`thumbnails` made the thumbnail of the other photo in the same case, and `thumbnails --remove` could
+delete a photo named like `a[1]_thumb.tif` next to a small `a1_thumb.tif`.
+**Which files:** this lists every pair of names that can do it. In PowerShell (paste all of it, with
+your folder in the first line):
+
+```
+$root = "D:\Photos"
+Get-ChildItem -LiteralPath $root -Recurse -File | Where-Object Extension -in '.tif','.tiff' | Group-Object DirectoryName | ForEach-Object {
+  $folder = $_.Name; $names = @($_.Group | ForEach-Object Name)
+  foreach ($a in $names -match '[\[{]') {
+    $p = [regex]::Escape($a) -replace '\\\[([^\]]+)\]', '[$1]'
+    $p = [regex]::Replace($p, '\\\{([^}]+)}', { param($m) '(' + $m.Groups[1].Value.Replace(',', '|') + ')' })
+    $names | Where-Object { $_ -ne $a -and $_ -match "^$p$" } | ForEach-Object { "$folder : $a  reads  $_" }
+  }
+}
+```
+
+Tested on folders with such pairs (every one listed) and without (`a[1].tif` next to `a2.tif`: not
+listed). Nothing listed: no photo of yours was touched. A pair listed is only a possible one: open the
+two files, they must be two different pictures. The other photo can also have been moved or renamed
+since.
+**What to do:** where both names show the same picture, take the first photo from `OLD_TIFFs\` (modes
+0/9), compress it again (modes 1-7), or bring it back from your backup (mode 8). Since 3.4.0-dev19 each
+photo is read by its own name.
 
 ### Delete OLD_TIFFs deleted the photo when `OLD_TIFFs` led back to its own folder -- before 3.4.0-dev17
 

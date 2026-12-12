@@ -327,10 +327,10 @@ def _zip_staged(run, name, tiff_target, facts, write_dst, timeout, load_factor, 
         tw.remove_quietly(write_dst)
         drop_copy()
 
-    # Input literal, OUTPUT escaped: a '%' in the name sends the output somewhere else while
+    # The OUTPUT is escaped: a '%' in the name sends the output somewhere else while
     # magick still exits 0.
     try:
-        tw.magick_run(["-quiet", tiff_target, "-compress", "zip"]
+        tw.magick_run(["-quiet", tw.magick_input(tiff_target), "-compress", "zip"]
                       + tw.zip_level_args(run.opt["zip_level"]) + type_args
                       + [tw.magick_path_spec(write_dst)])
     except tw.ToolError as e:

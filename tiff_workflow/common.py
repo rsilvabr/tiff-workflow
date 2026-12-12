@@ -16,6 +16,8 @@ Rules this module keeps (docs/bugs_fixed.md has the history of each):
   - ImageMagick expands '%' in every output name and in an input with a '[n]' page suffix
     (magick_path_spec), and picks the output channel layout from the pixels
     (magick_keep_type_args + tiff_sample_layout_kept).
+  - ImageMagick reads a file name with '[ ]' or '{ }' as a pattern when a '[n]' follows it, and
+    opens ANOTHER file that matches: every image it reads is a magick_input (audit round 53).
   - A gate that authorises replacing or deleting a file fails closed: a timeout, a
     non-zero exit or output that cannot be parsed is a failure.
   - The swap that replaces a file is one rename on one volume and comes last
@@ -1147,6 +1149,70 @@ class MagickResult(NamedTuple):
     lines: list
 
 
+#: ImageMagick takes these in a file NAME for a pattern (never in a folder's name: 864 reads
+#: measured in audit round 53). '*' and '?' are in no Windows file name.
+_MAGICK_PATTERN_RE = re.compile(r"[\[\]{}*?]")
+#: The longest path magick.exe opens by its plain name; past it the name is a pattern again
+#: (measured: a 260-character `...[1].tif` read `...1.tif`).
+MAGICK_MAX_PATH = 259
+
+
+class MagickInput(str):
+    """An image ImageMagick reads: what magick_input returns. As text it is the argument for a
+    name without pattern characters (the path, or `<path>[n]`); magick_probe and magick_run ask
+    arguments() for what they really send."""
+    path: str
+    page: Optional[int]
+
+    @property
+    def is_pattern(self):
+        """Would ImageMagick read the file name as a pattern?"""
+        return bool(_MAGICK_PATTERN_RE.search(os.path.basename(self.path.replace("\\", "/"))))
+
+    def arguments(self):
+        """The arguments that read this file and no other. Raises ToolError when there are none."""
+        if not self.is_pattern:
+            return [str(self)]
+        # A plain name is opened as it is written -- while magick can open it. One that is gone,
+        # or too long for it, is a pattern again, and magick would open a file that matches.
+        if presence(self.path) != "file" or len(full_path(self.path)) > MAGICK_MAX_PATH:
+            text = (f"ImageMagick cannot open {self.path} by its name, and would open another "
+                    f"file that matches the [ ] or {{ }} in it: not read")
+            raise ToolError(text, text, -1)
+        if self.page is None:
+            return [self.path]
+        before = ["-delete", f"0-{self.page - 1}"] if self.page else []
+        return ["(", self.path, *before, "-delete", "1--1", ")"]
+
+
+def magick_input(path, page=None):
+    """The argument for an image ImageMagick READS: the file `path`, or its page `page` alone
+    (0 = the first). Every read of a photo goes through here (audit round 53).
+
+    `a[1].tif[0]` is a pattern to ImageMagick, and it opens `a1.tif` when that file is there: the
+    [n] makes the whole argument a name that does not exist, and only a name that does exist is
+    taken literally. compress --generate-thumbnail wrote `a[1].tif` from the pixels of `a1.tif`, and
+    the gate compared `a1.tif` with them: OK, exit 0 (every version before 3.4.0-dev19). No escape and
+    no prefix stops it, `\\\\?\\` included. So a name with pattern characters is given plain, and the
+    other pages are dropped after it is read (`( a[1].tif -delete 1--1 )`): the same pixels, no
+    link and no copy of the photo made; it costs the decode of those pages, for such names only.
+
+    Only in a `magick ...` command (magick_run, magick_probe), never in `magick compare` or
+    `magick identify` with a page: those take no `( )` (see _same_pixels)."""
+    path = str(path)
+    spec = MagickInput(path if page is None else f"{magick_path_spec(path)}[{int(page)}]")
+    spec.path, spec.page = path, None if page is None else int(page)
+    return spec
+
+
+def _magick_args(args):
+    """The command line of `args`: every MagickInput as the arguments that read that file."""
+    out = []
+    for a in args:
+        out += a.arguments() if isinstance(a, MagickInput) else [str(a)]
+    return out
+
+
 def magick_probe(args, timeout=30):
     """`magick <args>` under a timeout, for the PROBES (identify, compare, decode checks):
     MagickResult(timed_out, exit_code, stdout lines). exit_code -1 means "could not
@@ -1156,11 +1222,11 @@ def magick_probe(args, timeout=30):
     if not timeout or timeout <= 0:
         timeout = 30
     try:
-        rc, out, _err = run_captured([find_tool("magick") or "magick"] + [str(a) for a in args],
+        rc, out, _err = run_captured([find_tool("magick") or "magick"] + _magick_args(args),
                                      timeout=timeout)
     except subprocess.TimeoutExpired:
         return MagickResult(True, -1, [])
-    except OSError:
+    except (OSError, ToolError):        # ToolError: a name magick cannot be given
         return MagickResult(False, -1, [])
     return MagickResult(False, rc, _lines(out))
 
@@ -1168,12 +1234,13 @@ def magick_probe(args, timeout=30):
 def magick_run(args):
     """`magick <args>` with no timeout, for the conversions: what it printed (stdout +
     stderr, as text). Raises ToolError, with that text as its `output`, when magick exits
-    non-zero or cannot be started (exit_code -1, the OSError text as output). A
+    non-zero or cannot be started (exit_code -1, the OSError text as output), or when an input
+    has a name it would read as a pattern and cannot open (magick_input). A
     conversion that hangs hangs the run -- visible, interruptible and non-destructive,
     since nothing replaces an original before the gates have passed. Exit 0 is not proof
     of a file: the callers check that the output exists."""
     try:
-        rc, out, err = run_captured([find_tool("magick") or "magick"] + [str(a) for a in args])
+        rc, out, err = run_captured([find_tool("magick") or "magick"] + _magick_args(args))
     except OSError as e:
         raise ToolError(f"magick could not be started: {e}", str(e), -1) from e
     text = _text(out) + _text(err)
@@ -1298,7 +1365,7 @@ def magick_path_spec(path):
     WHERE THIS APPLIES, exactly:
       - EVERY output path.
       - An INPUT that carries a '[n]' page suffix -- the suffix turns the argument into a
-        filename spec.
+        filename spec (magick_input does it; an input never comes here from anywhere else).
     And where it must NOT be used:
       - A PLAIN input path. There ImageMagick opens the name literally, so an escaped name
         is simply not found."""
@@ -1396,7 +1463,7 @@ def tiff_page_count(path, timeout=30):
     of a Copy EXIF run -- and under load a healthy file ran past the timeout and was
     reported as "possibly corrupted". The count never said anything about the pixels (the
     exit code is not read here): zip_integrity and pixel_identical do that."""
-    r = magick_probe(["identify", "-ping", "-format", "%n\\n", path], timeout)
+    r = magick_probe(["identify", "-ping", "-format", "%n\\n", magick_input(path)], timeout)
     if r.timed_out:
         return PageCount(False, 0, "timeout")
     lines = [ln for ln in r.lines if ln.strip()]
@@ -1432,7 +1499,7 @@ def zip_integrity(path, timeout=30, load_factor=1.0):
     if 0 not in deflate.verified:
         return False        # the main image of a file written as ZIP is not Deflate
     timeout = _size_scaled_timeout(timeout, [path], load_factor)
-    r = magick_probe([path, "null:"], timeout)
+    r = magick_probe([magick_input(path), "null:"], timeout)
     if r.timed_out:
         return False
     return r.exit_code == 0
@@ -1451,6 +1518,21 @@ def _distortion_is_zero(r):
     except ValueError:
         return False
     return val == 0
+
+
+def _same_pixels(src, dst, page, timeout):
+    """True only when page `page` of both files holds the same pixels (RMSE 0). `magick compare`,
+    and for a name ImageMagick would read as a pattern the `-compare` of a `magick` command, the
+    one that takes the pages the way magick_input gives them: the same metric and the same
+    figures (129 pairs side by side, audit round 53). It exits 0 also when the images differ, so
+    there any other exit is a failure, never data. Unreadable fails CLOSED."""
+    a, b = magick_input(src, page), magick_input(dst, page)
+    answer = ["-format", "%[distortion]\n", "info:"]
+    if not (a.is_pattern or b.is_pattern):
+        return _distortion_is_zero(
+            magick_probe(["compare", "-metric", "RMSE", a, b] + answer, timeout))
+    r = magick_probe(["-quiet", a, b, "-metric", "RMSE", "-compare"] + answer, timeout)
+    return r.exit_code == 0 and _distortion_is_zero(r)
 
 
 def pixel_identical(src, dst, timeout=30, load_factor=1.0):
@@ -1476,15 +1558,7 @@ def pixel_identical(src, dst, timeout=30, load_factor=1.0):
         return False
     if ps.count != pd.count or ps.count < 1:
         return False        # no page compared is no proof (audit round 29)
-    # '[i]' turns these into filename SPECS: '%' has to be escaped or magick opens another file
-    src_spec = magick_path_spec(src)
-    dst_spec = magick_path_spec(dst)
-    for i in range(ps.count):
-        r = magick_probe(["compare", "-metric", "RMSE", f"{src_spec}[{i}]", f"{dst_spec}[{i}]",
-                          "-format", "%[distortion]\n", "info:"], timeout)
-        if not _distortion_is_zero(r):
-            return False
-    return True
+    return all(_same_pixels(src, dst, i, timeout) for i in range(ps.count))
 
 
 def thumb_output_matches_source(src, dst, expected_pages, timeout=30):
@@ -1499,10 +1573,7 @@ def thumb_output_matches_source(src, dst, expected_pages, timeout=30):
         return False
     if expected_pages > 0 and pd.count != expected_pages:
         return False
-    r = magick_probe(["compare", "-metric", "RMSE", f"{magick_path_spec(src)}[0]",
-                      f"{magick_path_spec(dst)}[0]", "-format", "%[distortion]\n", "info:"],
-                     timeout)
-    return _distortion_is_zero(r)
+    return _same_pixels(src, dst, 0, timeout)
 
 
 def thumbnail_page_problem(path, thumb_size, marked=True):
@@ -2172,8 +2243,8 @@ def tiff_metadata_diff(src, dst, lost_ok=(), thumb_page=False, may_change=frozen
 
     a. pages: page 0 with page 0; the others in order -- with `thumb_page` (a thumbnail page
        this run made) page 0 alone (_page_pairs);
-    b. per page, with tiffraw: every tag of the source but the STRUCTURAL_TAGS is on the
-       written page (`lost_ok`: the codes the caller already reported lost), with the same
+    b. per page, with tiffraw: the same width and height; every tag of the source but the
+       STRUCTURAL_TAGS is on the written page (`lost_ok`: the codes the caller already reported lost), with the same
        value (_same_tag) unless REWRITE_MAY_CHANGE (and, on a page the source marks as a
        thumbnail, THUMBNAIL_PAGE_MAY_CHANGE; and `may_change`, the caller's own list:
        PADDED_MAY_CHANGE for the padded conversion) says otherwise -- a tag in them must
@@ -2202,6 +2273,12 @@ def tiff_metadata_diff(src, dst, lost_ok=(), thumb_page=False, may_change=frozen
         sp, dp = s.pages[si], d.pages[di]
         may = REWRITE_MAY_CHANGE | frozenset(may_change) | (
             THUMBNAIL_PAGE_MAY_CHANGE if _is_reduced(sp, s.byteorder) else frozenset())
+        # `magick compare` calls a picture and a cut of it identical (64x64 and its 63x64: RMSE 0,
+        # exit 0; audit round 53), so the size of a page is compared here.
+        size = [[tiffraw.numbers(p.tags[c], bo) if c in p.tags else None for c in (256, 257)]
+                for p, bo in ((sp, s.byteorder), (dp, d.byteorder))]
+        if size[0] != size[1]:
+            out.append(f"page {si}: {_short(size[0])} -> {_short(size[1])} pixels")
         for code in sorted(sp.tags):
             if code in STRUCTURAL_TAGS or code in lost_ok:
                 continue
@@ -2299,7 +2376,8 @@ def tiff_has_only_subfile_pages(path, page_count, allowed=("REDUCEDIMAGE", "REDU
     zip_integrity and pixel_identical answer it."""
     if page_count <= 1:
         return True
-    r = magick_probe(["identify", "-ping", "-format", "%[tiff:subfiletype]|%w|%h\n", path], timeout)
+    r = magick_probe(["identify", "-ping", "-format", "%[tiff:subfiletype]|%w|%h\n",
+                      magick_input(path)], timeout)
     if r.timed_out or r.exit_code != 0:
         return False
     lines = [ln for ln in r.lines if ln.strip()]
@@ -2331,7 +2409,8 @@ def tiff_has_only_subfile_pages(path, page_count, allowed=("REDUCEDIMAGE", "REDU
 def tiff_has_thumbnail_page(path, timeout=30):
     """True when a page of the TIFF is tagged REDUCEDIMAGE (an embedded thumbnail). The
     markers come from the directories (`-ping`, v3.1.1): no page is decoded."""
-    r = magick_probe(["identify", "-ping", "-format", "%[tiff:subfiletype]\\n", path], timeout)
+    r = magick_probe(["identify", "-ping", "-format", "%[tiff:subfiletype]\\n",
+                      magick_input(path)], timeout)
     return any(ln.strip().upper() in THUMBNAIL_PAGE_TYPES for ln in r.lines)
 
 
@@ -2788,7 +2867,7 @@ def associated_alpha_rewritable(path, pages, timeout=30):
             assoc = True
     if not assoc:
         return True
-    r = magick_probe(["identify", "-format", "%[opaque]\n", path], timeout)
+    r = magick_probe(["identify", "-format", "%[opaque]\n", magick_input(path)], timeout)
     if r.timed_out or r.exit_code != 0:
         return False
     lines = [ln for ln in r.lines if ln.strip()]
@@ -2991,7 +3070,7 @@ def predictor_probe(src, width, height, timeout=30, load_factor=1.0, write_args=
     if width <= 0 or height <= 0:
         return None
     with_p, without_p = temp_file_path(".tif"), temp_file_path(".tif")
-    page0 = f"{magick_path_spec(src)}[0]"
+    page0 = magick_input(src, 0)
     if height <= _PROBE_BAND_ROWS * len(_PROBE_BANDS) * 2:
         sample = [page0]
     else:
@@ -3000,7 +3079,7 @@ def predictor_probe(src, width, height, timeout=30, load_factor=1.0, write_args=
             sample += ["(", "mpr:twprobe", "-crop",
                        f"{width}x{_PROBE_BAND_ROWS}+0+{int(height * share)}", "+repage", ")"]
         sample.append("-append")
-    args = (["-quiet"] + sample + ["+repage", "-compress", "zip"] + [str(a) for a in write_args]
+    args = (["-quiet"] + sample + ["+repage", "-compress", "zip"] + list(write_args)
             + ["-define", "tiff:predictor=2", "-write", magick_path_spec(with_p),
                "-define", "tiff:predictor=1", magick_path_spec(without_p)])
     try:

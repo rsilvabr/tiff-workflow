@@ -12,6 +12,56 @@ This document tracks critical and significant bug fixes applied to the TIFF Work
 > that way now. Rounds 8-14 shipped after v2.2 and make up **v2.3**. Rounds 15-16 make up **v2.4**,
 > rounds 17-22 **v2.5**.
 
+## v3.4.0-dev19 - Audit round 53: the wrong photo read, and the leftovers of rounds 41 to 52
+
+The last of the rounds planned in `261211_Fable_plan_audit-fixes.md` before the padded ones: round
+52's checker's O1 first, then what the checkers of rounds 41 to 52 left. Tests:
+`tests/test_audit_round53.py`.
+
+### CRITICAL - compress --generate-thumbnail wrote a photo from the pixels of another one (O1)
+**Issue:** ImageMagick takes a file NAME with `[ ]` or `{ }` for a pattern as soon as the argument as a
+whole is not a file -- and with a page selector it never is: `a[1].tif[0]` opens `a1.tif` when that
+file is there. `_write_with_thumbnail` read the photo that way, so the output of `a[1].tif` was made
+from `a1.tif`; the gate read `a[1].tif[0]` too, compared `a1.tif` with a copy of itself and said
+identical. `OK`, exit 0. Mode 8: the photo replaced or deleted, its pixels in no file. Modes 0/9: the
+wrong picture in place, the original in `OLD_TIFFs`. Modes 1-7: a wrong copy. Every release with
+embedded thumbnails (run on v3.3.0 and 3.4.0-dev18). Not reached without two such names in one folder.
+- **Also there:** `pixel_identical` and `thumb_output_matches_source` (two final names with a twin each:
+  "identical" for two different photos; without `--generate-thumbnail` mode 8 refused a healthy copy),
+  `predictor_probe` (the sample of the twin), `generate_thumbnails` (the thumbnail of the other
+  photo) and its `--remove` (the twin's size: a photo named `a[1]_thumb.tif` was deleted because
+  `a1_thumb.tif` is small).
+- **Measured:** 14 name pairs in 4 folders, 7 ways of naming them: the `[n]` form reads the twin, the
+  plain name never does, and no folder name matters (864 reads with `[ ]`, `{ }`, `%` in folder names
+  and a twin folder beside: 0 wrong). `100%dpi` / `100%%dpi` and the like: 0 wrong. A plain name IS a
+  pattern again when ImageMagick cannot open it: a file that is gone, and one of 260 or 261
+  characters, whose twin is two characters shorter (mode 2 wrote the twin's picture, `OK`). exiftool
+  takes no name for a pattern, and ImageMagick no output name.
+- **Fix:** every image a backend reads is a `tw.magick_input(path, page)`. Its text is what it was;
+  `magick_run` and `magick_probe` send, for a name with pattern characters, the plain path and drop the
+  other pages after the read (`( a[1].tif -delete 1--1 )`). A file that is gone or too long is refused
+  (`ImageMagick cannot open ... by its name, and would open another file ...: not read`). `magick
+  compare` takes no parentheses: for those names the pixel gates use the `-compare` of a `magick`
+  command (`_same_pixels`), the same metric: 129 pairs (8/16-bit, gray, CMYK, Lab, palette, alpha, real
+  scans) gave the same figure to the last digit. It exits 0 also for different images, so any other
+  exit is a failure there.
+- **Not chosen:** the wizard's hard-link alias. It writes into the root of the photos' drive or copies
+  the photo to `%TEMP%`, and its clean-up was rejected once for deleting photos; the plain name needs
+  no file and no clean-up. The cost is the decode of the pages that are dropped, for such names only.
+- **Files:** `tiff_workflow/common.py`, `tiff_workflow/compress_tiff_zip.py`,
+  `tiff_workflow/copy_exif_to_tiff.py`, `tiff_workflow/generate_thumbnails.py`.
+
+### LOW - no gate of a rewrite compared the size of a page
+**Issue:** `magick compare` answers RMSE 0, exit 0 for a 64x64 picture and its own 63x64 cut, and the
+metadata gate left width and height out as "structural". With a twin of another size the wrong photo
+passed all the same.
+- **Fix:** `tiff_metadata_diff` compares width and height, page by page.
+- **Files:** `tiff_workflow/common.py`.
+
+### LOW - thumbnails --remove judged a file by its first page (round 41's m1)
+**Fix:** by the largest page. A TIFF named `*_thumb.tif` with a small first page is kept when a larger
+one follows. **Files:** `tiff_workflow/generate_thumbnails.py`.
+
 ## v3.4.0-dev18 - Audit round 52: the wizard's aliases, relative folders, exclude folders
 
 The twelfth round of the fixes for the audit of 2026-12-10, from the plan
