@@ -370,20 +370,72 @@ def test_f2_a_relative_path_in_a_manifest_is_read_from_its_own_folder(tmp_path, 
             (whole, whole, 3)]
         out = re.sub(r"\x1b\[[0-9;]*m", "", capsys.readouterr().out)
         out = "".join(out.split())
-        assert "2row(s)ofthemanifesthavearelativepath" in out, out
-        assert "".join(str(home).split()) in out, out
+        assert "2relativepath(s)inthemanifest" in out, out
+        for typed, read in (("Lib [1]", home / "Lib [1]"), (r"flat\out", home / "flat" / "out")):
+            assert "".join(f"{typed} -> {read}".split()) in out, out
     assert ct.load_manifest_entries(str(manifest(home, f"{whole},{whole},3"))) is not None
     assert "relative" not in capsys.readouterr().out
 
 
+def test_f2_a_manifest_gives_the_same_commands_from_any_folder_and_as_a_preset(tmp_path, monkeypatch,
+                                                                             capsys):
+    """Menu 3 from two current folders, Repeat last and a preset run unattended from a third
+    (System32 for the Task Scheduler): the same backend command lines, all below the CSV's folder;
+    the absolute row as it is typed."""
+    monkeypatch.setattr(ct, "RICH_AVAILABLE", False)
+    home = tmp_path / HOSTILE
+    whole = tmp_path / "whole (2)"
+    for folder in (home / "Lib [1]", home / "夏 50%", whole):
+        folder.mkdir(parents=True)
+    path = manifest(home, r"Lib [1],flat\out,2", r".\夏 50%,,9", f"{whole},{whole},3")
+    ran = []
+    monkeypatch.setattr(ct, "run_subprocess", lambda cmd, *a, **k: ran.append(cmd) or 0)
+    monkeypatch.setattr(ct, "pick_manifest", lambda: str(path))
+    monkeypatch.setattr(ct, "step_basic_params", lambda cfg, wf: True)
+    monkeypatch.setattr(ct, "confirm_manifest_entries", lambda p, e: True)
+    monkeypatch.setattr(ct, "_ask", lambda text, default="", **k: default)
+    monkeypatch.setattr(ct, "_ask_yes_no", lambda *a, **k: True)
+    cfg = SimpleNamespace(config=ct.ToolConfig(), save_config=lambda: None)
+
+    def commands(name, run):
+        here = tmp_path / name
+        (here / "Lib [1]").mkdir(parents=True)      # the folder dev17 read instead
+        monkeypatch.chdir(here)
+        ran.clear()
+        assert run()
+        return [list(cmd) for cmd in ran]
+
+    first = commands("here 1", lambda: ct.run_manifest_workflow(cfg))
+    assert [_arg(c, "--input-dir") for c in first] == [
+        str(home / "Lib [1]"), str(home / "夏 50%"), str(whole)]
+    assert _arg(first[0], "--output-dir") == str(home / "flat" / "out")
+    assert commands("here 2", lambda: ct.run_manifest_workflow(cfg)) == first
+    assert commands("here 3", lambda: ct.run_repeat_last(cfg)) == first
+    entry = {"kind": "manifest", "label": "nightly", "commands": None, "autofind": None,
+             "manifest_path": cfg.config.last_manifest_path,
+             "manifest_workflow": cfg.config.last_manifest_workflow,
+             "manifest_default_mode": cfg.config.last_manifest_default_mode}
+    assert commands("System32", lambda: ct._run_journal(
+        cfg, entry, "Preset: nightly", unattended=True) == 0) == first
+
+
 @pytest.mark.parametrize("row, why", [
     (r"..\Lib,,9", "Path traversal"), (r"Lib,Lib\..\..\x,2", "Path traversal"),
-    ("Q:Lib,,9", "drive letter"), (r"Lib,.\Lib,2", "Manifest row 1")])
+    ("Q:Lib,,9", "drive letter"), (r"Lib,.\Lib,2", "Manifest row 1"),
+    ("Lib,,2", "Manifest row 1")])
 def test_f2_a_relative_manifest_path_that_is_refused(tmp_path, monkeypatch, capsys, row, why):
     monkeypatch.setattr(ct, "RICH_AVAILABLE", False)
     (tmp_path / HOSTILE / "Lib").mkdir(parents=True)
     assert ct.load_manifest_entries(str(manifest(tmp_path / HOSTILE, row))) is None
     assert why in capsys.readouterr().out
+
+
+def test_f2_a_drive_letter_without_its_backslash_is_refused_on_the_manifests_drive_too(
+        tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(ct, "RICH_AVAILABLE", False)
+    row = f"{tmp_path.drive}Lib,,9"
+    assert ct.load_manifest_entries(str(manifest(tmp_path, row))) is None
+    assert "drive letter" in capsys.readouterr().out
 
 
 def test_f2_the_folder_of_the_manifest_may_not_hold_a_separator(tmp_path, monkeypatch, capsys):

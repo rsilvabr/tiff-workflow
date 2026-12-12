@@ -5488,8 +5488,8 @@ def load_manifest_entries(manifest_path) -> Optional[List[Tuple[str, str, Option
     does, and that is said (audit round 52, F-2; owner's answer Q17): it was read from the folder
     the wizard was started in, System32 for a preset the Task Scheduler runs."""
     entries = []
-    csv_dir = tw.full_path(Path(manifest_path).parent)
-    anchored = 0
+    csv_dir = Path(tw.full_path(Path(manifest_path).parent))
+    anchored: Dict[str, str] = {}       # a relative path as typed -> where it is
     stream = _open_manifest_for_read(manifest_path)
     if stream is None:
         _error(
@@ -5566,14 +5566,13 @@ def load_manifest_entries(manifest_path) -> Optional[List[Tuple[str, str, Option
                         f"and run it again.")
                     return None
                 typed = (source, dest)
-                source, dest = (p if Path(p).is_absolute() else os.path.join(csv_dir, p)
-                                for p in typed)
-                if not (Path(source).is_absolute() and Path(dest).is_absolute()):
+                if any(Path(p).drive and not Path(p).root for p in typed):
                     # "D:photos": relative to whatever folder is the current one of D:
                     _error(f"Manifest row {row_n}: {typed[0]} -> {typed[1]}: a path with a drive "
                            f"letter needs the '\\' after it. Write the whole path.")
                     return None
-                anchored += (source, dest) != typed
+                source, dest = (p if Path(p).is_absolute() else str(csv_dir / p) for p in typed)
+                anchored.update((t, p) for t, p in zip(typed, (source, dest)) if t != p)
                 # ';' is legal in Windows folder names, but the backend splits
                 # --input-dir on ';', so one entry would arrive as two roots --
                 # and in mode 8 the wrong root gets its sources deleted.
@@ -5603,8 +5602,12 @@ def load_manifest_entries(manifest_path) -> Optional[List[Tuple[str, str, Option
         _say("Manifest is empty or only has comments.", "yellow")
         return None
     if anchored:
-        _say(f"NOTE: {anchored} row(s) of the manifest have a relative path, read from the "
-             f"manifest's own folder: {csv_dir}", "yellow")
+        _say(f"NOTE: {len(anchored)} relative path(s) in the manifest, read from the manifest's own "
+             f"folder: {csv_dir}", "yellow")
+        for typed_path, path in list(anchored.items())[:15]:
+            _say(f"  {typed_path} -> {path}")
+        if len(anchored) > 15:
+            _say(f"  ... and {len(anchored) - 15} more")
 
     return entries
 

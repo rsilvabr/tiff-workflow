@@ -61,6 +61,15 @@ F:\2025\Kyoto\TIFF,F:\2025\Kyoto\TIFF,0
   `cfg.config.last_mode`). `"7.0"` (Excel) → 7. `"7.5"` ou texto → recusa o
   manifesto inteiro. Faixa válida: **0-9**.
 - Caminho com `..` em qualquer parte → recusa o manifesto inteiro.
+- **Caminho relativo em `Source` ou `Destination`** → lido a partir da pasta do próprio CSV, nunca da
+  pasta atual, e o run mostra cada um com o caminho que virou (rodada 52, F-2; resposta Q17 do dono:
+  igual ao `_anchor` do jxl-photo). Até a 3.4.0-dev17 era lido da pasta onde o wizard foi iniciado
+  (System32 num preset do Agendador de Tarefas). O `..` é conferido no texto digitado, antes; a
+  recusa do modo 2 com `Destination` = `Source` e a do `;` são conferidas depois, no caminho inteiro.
+  Diferenças do jxl-photo: `D:fotos` (letra sem `\`) é recusado, porque ainda dependeria da pasta
+  atual daquela unidade (lá passa); cada caminho é mostrado, não só a contagem; a pasta do CSV fica
+  com a letra digitada (`abspath`), sem trocar junction, `subst` ou unidade mapeada pelo destino
+  (lá `resolve()`).
 
 ## 3. Arquitetura (novas funções em `convert_tiff.py`)
 

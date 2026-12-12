@@ -57,7 +57,7 @@ started in, which for `--run-preset` in the Task Scheduler is System32.
   output folder is relative on purpose and stays as typed.
 - **A manifest** had the same hole: a relative Source or Destination was read from the folder the
   wizard was started in. It is read from the CSV's own folder, as jxl-photo's loader does (owner's
-  answer Q17), with one line saying how many rows; `..` is refused as typed, `D:photos` (a drive
+  answer Q17), and each one is said with the path it became; `..` is refused as typed, `D:photos` (a drive
   letter without the `\`) too, and the mode-2 and `;` checks see the whole path.
 - **Files:** `tiff_workflow/wizard.py`.
 

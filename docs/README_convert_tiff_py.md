@@ -385,8 +385,10 @@ F:\2025\Tokyo\TIFF,F:\2025\Tokyo\ZIP_flat,2
   by Excel in ANSI is refused, not guessed (paths drive a tool that can delete
   sources in mode 8).
 - A relative `Source` or `Destination` is read from the folder the CSV is in, as in jxl-photo, and
-  the run says how many rows have one (since 3.4.0-dev18; until then it was read from the folder the
-  wizard was started in). `..` refuses the whole manifest.
+  the run says which ones and the path each became (since 3.4.0-dev18; until then it was read from
+  the folder the wizard was started in). Repeat last and a manifest preset read it the same way,
+  whoever starts them. `..` refuses the whole manifest, and so does `D:photos` (a drive letter
+  without the `\`).
 - Rows starting with `#` are skipped. An empty `Destination` falls back to `Source`.
 - A **mode 2** row whose `Destination` is empty or is its `Source` (also by another path: a
   junction, a `subst` letter) refuses the whole manifest, with the row's number (`Manifest row 2
