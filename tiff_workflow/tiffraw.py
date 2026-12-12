@@ -187,16 +187,25 @@ def _read_ifd(f, bo, bigtiff, offset, pointer_at, file_size):
     return Page(offset, pointer_at, tags, nxt)
 
 
-def page_numbers(path, codes):
-    """[{code: [its values as numbers]}] of every page of the main chain, for the tags `codes`
+#: How many values of a tag page_numbers keeps: what it is asked for has one value, or one per
+#: sample, and libtiff reads no page whose samples have different depths. A damaged file can claim
+#: 65,535 values on each of 65,535 pages of a megabyte (audit round 55's checker: over 100 GB).
+_VALUES_KEPT = 16
+
+
+def page_numbers(path, codes, last=None):
+    """[{code: [its values as numbers, the first _VALUES_KEPT]}] of every page of the main chain
+    (`last`: up to that page number, the rest of the chain unread), for the tags `codes`
     ALONE (audit round 55). read_structure vouches for a whole file and refuses one for any tag it
     does not understand (a type of Exif 3, a private tag given twice, a value outside the file);
     ImageMagick reads such files, so a question about what it does with one is asked here: nothing
-    else in a page is judged, the first of two tags with one code counts (libtiff's rule), and a
-    chain that breaks or loops after page 0 ends there, as it does for libtiff.
+    else in a page is judged, and the rules are libtiff's: the first of two tags with one code
+    counts, a file that ends inside an IFD's next pointer ends the chain AFTER that page, and a
+    chain that loops or points at something that is no IFD ends before it.
 
     [] for a file that is no TIFF (a JPEG named .tif: ImageMagick goes by the content).
-    TiffRawError when the file cannot be read, its first page cannot, or one of `codes` cannot."""
+    TiffRawError when the file cannot be read, its first page cannot, one of `codes` cannot, or
+    the chain has more than MAX_PAGES pages: ImageMagick would read on."""
     try:
         with open(path, "rb") as f:
             f.seek(0, os.SEEK_END)
@@ -211,17 +220,21 @@ def page_numbers(path, codes):
             offset = struct.unpack(bo + ("Q" if big else "I"), head[8:16] if big else head[4:8])[0]
             pages: list = []
             seen = set()
-            while (offset or not pages) and offset not in seen and len(pages) < MAX_PAGES:
+            while (offset or not pages) and offset not in seen:
+                if last is not None and len(pages) > last:
+                    break
+                if len(pages) >= MAX_PAGES:
+                    raise TiffRawError(f"more than {MAX_PAGES} pages")
                 seen.add(offset)
                 try:
-                    entries, offset = _raw_entries(f, bo, big, offset, file_size)
+                    entries, offset = _raw_entries(f, bo, big, offset, file_size, codes)
                 except TiffRawError:
                     if pages:
                         break
                     raise
                 page: dict = {}
                 for code, typ, count, field in entries:
-                    if code in codes and code not in page:
+                    if code not in page:
                         page[code] = _entry_numbers(f, bo, big, code, typ, count, field, file_size)
                 pages.append(page)
             return pages
@@ -231,33 +244,40 @@ def page_numbers(path, codes):
         raise TiffRawError(f"cannot parse {path}: {e}") from e
 
 
-def _raw_entries(f, bo, big, offset, file_size):
-    """([(code, type, count, value field)], the next IFD's offset) of the IFD at `offset`."""
+def _raw_entries(f, bo, big, offset, file_size, codes):
+    """([(code, type, count, value field)] of the entries with one of `codes`, the next IFD's
+    offset) of the IFD at `offset`. The offset is 0, the end of the chain, where the file ends
+    before its last byte: libtiff reads such a page, and so does ImageMagick (audit round 55's
+    checker: the page was left out without a word)."""
     n = struct.unpack(bo + ("Q" if big else "H"), _read_at(f, offset, 8 if big else 2, file_size))[0]
     if n == 0 or n > 4096:
         raise TiffRawError(f"an IFD at {offset} with {n} entries")
     size, head, ptr = (20, 8, 8) if big else (12, 2, 4)
-    raw = _read_at(f, offset + head, n * size + ptr, file_size)
-    entries = []
-    for i in range(n):
-        e = raw[i * size:(i + 1) * size]
-        code, typ, count = struct.unpack(bo + ("HHQ" if big else "HHI"), e[:size - ptr])
-        entries.append((code, typ, count, e[size - ptr:]))
-    return entries, struct.unpack(bo + ("Q" if big else "I"), raw[n * size:])[0]
+    raw = _read_at(f, offset + head, n * size, file_size)
+    entries = [e for e in struct.iter_unpack(bo + ("HHQ8s" if big else "HHI4s"), raw)
+               if e[0] in codes]
+    at = offset + head + n * size
+    if at + ptr > file_size:
+        return entries, 0
+    return entries, struct.unpack(bo + ("Q" if big else "I"), _read_at(f, at, ptr, file_size))[0]
 
 
 def _entry_numbers(f, bo, big, code, typ, count, field, file_size):
-    """The numbers of one entry, [] for one without values (an empty ExtraSamples: libtiff reads
-    it as not there); TiffRawError when they cannot be read."""
+    """The first _VALUES_KEPT numbers of one entry, [] for one without values (an empty
+    ExtraSamples: libtiff reads it as not there); TiffRawError when they cannot be read, or when
+    the values it does not keep lie outside the file."""
     if count == 0:
         return []
     if typ not in _STRUCT_CODES or count > 65535:
         raise TiffRawError(f"tag {code} cannot be read (type {typ}, {count} values)")
     size = count * TYPE_SIZES[typ]
+    kept = min(count, _VALUES_KEPT)
     if size > len(field):
         at = struct.unpack(bo + ("Q" if big else "I"), field)[0]
-        field = _read_at(f, at, size, file_size)
-    return list(struct.unpack(bo + _STRUCT_CODES[typ] * count, field[:size]))
+        if at + size > file_size:
+            raise TiffRawError(f"tag {code} points outside the file")
+        field = _read_at(f, at, kept * TYPE_SIZES[typ], file_size)
+    return list(struct.unpack(bo + _STRUCT_CODES[typ] * kept, field[:kept * TYPE_SIZES[typ]]))
 
 
 def _swapped(data, typ):

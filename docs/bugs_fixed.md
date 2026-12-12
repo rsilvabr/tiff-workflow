@@ -35,7 +35,8 @@ left no other copy; after modes 0 and 9 Delete OLD_TIFFs deleted the original. E
 ### HIGH - a gray page with 0 = white came out as a negative
 **Issue:** ImageMagick writes MinIsWhite as MinIsBlack and turns the values around only where the page has ONE
 sample, of 1, 8 or 16 bits, and is not marked planar. With an extra channel, marked planar, or at 2, 4, 10, 12 and
-14 bits (found in this round) it writes the values as they were: a negative, no sample lost.
+14 bits (found in this round) it writes the values as they were: a negative, no sample lost (but for the alpha at 1 and
+4 bits, the next entries).
 - **Fix:** the same question refuses them.
 
 ### MEDIUM - a CIELab page with one value changed, a 1-bit page with an alpha
@@ -53,8 +54,24 @@ and Delete OLD_TIFFs saw it (`pixel check failed`, `PIXEL_DIFF`), so no photo wa
 run through mode 1 too.
 - **Fix:** the same question refuses them, in every mode.
 - **Measured:** ImageMagick alone, gray, RGB, CMYK, palette and CIELab, every depth from 1 to 16 bits, 0 to 2
-  extra samples, planar or not, several widths: what is changed is what the question refuses. Uncompressed YCbCr becomes RGB, within one step of
-  the TIFF formula: the same picture, as before (mode 8 refuses it).
+  extra samples, planar or not, several widths: what is changed is what the question refuses. Uncompressed YCbCr of 8 and
+  16 bits becomes RGB, within two steps of 8 bits of the TIFF formula: the same picture, as before (mode 8 refuses it).
+  At other depths it is not: the entry after the next.
+
+### HIGH - whole-number samples of 24 to 31 bits came back changed (the checker's B1)
+**Issue:** ImageMagick keeps a sample as a 32-bit float. At 24 bits 127 of the 16.7 million values come back 65,536
+higher, at 25 a quarter of the samples change, from 28 on nearly all; its own compare says `0 (0)`. `OK` in
+mode 8 and copy-exif, and Delete OLD_TIFFs deleted the original. Every version. (32 bits: the layout gate refuses
+them since round 37, as an ERROR.) The first version of this round said that 24 bits were refused: not true.
+- **Fix:** the same question refuses a page with more than 23 bits per sample (`_EXACT_BITS`), 32 included, unless it
+  is floating-point, which has its own refusal. A thumbnail of one is right, and is made.
+- **Measured:** every value of 22 and of 23 bits, in every channel of gray, RGB and CMYK, with and without an
+  alpha: exact. Random files of every colour at every depth from 16 to 32.
+
+### MEDIUM - compress wrote wrong colours of YCbCr at an odd depth (the checker's a)
+**Issue:** YCbCr that is not JPEG-compressed, at another depth than 8 or 16 bits, becomes RGB, and a value outside the RGB
+range wraps around: a near-white pixel's blue of 255 became 0. `OK` in modes 0-7 and 9; mode 8 and copy-exif refused it.
+- **Fix:** the same question refuses it. ImageMagick READS these right: the thumbnails are made.
 
 ### CRITICAL - Delete OLD_TIFFs deleted the original of such a copy
 **Issue:** `_compare_tiff_metadata` compares through ImageMagick: `IDENTICAL`.
@@ -72,6 +89,10 @@ run through mode 1 too.
   is not one that cannot be read: `page_numbers` reads the five tags the question needs and judges nothing else.
   compress always ended such a file with `ERROR (metadata not carried: the tags cannot be read ...)`, and still does;
   copy-exif compresses some of them with the picture exact, and still does.
+- **The reader on damaged files** (the fix pass, the checker's c): an IFD cut inside its last pointer is read, as
+  ImageMagick does, and ends the chain (it was left out without a word: `thumbnails --page all` then made the
+  wrong picture of that page); more than 65,535 pages are refused, not cut; of a tag only the first 16 values are kept
+  (a made-up file of 1.6 MB took over 100 GB of memory).
 
 ### MEDIUM - thumbnails showed the alpha, or a negative
 **Issue:** the JPEG of a planar gray photo with an opaque alpha was blank white, `OK`.
@@ -81,6 +102,12 @@ run through mode 1 too.
 **Issue:** the pixel compare calls a cut of a flat border identical, and sees no tag; the ZIP replaces the TIFF.
 - **Fix:** `tw.tiff_metadata_diff` before the pixel gate, as in compress: `ERROR (metadata not carried: ...)`. A TIFF with a tag
   tiffraw cannot parse cannot be checked: its page sizes are, and the line says `OK+ZIP [tags not checked: ...]`.
+- **Two values that are no loss** (the fix pass, the checker's B2: the new check refused files that were
+  compressed before; `_follows_the_tiff`, for compress, Delete OLD_TIFFs and Restore too). In a path with a `%` the Photoshop block goes through
+  ImageMagick, which sets the resolution in it, and its display unit, to the TIFF's own -- which copy-exif just made the
+  JPEG's: `Photoshop:XResolution: 240 -> 300`. Accepted when the new value is the source's own tag 282 or 283, in
+  pixels per inch. And an XMP `Flash` with nothing in it comes back from exiftool with every field 0. Any other
+  new value, and any other difference next to it, is refused.
 
 ### LOW - reasons that were missing or not true
 - copy-exif on a read-only TIFF, or one another program holds open, said only `ERROR (exiftool EXIF)`; with

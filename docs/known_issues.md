@@ -8,8 +8,9 @@ Most of them are tags and metadata that a compressed file lost or gained next to
 Six lost a photo; the last of them, the first entry below, was fixed in 3.4.0-dev21.
 Others changed pixel values: a signed, 32-bit integer or 16-bit float TIFF rewritten in another sample
 format, a 32- or 64-bit float TIFF rewritten with its samples rounded, a 16-bit TIFF taken for padded
-and rounded to 8 bits, and some rare kinds (CIELab, a planar palette, an alpha at an odd depth). One, the
-second entry below, makes a negative of some kinds of gray TIFF: it loses no sample.
+and rounded to 8 bits, and some rare kinds (CIELab, a planar palette, an alpha at an odd depth, YCbCr at an odd depth, whole-number
+samples of 24 to 31 bits). One, the second entry below, makes a negative of some kinds of gray TIFF: but for
+two kinds named there, it loses no sample.
 
 ## Find the files a version wrote
 
@@ -70,8 +71,9 @@ version converted.
 
 Not affected: a gray file with one channel (with 0 = white, see the next entry), and RGB or CMYK however it
 is stored. An earlier version refused some of these files with an ERROR: always when the alpha is stored
-multiplied into the gray (premultiplied); and by chance, in mode 8 and in `copy-exif`, when there are two or
-more extra channels, because ImageMagick leaves one of them unread and its answer changes from run to run.
+multiplied into the gray (premultiplied); and by chance, in mode 8 and in `copy-exif`, when there is an
+infrared, a mask or any other extra channel that is not an alpha, or more than one extra channel: ImageMagick
+leaves a channel unread, and its answer changes from run to run.
 Such files are rare.
 
 **Which files:** this lists the files it would happen to (in `cmd`):
@@ -122,7 +124,9 @@ they are. What those versions did, with an `OK (Uncompressed -> ZIP)`:
 
 `copy-exif --compress-zip` did it too (`OK+ZIP`). The padded conversion did it before 3.4.0-dev20
 (its own entry, below). **No sample is lost**: every number is as it was, only what 0 means is
-wrong. That is not true of a file that has an extra channel AND is Planar: it lost its picture, it belongs
+wrong. Two kinds are an exception: a 1-bit file with an alpha lost the pixels named above, in every mode, and a
+4-bit one with an alpha has another alpha, in modes 0-7 and 9 (mode 8 and `copy-exif` refused it; the fourth
+entry of this list). Nor is it true of a file that has an extra channel AND is Planar: it lost its picture, it belongs
 to the entry above, and nothing here helps it. An ordinary gray file, one channel of 1, 8 or 16 bits and
 not marked Planar, is not affected, whatever its 0 means.
 
@@ -188,14 +192,17 @@ exiftool -r -ext tif -ext tiff -if "$IFD0:PhotometricInterpretation =~ /CIELab/"
 **What to do:** where the original is in `OLD_TIFFs\`, move it back by hand if one step matters to you.
 Where it is not, nothing tells which values were -1.
 
-### A palette TIFF marked Planar, and an alpha at 4 or 10 bits, came out wrong in the modes that compare no pixels -- before 3.4.0-dev21
+### A palette TIFF marked Planar, an alpha at 4 or 10 bits, and YCbCr at an odd depth came out wrong in the modes that compare no pixels -- before 3.4.0-dev21
 
-**What:** three more rare kinds that ImageMagick writes wrong:
+**What:** four more rare kinds that ImageMagick writes wrong:
 
 - a palette TIFF marked `PlanarConfiguration` 2 (Planar), or one with an extra channel that is not an alpha:
   other colours (for the second kind only now and then);
 - a gray TIFF of 4 bits per sample with an alpha: the picture is right, the alpha is not;
-- an RGB TIFF of 10 bits per sample with an alpha: every sample is a little off.
+- an RGB TIFF of 10 bits per sample with an alpha: every sample is a little off;
+- a YCbCr TIFF of another depth than 8 or 16 bits per sample (an ordinary YCbCr one has 8, and JPEG inside):
+  it becomes RGB, and some very bright or very dark colours turn around. The blue of a near-white pixel
+  goes from 255 to 0. At 8 and 16 bits the colours are right.
 
 Here the comparison of the pixels does see it, and where there is one nothing was lost: mode 8 and
 `copy-exif --compress-zip` refused such a file (`ERROR (pixel check failed - source preserved)`), and Delete
@@ -209,7 +216,38 @@ on v3.3.0 and 3.4.0-dev20. Since 3.4.0-dev21 every mode leaves such a file as it
 exiftool -r -ext tif -ext tiff -if "($IFD0:PhotometricInterpretation =~ /Palette/ and ($IFD0:PlanarConfiguration =~ /Planar/ or $IFD0:SamplesPerPixel > 1)) or (($IFD0:ExtraSamples || '') =~ /ssociated/ and ($IFD0:BitsPerSample eq '4 4' or $IFD0:BitsPerSample eq '10 10 10 10'))" -p "$Directory/$FileName" "D:\Photos"
 ```
 
+And the YCbCr ones:
+
+```
+exiftool -r -ext tif -ext tiff -if "$IFD0:PhotometricInterpretation =~ /YCbCr/ and $IFD0:BitsPerSample !~ /^(8|16)( |$)/" -p "$Directory/$FileName" "D:\Photos"
+```
+
 **What to do:** take the original again, and delete the copy.
+
+### A TIFF with whole-number samples of 24 to 31 bits came back with values changed -- before 3.4.0-dev21
+
+**What:** ImageMagick keeps a sample as a 32-bit floating-point number, which holds 23 bits of a whole number
+exactly, and not more. A TIFF with 24 or more bits per sample (gray, RGB or CMYK) was written with some values
+changed, and the line said `OK (Uncompressed -> ZIP)`, or `OK+ZIP` in `copy-exif --compress-zip`: ImageMagick
+compares the two files in the same 32 bits. At 24 bits only 127 of the 16.7 million values change, each by 0.4% of
+the whole range; at 25 bits about a quarter of the samples, from 28 on nearly all, by a tiny amount. Measured on
+v3.3.0 and 3.4.0-dev20; mode 8 and `copy-exif` in place left no other copy, and after modes 0 and 9 Delete
+OLD_TIFFs deleted the original. Up to 23 bits every value comes back. We know no camera or scanner program that
+writes 24 bits or more as whole numbers. (32 bits as whole numbers had another fault, before 3.4.0-dev3: its own entry
+below. Floating-point TIFFs too.)
+
+**Fixed for new runs in 3.4.0-dev21:** such a file is never rewritten, `SKIP (not rewritten - page 0 has 24 bits
+per sample: ImageMagick keeps 23 of them and writes the values changed)`, and Delete OLD_TIFFs keeps the original
+of an earlier copy.
+
+**Which files:** all of them, with their compression (in `cmd`; it looks at the first page only):
+
+```
+exiftool -r -ext tif -ext tiff -if "$IFD0:BitsPerSample =~ /^(2[4-9]|3[0-2])( |$)/ and ($IFD0:SampleFormat || '') !~ /Float/" -p "$Directory/$FileName | $IFD0:Compression" "D:\Photos"
+```
+
+**What to do:** where the original is in `OLD_TIFFs\`, move it back by hand. Where it is not, nothing can tell
+which values changed.
 
 ### A 16-bit TIFF taken for "padded" was rounded to 8 bits -- before 3.4.0-dev20
 

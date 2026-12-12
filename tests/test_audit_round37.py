@@ -204,6 +204,8 @@ REFUSED = {"int16-gray", "int16-rgb", "uint32-gray", "int8-gray", "float16-rgb"}
 #: floating-point samples are never rewritten since audit round 46 (D-2, owner's answer Q10):
 #: ImageMagick rounds float32 samples by one ulp here and there, and its compare cannot see it.
 FLOAT = {"float32-rgb", "float32-gray", "float16-rgb"}
+#: whole numbers of more than 23 bits neither, since audit round 55's fix pass (an ERROR before).
+DEEP = {"uint32-gray"}
 
 
 def sample_format(path):
@@ -223,9 +225,10 @@ def test_a_rewrite_keeps_the_sample_format_or_is_refused(tmp_path, monkeypatch, 
     before = sample_format(victim)
     rc, out, lines = run_compress(capsys, monkeypatch, tmp_path, mode, folder.parent)
     assert len(lines) == 1, out
-    if case in FLOAT:
-        assert rc == 0 and lines[0].startswith(
-            "SKIP (not rewritten - floating-point samples: ImageMagick would round them) | "), out
+    if case in FLOAT | DEEP:
+        why = ("floating-point samples: ImageMagick would round them" if case in FLOAT else
+               "page 0 has 32 bits per sample: ImageMagick keeps 23 of them and writes the values changed")
+        assert rc == 0 and lines[0].startswith(f"SKIP (not rewritten - {why}) | "), out
         assert md5(victim) == original and not (folder / "OLD_TIFFs").exists()
         assert [n for n in os.listdir(folder) if n != VICTIM] == []
         return

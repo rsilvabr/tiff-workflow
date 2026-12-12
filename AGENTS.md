@@ -249,10 +249,12 @@ starts it.
   bytes are equal); never a second copy of the rule. magick reads source and copy alike, so no compare through
   it sees these: PLANAR gray (tag 284 = 2) with any extra sample (each channel is read over the one before:
   the alpha becomes the picture, the photo is lost); MinIsWhite unless it has one sample, of 1, 8 or 16 bits,
-  not planar (a negative); CIELab (an a or b of -1 becomes 0; its thumbnail is fine). And where modes 0-7
+  not planar (a negative); CIELab (an a or b of -1 becomes 0; its thumbnail is fine); whole numbers of more than 23
+  bits (`_EXACT_BITS`: it keeps a sample as a 32-bit float; thumbnail fine). And where modes 0-7
   and 9 write without a pixel compare, the ones a compare does see: palette that is planar or has an extra
-  that is not one alpha, one alpha at an odd depth (`_ALPHA_DEPTHS_WRONG`): search for such kinds through
-  mode 1 too, never mode 8 alone. compress: `SKIP (not rewritten - <reason>)`; copy-exif: `OK+SKIP-ZIP`, the
+  that is not one alpha, one alpha at an odd depth (`_ALPHA_DEPTHS_WRONG`), YCbCr not of 8 or 16 bits (it
+  wraps around outside the RGB range): search for such kinds through mode 1 too, never mode 8 alone, at
+  every depth from 1 to 32. compress: `SKIP (not rewritten - <reason>)`; copy-exif: `OK+SKIP-ZIP`, the
   EXIF in. It reads the file with `tiffraw.page_numbers`, which judges the tags asked for and no other:
   `read_structure` refuses a file for ANY tag it does not know (a tag twice, a type of Exif 3), and
   copy-exif compresses such files right. A read that FAILS raises, and every caller refuses. A witness that is not ImageMagick (tifffile,
@@ -270,7 +272,9 @@ starts it.
   added to that list is the owner's decision; `MAKER_NOTE_OFFSET_TAGS` stays a list of names (an
   unknown maker-note tag is compared by value). What a rewrite may change is ONE list,
   `REWRITE_MAY_CHANGE` (plus `THUMBNAIL_PAGE_MAY_CHANGE` on a page the source marks as a
-  thumbnail): a tag added to it is the owner's decision, and one taken off too (round 47:
+  thumbnail), and what a writer replaces with nothing lost is ONE function, `_follows_the_tiff`, each by the
+  one value it accepts (round 55: the Photoshop block's resolution set to the TIFF's own in a `%` path, an
+  empty XMP `Flash`): a tag added to either is the owner's decision, and one taken off too (round 47:
   X/YPosition off, PageNumber kept -- a rewrite that changes the page count changes it). The
   purge does not count an IPTC dataset its copy holds twice, the same value as the backup's
   in another IPTC block (`_iptc_from_photoshop_block`; rounds 47, 48). The wizard's padded conversion uses the

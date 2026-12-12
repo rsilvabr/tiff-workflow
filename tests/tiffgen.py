@@ -1,6 +1,6 @@
 """A TIFF writer and reader made of struct and zlib, for what neither ImageMagick nor tifffile may
 judge (audit round 55): the file is written from planes of known numbers, and the written file is
-read back into numbers, every channel apart. Samples of 1 to 16 bits, strips, chunky or planar."""
+read back into numbers, every channel apart. Samples of 1 to 32 bits, strips, chunky or planar."""
 
 import struct
 import zlib
@@ -12,19 +12,22 @@ _FORMATS = {1: "B", 2: "s", 3: "H", 4: "I", 5: "II", 6: "b", 7: "B", 8: "h", 9: 
 
 
 def _pack(rows, bits, end):
-    """(height, width, channels) numbers as the bytes of their rows, each row from a new byte."""
+    """(height, width, channels) numbers as the bytes of their rows, each row from a new byte.
+    Whole bytes are in the file's byte order, as libtiff has them, the 3 of a 24-bit sample too."""
     h = rows.shape[0]
-    if bits in (8, 16):
-        return rows.astype(np.dtype(end + ("u2" if bits == 16 else "u1"))).tobytes()
+    if bits in (8, 16, 24, 32):
+        ones = np.ascontiguousarray(rows.astype(end + "u4")).view(np.uint8).reshape(*rows.shape, 4)
+        return (ones[..., :bits // 8] if end == "<" else ones[..., 4 - bits // 8:]).tobytes()
     flat = rows.reshape(h, -1).astype(np.int64)
     ones = ((flat[:, :, None] >> np.arange(bits - 1, -1, -1)) & 1).astype(np.uint8)
     return np.packbits(ones.reshape(h, -1), axis=1).tobytes()
 
 
 def _unpack(data, h, w, c, bits, end):
-    if bits in (8, 16):
-        dtype = np.dtype(end + ("u2" if bits == 16 else "u1"))
-        return np.frombuffer(data, dtype, count=h * w * c).reshape(h, w, c).astype(np.int64)
+    if bits in (8, 16, 24, 32):
+        n = bits // 8
+        ones = np.frombuffer(data, np.uint8, count=h * w * c * n).reshape(h, w, c, n).astype(np.int64)
+        return (ones << (8 * np.arange(n)[:: 1 if end == "<" else -1])).sum(-1)
     row = -(-w * c * bits // 8)
     ones = np.unpackbits(np.frombuffer(data, np.uint8, count=h * row).reshape(h, row), axis=1)
     ones = ones[:, :w * c * bits].reshape(h, w * c, bits).astype(np.int64)
@@ -33,8 +36,9 @@ def _unpack(data, h, w, c, bits, end):
 
 def page(planes, photometric, bits=8, extras=(), planar=1, rows=7, deflate=False, tags=()):
     """One page for `write`: `planes` (channels, height, width) of plain numbers; `extras` the
-    ExtraSamples values; `tags` more entries, [(code, type, [values])]. Two entries may share a
-    code, and a type nobody knows takes its 4 bytes as they are: files other readers refuse."""
+    ExtraSamples values; `tags` more entries, [(code, type, [values])], which replace the page's own
+    of the same code. Two of them may share a code, and a type nobody knows takes its 4 bytes as
+    they are: files other readers refuse."""
     return {"planes": np.asarray(planes), "photometric": photometric, "bits": bits,
             "extras": list(extras), "planar": planar, "rows": rows, "deflate": deflate,
             "tags": list(tags)}
@@ -63,13 +67,17 @@ def write(path, *pages, end="<"):
                    (282, 5, [300, 1]), (283, 5, [300, 1]), (284, 3, [p["planar"]]), (296, 3, [2])]
         if p["extras"]:
             entries.append((338, 3, p["extras"]))
+        own = {e[0] for e in p["tags"]}
+        entries = [e for e in entries if e[0] not in own]
         raw = []
         for code, kind, values in sorted(entries + p["tags"], key=lambda e: e[0]):
             if kind not in _FORMATS:
                 raw.append(struct.pack(end + "HHI", code, kind, len(values)) + values)
                 continue
+            values = b"".join(values) if kind == 2 else values
             count = len(values) // (2 if kind == 5 else 1)
-            data = struct.pack(end + {5: "I"}.get(kind, _FORMATS[kind]) * len(values), *values)
+            data = values if kind == 2 else struct.pack(
+                end + {5: "I"}.get(kind, _FORMATS[kind]) * len(values), *values)
             if len(data) > 4:
                 out += b"\0" * (len(out) % 2)
                 at = len(out)

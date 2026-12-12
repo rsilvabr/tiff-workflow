@@ -378,10 +378,10 @@ def test_copy_exif_leaves_the_photoshop_blocks_iptc_alone(tmp_path, zip_):
     before = iptc_read(tiff)
     jpeg = folder.parent / "cam.jpg"
     tw.magick_run(["-size", "64x48", "gradient:", str(jpeg)])
-    # 300 dpi, as every S5 Pro writes: with no unit (1), ImageMagick takes the block's and the
-    # metadata check after the ZIP refuses it, as compress always did (audit round 55)
+    # 72 dpi, where the block says 300: no loss (audit round 55's fix pass). In inches: with no unit
+    # (1) ImageMagick writes 2 in the TIFF, and the metadata check refuses it, as compress always did
     tw.exiftool(["-overwrite_original", "-EXIF:Make=FUJIFILM", "-EXIF:Model=FinePix S5Pro",
-                 "-IFD0:XResolution=300", "-IFD0:YResolution=300", "-IFD0:ResolutionUnit=inches",
+                 "-IFD0:XResolution=72", "-IFD0:YResolution=72", "-IFD0:ResolutionUnit=inches",
                  str(jpeg)])
     os.replace(jpeg, folder / (Path(NAME).stem + ".jpg"))
     out = copy_exif(folder, *(["--compress-zip"] if zip_ else []))

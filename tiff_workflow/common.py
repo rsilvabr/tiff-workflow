@@ -2387,7 +2387,8 @@ def tiff_metadata_diff(src, dst, lost_ok=(), thumb_page=False, may_change=frozen
             # the packet again for the History entry (Exposure X6's alienexposure:virtualpaths).
             if va not in ("", [], {}):
                 out.append(Lost(f"{key} lost"))
-        elif not _same_value(va, b[key]) and not _is_maker_note_offset(key):
+        elif not (_same_value(va, b[key]) or _is_maker_note_offset(key)
+                  or _follows_the_tiff(key, va, b[key], s.pages[0], s.byteorder)):
             gone = _items_lost(va, b[key])
             changed = f"{key}: {_short(va)} -> {_short(b[key])}"
             out.append(Lost(f"{changed}: {gone} of {len(va)} items lost") if gone else changed)
@@ -2398,6 +2399,33 @@ def tiff_metadata_diff(src, dst, lost_ok=(), thumb_page=False, may_change=frozen
             TOOLKIT_NAME + " ")) for e in hb[len(ha):]):
         out.append("XMP-xmpMM:History: an entry that is not this toolkit's was added")
     return out
+
+
+def _follows_the_tiff(key, va, vb, page, bo):
+    """Two values of a source that the writers replace with nothing lost (the checker's B2 of audit
+    round 55), each by the one value they write:
+    - the resolution inside the Photoshop block, and the unit Photoshop shows it in: ImageMagick
+      sets them to the TIFF's own (tags 282, 283 and 296 of `page`, the source's page 0). copy-exif
+      puts the JPEG's 300 dpi on a TIFF whose block still says 240; compress meets such a TIFF
+      later. Always pixels per inch in the block, whatever the unit, to 1/65536;
+    - an XMP `Flash` with nothing in it: exiftool writes one whose every field is 0, whatever the
+      EXIF Flash says.
+    Any other new value is a difference like any other."""
+    if key == "XMP-exif:Flash":
+        return va in ("", {}) and isinstance(vb, dict) and not any(vb.values())
+    group, _, tag = key.partition(":")
+    code = {"XResolution": 282, "DisplayedUnitsX": 282,
+            "YResolution": 283, "DisplayedUnitsY": 283}.get(tag)
+    if group != "Photoshop" or code is None or not isinstance(vb, (int, float)):
+        return False
+    value, unit = ((tiffraw.numbers(page.tags[c], bo) or [None])[0] if c in page.tags else default
+                   for c, default in ((code, None), (296, 2)))
+    if value is None or unit not in (2, 3):
+        return False
+    if tag.startswith("Displayed"):
+        return vb == unit - 1
+    ppi = value * (2.54 if unit == 3 else 1)
+    return abs(vb - ppi) <= 2 / 65536 + _NUMBER_TOLERANCE * ppi
 
 
 def _items_lost(a, b):
@@ -2953,10 +2981,13 @@ class WrittenWrong(str):
 
 
 #: The tags written_wrong judges a page by: BitsPerSample, PhotometricInterpretation,
-#: SamplesPerPixel, PlanarConfiguration, ExtraSamples.
-_WRONG_PAGE_TAGS = (258, 262, 277, 284, 338)
+#: SamplesPerPixel, PlanarConfiguration, ExtraSamples, SampleFormat.
+_WRONG_PAGE_TAGS = (258, 262, 277, 284, 338, 339)
+#: The most bits per whole-number sample that ImageMagick writes back exactly: it keeps a sample as
+#: a 32-bit float. At 24 bits 127 of the 16.7 million values come back changed, at 28 nearly all.
+_EXACT_BITS = 23
 #: The depths at which ImageMagick writes a chunky page with ONE alpha wrong, by the samples of its
-#: colour: gray and RGB, every depth from 1 to 16 measured. CMYK: none.
+#: colour: gray and RGB, every depth from 1 to 23 measured. CMYK: none.
 _ALPHA_DEPTHS_WRONG = {1: (1, 4), 3: (10,)}
 
 
@@ -2966,6 +2997,13 @@ def _page_written_wrong(index, tags):
         return tags[code][0] if tags.get(code) else default
     photometric, bits = first(262, None), first(258, 1)
     page = f"page {index}"
+    # floating-point samples are another question (layout_has_float), which every writer asks
+    if max(tags.get(258) or [1]) > _EXACT_BITS and first(339, 1) != 3:
+        return WrittenWrong(f"{page} has {max(tags[258])} bits per sample: ImageMagick keeps "
+                            f"{_EXACT_BITS} of them and writes the values changed", picture=False)
+    if photometric == 6 and bits not in (8, 16):
+        return WrittenWrong(f"{page} is YCbCr with {bits} bits per sample, which ImageMagick writes "
+                            f"as RGB with some bright or dark colours turned around", picture=False)
     if photometric == 8:
         return WrittenWrong(f"{page} is CIELab, where ImageMagick writes every a or b of -1 as 0",
                             picture=False)
@@ -3006,7 +3044,7 @@ def written_wrong(path, pages=None, picture=False):
     `picture`: only what it reads as another PICTURE, the question of a thumbnail.
 
     The kinds, each found and measured with two readers that are not ImageMagick (rounds 54, 55:
-    gray, RGB, CMYK, palette and CIELab, 1 to 16 bits, 0 to 2 extra samples, planar or not):
+    gray, RGB, CMYK, palette, CIELab and YCbCr, 1 to 32 bits, 0 to 2 extra samples, planar or not):
     - gray with any extra sample, planar (PlanarConfiguration 2): each channel is read over the
       one before, and the last one, an alpha, is written as the picture. The picture is lost;
     - gray with 0 = white (MinIsWhite): written as 0 = black, and the values are turned around
@@ -3017,7 +3055,10 @@ def written_wrong(path, pages=None, picture=False):
       of 4; gray of 4 bits gets another alpha; RGB of 10 bits other samples everywhere;
     - a palette page that is planar, also with one sample, or has an extra channel that is not one
       alpha (by chance, the same file once right and once wrong): other colours;
-    - CIELab: an a or b of -1 (255, or 65535) is written as 0, every other value as it is.
+    - CIELab: an a or b of -1 (255, or 65535) is written as 0, every other value as it is;
+    - whole-number samples of more than 23 bits: values are rounded (_EXACT_BITS);
+    - YCbCr of another depth than 8 or 16 bits: it becomes RGB, and a value outside the RGB range
+      wraps around (a near-white pixel's blue of 255 is written as 0). It is read right.
 
     Asked by everything that writes a file from what ImageMagick reads: compress, copy-exif
     --compress-zip, thumbnails, the padded conversion; and by Delete OLD_TIFFs and Restore, of a
@@ -3026,7 +3067,8 @@ def written_wrong(path, pages=None, picture=False):
 
     Raises tiffraw.TiffRawError when the file or one of the tags cannot be read. That is never
     "nothing wrong": the caller refuses."""
-    for i, tags in enumerate(tiffraw.page_numbers(path, _WRONG_PAGE_TAGS)):
+    for i, tags in enumerate(tiffraw.page_numbers(path, _WRONG_PAGE_TAGS,
+                                                  None if pages is None else max(pages))):
         if pages is None or i in pages:
             wrong = _page_written_wrong(i, tags)
             if wrong and (wrong.picture or not picture):

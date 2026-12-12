@@ -9,12 +9,15 @@ searches with readers that are not ImageMagick):
 - one alpha at an odd depth: gray of 1 or 4 bits, RGB of 10;
 - a palette page that is planar, or has an extra channel that is not one alpha (only the modes of
   compress without a pixel compare wrote those);
-- CIELab: an a or b of -1 becomes 0.
+- CIELab: an a or b of -1 becomes 0;
+- whole-number samples of more than 23 bits, which it keeps as a 32-bit float, and an uncompressed
+  YCbCr page of another depth than 8 or 16 bits, whose brightest colours wrap around (the fix pass).
 One question answers it for every writer, tw.written_wrong. Delete OLD_TIFFs and Restore ask it of a
 backup whose copy an earlier version wrote; thumbnails make no picture of such a page.
 
 The leftovers of rounds 53 and 54 are at the end: what copy-exif says of a read-only TIFF or of one
-another program holds open, its size and metadata check after the ZIP, `thumbnails --remove`.
+another program holds open, its size and metadata check after the ZIP, `thumbnails --remove`. What
+that check may not call lost (the checker's B2) and the reader on damaged files: after it.
 
 The fixtures are written by tests/tiffgen.py (struct and zlib) from known numbers, and what a run
 wrote is read back by it and by tifffile, never by ImageMagick. Hostile folder and names
@@ -23,8 +26,10 @@ wrote is read back by it and by tifffile, never by ImageMagick. Hostile folder a
 import hashlib
 import os
 import stat
+import struct
 import subprocess
 import sys
+import tracemalloc
 from pathlib import Path
 
 import numpy as np
@@ -55,7 +60,7 @@ pytestmark = need_tools
 windows_only = pytest.mark.skipif(sys.platform != "win32", reason="Windows' locks and cmd")
 
 FOLDER = "190815_Film_伊豆沼_夏 [FINAL] 50%"
-BLACK, WHITE, RGB, PALETTE, CMYK, LAB = 1, 0, 2, 3, 5, 8
+BLACK, WHITE, RGB, PALETTE, CMYK, YCBCR, LAB = 1, 0, 2, 3, 5, 6, 8
 X, ASSOCIATED, ALPHA = 0, 1, 2          # ExtraSamples: unspecified (infrared), premultiplied, alpha
 
 
@@ -96,6 +101,23 @@ def palette(*extras, **kw):
     return tiffgen.page(pictures(1 + len(extras)), PALETTE, 8, extras, tags=[(320, 3, table)], **kw)
 
 
+def deep(bits, channels=1, photometric=BLACK, extras=()):
+    """`channels` pictures of `bits` bits whose low bits are in use: at 24 bits the only 127 values a
+    32-bit float gives back changed (0x000181, 0x010282, ...), at any other depth all kinds."""
+    values = (0x181 + 0x10101 * np.arange(33 * 41) % (127 * 0x10101) if bits == 24 else
+              np.random.default_rng(bits).integers(0, 1 << bits, 33 * 41))
+    planes = np.stack([np.roll(values, 5 * i).reshape(33, 41) for i in range(channels)])
+    return tiffgen.page(planes, photometric, bits, extras)
+
+
+def ycbcr(bits, **kw):
+    """Colours inside the RGB range and, at the right, beyond it: near-white with a blue tint."""
+    y, x = np.mgrid[0:33, 0:41]
+    full = np.stack([60 + x * 195 // 40, 128 + y, 128 - x // 4])
+    planes = np.rint(full / 255 * ((1 << bits) - 1)).astype(np.int64)
+    return tiffgen.page(planes, YCBCR, bits, tags=[(530, 3, [1, 1])], **kw)
+
+
 def preview(page):
     """`page` marked as a thumbnail (SubfileType 1)."""
     return dict(page, tags=[(254, 4, [1])])
@@ -117,8 +139,12 @@ PALETTE_PLANAR = ("is a palette page marked PlanarConfiguration 2, which ImageMa
 PALETTE_EXTRA = ("is a palette page with an extra channel, which ImageMagick reads as another "
                  "picture")
 CIELAB = "is CIELab, where ImageMagick writes every a or b of -1 as 0"
+DEEP = "has {} bits per sample: ImageMagick keeps 23 of them and writes the values changed"
+YCC = ("is YCbCr with {} bits per sample, which ImageMagick writes as RGB with some bright or dark "
+       "colours turned around")
 #: These are read right: a thumbnail of them is made.
-READ_RIGHT = (FOUR_BITS, TEN_BITS, CIELAB)
+READ_RIGHT = (FOUR_BITS, TEN_BITS, CIELAB, YCC.format(10), YCC.format(12),
+              *(DEEP.format(bits) for bits in (24, 28, 31, 32)))
 
 #: {name: (its pages, the page that is wrong, why)}
 WRONG = {
@@ -143,6 +169,13 @@ WRONG = {
     "planar palette, infrared": ([palette(X, planar=2)], 0, PALETTE_PLANAR),
     "CIELab": ([colour(LAB)], 0, CIELAB),
     "CIELab, 16 bits": ([colour(LAB, bits=16)], 0, CIELAB),
+    "24 bits": ([deep(24)], 0, DEEP.format(24)),
+    "RGB of 24 bits": ([deep(24, 3, RGB)], 0, DEEP.format(24)),
+    "RGB of 28 bits, alpha": ([deep(28, 4, RGB, [ALPHA])], 0, DEEP.format(28)),
+    "CMYK of 31 bits": ([deep(31, 4, CMYK)], 0, DEEP.format(31)),
+    "32 bits, whole numbers": ([deep(32)], 0, DEEP.format(32)),
+    "YCbCr of 10 bits": ([ycbcr(10)], 0, YCC.format(10)),
+    "YCbCr of 12 bits, planar": ([ycbcr(12, planar=2)], 0, YCC.format(12)),
     "a second page": ([colour(RGB, bits=16), preview(gray(BLACK, ALPHA, planar=2))], 1, LOST),
 }
 #: The layouts next to them, which ImageMagick writes exactly.
@@ -161,6 +194,9 @@ RIGHT = {
     "gray, 12 bits": [gray(BLACK, bits=12)],
     "gray and alpha, 2 bits": [gray(BLACK, ALPHA, bits=2)],
     "RGB and alpha, 12 bits": [colour(RGB, ALPHA, bits=12)],
+    "23 bits": [deep(23)],
+    "RGB and alpha, 23 bits": [deep(23, 4, RGB, [ALPHA])],
+    "CMYK, 20 bits": [deep(20, 4, CMYK)],
     "palette": [palette()],
     "RGB and a white preview": [colour(RGB), preview(gray(WHITE))],
 }
@@ -188,6 +224,10 @@ def judged(before, after):
     with tifffile.TiffFile(str(after)) as t:
         for (a, _tags), p in zip(pages, t.pages):
             b = p.asarray()
+            if b.dtype.kind == "f":
+                return "whole numbers written as floating-point ones"
+            if p.bitspersample == 24 and t.byteorder == "<":    # tifffile reads them as in MM
+                b = (b & 255) << 16 | b & 0xFF00 | b >> 16
             b = b[None] if b.ndim == 2 else b if p.planarconfig == 2 else np.moveaxis(b, -1, 0)
             assert np.array_equal(a, b.astype(np.int64)), "the two readers do not agree"
     return "; ".join(filter(None, (tiffgen.same_picture(b, a) for b, a in zip(before, pages))))
@@ -213,6 +253,14 @@ def test_a_palette_page_with_an_extra_channel(tmp_path):
         tiffgen.write(f, palette(*extras))
         assert tw.written_wrong(str(f)) == (f"page 0 {why}" if why else ""), extras
         assert tw.written_wrong(str(f), picture=True) == tw.written_wrong(str(f))
+
+
+def test_floating_point_samples_are_another_question(tmp_path):
+    """They have 32 bits too: every writer asks layout_has_float, and says that reason."""
+    f = tmp_path / "a [1] 夏.tif"
+    tiffgen.write(f, dict(deep(32), tags=[(339, 3, [3])]))
+    assert tw.written_wrong(str(f)) == ""
+    assert tw.layout_has_float(tw.tiff_sample_layout(str(f))) and tw.tiff_has_float_page(str(f))
 
 
 def test_the_question_passes_what_is_written_right(tmp_path):
@@ -420,11 +468,11 @@ def failing_once(monkeypatch):
     holds for a moment, a network drive."""
     real, failed = tw.tiffraw.page_numbers, []
 
-    def page_numbers(path, codes):
+    def page_numbers(path, *a):
         if not failed:
             failed.append(path)
             raise tw.tiffraw.TiffRawError(f"cannot read {path}: [Errno 13] Permission denied")
-        return real(path, codes)
+        return real(path, *a)
     monkeypatch.setattr(tw.tiffraw, "page_numbers", page_numbers)
     return failed
 
@@ -516,9 +564,11 @@ def earlier_run(tmp_path, monkeypatch, case):
 
 
 #: With two extra channels ImageMagick leaves one unread, and its compare answers at random; a
-#: premultiplied alpha comes back as an ordinary one, which the layout gate always refused.
+#: premultiplied alpha comes back as an ordinary one, and 32-bit whole numbers as floating-point
+#: ones, which the layout gate always refused.
 PAIRS = [case for case in WRONG
-         if case not in ("planar, alpha and infrared", "planar, opaque premultiplied")]
+         if case not in ("planar, alpha and infrared", "planar, opaque premultiplied",
+                         "32 bits, whole numbers")]
 
 
 @pytest.mark.parametrize("case", PAIRS)
@@ -679,6 +729,213 @@ def test_copy_exif_never_lands_a_zip_that_lost_something(tmp_path, monkeypatch, 
     assert sorted(p.suffix for p in folder.iterdir()) == [".jpg", ".tif"], "something is left"
 
 
+# --- what that check may not call lost (the checker's B2) ----------------------------------------
+
+#: The resolution resource of a Photoshop block: its ppi, shown in inches, and another resource.
+def photoshop(ppi, note=b"a layer's name"):
+    fixed = round(ppi * 65536)
+    data = struct.pack(">IHHIHH", fixed, 1, 2, fixed, 1, 2)
+    out = b"8BIM" + struct.pack(">HHI", 0x03ED, 0, len(data)) + data
+    return out + b"8BIM" + struct.pack(">HHI", 0x0FA0, 0, len(note)) + note + b"\0" * (len(note) % 2)
+
+
+def photoshop_photo(ppi, note=b"a layer's name"):
+    block = list(photoshop(ppi, note))
+    return [colour(RGB, tags=[(282, 5, [ppi, 1]), (283, 5, [ppi, 1]), (34377, 1, block)])]
+
+
+def with_tags(page, *tags):
+    return dict(page, tags=[*page["tags"], *tags])
+
+
+def camera_jpeg(tmp_path, *args):
+    """make_jpeg's, with the 300 dpi every S5 Pro writes (or `args`)."""
+    jpeg = make_jpeg(tmp_path / "j.jpg", tmp_path / "plain")
+    exif_stdin(jpeg, "-q", "-overwrite_original",
+               *(args or ("-IFD0:XResolution=300", "-IFD0:YResolution=300",
+                          "-IFD0:ResolutionUnit=inches")))
+    return jpeg
+
+
+def block_resolution(path):
+    return exif_stdin(path, "-s3", "-n", "-Photoshop:XResolution", "-Photoshop:YResolution").split()
+
+
+@pytest.mark.parametrize("how", ["copy-exif", "copy-exif, then compress"])
+@pytest.mark.parametrize("percent", [True, False], ids=["%", "no %"])
+@pytest.mark.parametrize("ppi", [72, 240, 300])
+def test_a_photoshop_tiff_of_another_resolution_is_compressed(tmp_path, monkeypatch, capsys, ppi,
+                                                              percent, how):
+    """In a path with a `%` ImageMagick sets the resolution in the Photoshop block to the TIFF's new
+    one, the JPEG's: the first version of this round said `Photoshop:XResolution: 240 -> 300`."""
+    monkeypatch.setattr(sys.modules[__name__], "FOLDER", FOLDER if percent else FOLDER[:-4])
+    folder = tmp_path / FOLDER
+    folder.mkdir()
+    f = folder / ("a [1] 5%off.tif" if percent else "a [1].tif")
+    tiffgen.write(f, *photoshop_photo(ppi))
+    f.with_suffix(".jpg").write_bytes(camera_jpeg(tmp_path).read_bytes())
+    before = tiffgen.read(f)
+    if how == "copy-exif":
+        rc, out = copy_exif(folder, monkeypatch, capsys)
+        assert rc == 0 and "OK+ZIP | " in out, out
+    else:
+        rc, out = run_backend(LANES[0], COPY_EXIF, ["--input-dir", folder], tmp_path)
+        assert rc == 0, out
+        rc, out = compress(folder, monkeypatch, capsys, 8)
+        assert rc == 0 and "OK (Uncompressed -> ZIP)" in out, out
+    assert judged(before, f) == "" and tiffgen.read(f)[0][1][259] == (8,)
+    assert tiffgen.read(f)[0][1][282] == (300, 1)
+    assert block_resolution(f) == ["300" if percent else str(ppi)] * 2
+    assert b"a layer's name" in bytes(tiffgen.read(f)[0][1][34377])
+
+
+@pytest.mark.parametrize("what,why", [
+    ("the block says a third resolution", "Photoshop:XResolution: 240 -> 123"),
+    ("another resource is changed", "Photoshop:"),
+    ("a tag is changed", "page 0: tag 305 changed")])
+def test_a_real_loss_next_to_it_is_still_refused(tmp_path, monkeypatch, capsys, what, why):
+    note = b"a layer's name"
+    page = with_tags(photoshop_photo(240, note)[0], (305, 2, [b"scanner\0"]))
+    files, folder = folder_of(tmp_path, {"p": [page]}, camera_jpeg(tmp_path))
+    f = files["p"]
+    before = tiffgen.read(f)
+    real = tw.finish_written_tiff
+
+    def finish(dst, *a, **k):
+        done = real(dst, *a, **k)
+        data = Path(dst).read_bytes()
+        old, new = {"the block says a third resolution": (photoshop(300, note), photoshop(123, note)),
+                    "another resource is changed": (b"layer's name", b"layer's NAME"),
+                    "a tag is changed": (b"scanner", b"SCANNER")}[what]
+        assert data.count(old) == 1
+        Path(dst).write_bytes(data.replace(old, new))
+        return done
+    monkeypatch.setattr(tw, "finish_written_tiff", finish)
+    rc, out = copy_exif(folder, monkeypatch, capsys)
+    assert rc == 1 and "ERROR (metadata not carried: " in out and why in out, out
+    after = tiffgen.read(f)
+    assert np.array_equal(after[0][0], before[0][0]) and after[0][1][259] == (1,), out
+
+
+def test_the_block_follows_the_tiff_and_nothing_else_does(tmp_path):
+    """The one value that is no loss: the source's own resolution, in pixels per inch."""
+    f = tmp_path / "a [1] 夏.tif"
+
+    def follows(key, old, new, x=240, unit=2, tags=()):
+        tiffgen.write(f, with_tags(colour(RGB, tags=[(282, 5, [x, 1]), (283, 5, [72, 1]),
+                                                     (296, 3, [unit])])))
+        s = tw.tiffraw.read_structure(str(f))
+        return tw._follows_the_tiff(key, old, new, s.pages[0], s.byteorder)
+    for new, yes in ((240, True), (240.00001, True), (240.01, False), (72, False), ("240", False),
+                     (0, False)):
+        assert follows("Photoshop:XResolution", 300, new) is yes, new
+    assert follows("Photoshop:YResolution", 300, 72) and not follows("Photoshop:YResolution", 300, 240)
+    assert follows("Photoshop:XResolution", 300, 254.0, x=100, unit=3), "centimetres"
+    assert not follows("Photoshop:XResolution", 300, 100, x=100, unit=3)
+    assert not follows("Photoshop:XResolution", 300, 1, x=1, unit=1), "no unit"
+    assert follows("Photoshop:DisplayedUnitsX", 1, 2, unit=3)
+    assert not follows("Photoshop:DisplayedUnitsX", 1, 2) and not follows("Photoshop:Copyright", 0, 1)
+    assert not follows("ExifIFD:FocalPlaneXResolution", 300, 240)
+    none = {"Fired": False, "Function": False, "Mode": 0, "RedEyeMode": False, "Return": 0}
+    assert follows("XMP-exif:Flash", "", none)
+    assert not follows("XMP-exif:Flash", "", dict(none, Mode=1))
+    assert not follows("XMP-exif:Flash", dict(none, Fired=True), none)
+    assert not follows("XMP-exif:Title", "", none)
+
+
+@pytest.mark.parametrize("percent", [True, False], ids=["%", "no %"])
+def test_an_empty_flash_in_the_jpegs_xmp_is_no_loss(tmp_path, monkeypatch, capsys, percent):
+    """A real JPEG of 2003 has one; exiftool writes it back with every field 0."""
+    packet = tmp_path / "x.xmp"
+    packet.write_text(
+        "<?xpacket begin='' id='W5M0MpCehiHzreSzNTczkc9d'?><x:xmpmeta xmlns:x='adobe:ns:meta/'>"
+        "<rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'><rdf:Description "
+        "xmlns:exif='http://ns.adobe.com/exif/1.0/' "
+        "xmlns:photoshop='http://ns.adobe.com/photoshop/1.0/'><photoshop:City>a town</photoshop:City>"
+        "<exif:Flash rdf:parseType='Resource'>\n</exif:Flash></rdf:Description></rdf:RDF>"
+        "</x:xmpmeta><?xpacket end='w'?>", encoding="utf-8")
+    jpeg = camera_jpeg(tmp_path, f"-XMP<={packet}")
+    monkeypatch.setattr(sys.modules[__name__], "FOLDER", FOLDER if percent else FOLDER[:-4])
+    folder = tmp_path / FOLDER
+    folder.mkdir()
+    f = folder / ("a [1] 5%off.tif" if percent else "a [1].tif")
+    tiffgen.write(f, colour(RGB))
+    f.with_suffix(".jpg").write_bytes(jpeg.read_bytes())
+    before = tiffgen.read(f)
+    rc, out = copy_exif(folder, monkeypatch, capsys)
+    assert rc == 0 and "OK+ZIP | " in out, out
+    assert judged(before, f) == "" and b"a town" in f.read_bytes()
+
+
+# --- the reader on damaged files (the checker's c) ------------------------------------------------
+
+def cut_before_the_next_pointer(tmp_path, *pages, end="<", big=False, cut=4):
+    """A TIFF whose last IFD is the end of the file, without the last `cut` bytes of its pointer."""
+    f = tmp_path / "a [1] 夏.tif"
+    tiffgen.write(f, *pages, end=end)
+    f.write_bytes(f.read_bytes()[:-cut])
+    return f
+
+
+@pytest.mark.parametrize("end", ["<", ">"], ids=["II", "MM"])
+@pytest.mark.parametrize("cut", [1, 4])
+def test_an_ifd_cut_in_its_last_bytes_is_read_as_imagemagick_does(tmp_path, end, cut):
+    """The first version of this round left the page out and said nothing about it."""
+    f = cut_before_the_next_pointer(tmp_path, colour(RGB), gray(BLACK, ALPHA, planar=2), end=end,
+                                    cut=cut)
+    r = tw.magick_probe(["identify", "-format", "%w\n", tw.magick_input(str(f))])
+    assert [ln for ln in r.lines if ln] == ["41", "41"], "ImageMagick reads both pages"
+    assert tw.written_wrong(str(f)) == f"page 1 {LOST}"
+
+
+@pytest.mark.parametrize("pages,page,made", [(1, "0", True), (2, "1", False), (2, "all", False)])
+def test_the_thumbnail_of_a_cut_file(tmp_path, monkeypatch, capsys, pages, page, made):
+    """dev20 made the one of a one-page file, and the first version of this round refused it; and made
+    the wrong picture of a page it did not see."""
+    folder = tmp_path / FOLDER
+    folder.mkdir()
+    f = cut_before_the_next_pointer(
+        folder, *([colour(RGB)] if pages == 1 else [colour(RGB), gray(BLACK, ALPHA, planar=2)]))
+    _rc, out = thumbnails(folder, monkeypatch, capsys, "--page", page)
+    assert bool(list(folder.glob("*.jpg"))) is made, out
+    assert (f"SKIP (no thumbnail: page 1 {LOST}) | {f.name}" in out) is not made, out
+
+
+def chain(pages, end="<", count=1):
+    """A file of `pages` IFDs of one tag, 262, which claims `count` values at the same place."""
+    out = bytearray(struct.pack(end + "2sHI", b"II" if end == "<" else b"MM", 42, 8))
+    for i in range(pages):
+        out += struct.pack(end + "HHHI", 1, 262, 3, count)
+        out += struct.pack(end + "HH", RGB, 0) if count == 1 else struct.pack(end + "I", 8)
+        out += struct.pack(end + "I", 8 + 18 * (i + 1) if i < pages - 1 else 0)
+    return bytes(out + b"\0" * (2 * count))
+
+
+def test_a_chain_of_too_many_pages_is_refused(tmp_path):
+    """ImageMagick reads on; the first version of this round stopped at 65,535 without a word."""
+    f = tmp_path / "a [1] 夏.tif"
+    f.write_bytes(chain(tw.tiffraw.MAX_PAGES))
+    assert len(tw.tiffraw.page_numbers(str(f), (262,))) == tw.tiffraw.MAX_PAGES
+    f.write_bytes(chain(tw.tiffraw.MAX_PAGES + 1))
+    with pytest.raises(tw.tiffraw.TiffRawError, match="more than 65535 pages"):
+        tw.written_wrong(str(f))
+    assert tw.written_wrong(str(f), (0,)) == "", "page 0 alone is asked"
+
+
+def test_the_memory_does_not_follow_what_a_file_claims(tmp_path):
+    """A made-up file of 1.6 MB took over 100 GB: 65,001 pages, 65,000 values of a tag on each."""
+    f = tmp_path / "a [1] 夏.tif"
+    f.write_bytes(chain(1000, count=65000))
+    assert f.stat().st_size < 200_000
+    tracemalloc.start()
+    try:
+        pages = tw.tiffraw.page_numbers(str(f), (262,))
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert len(pages) == 1000 and peak < 5_000_000, peak
+
+
 # --- thumbnails --remove (round 53's r4) -------------------------------------------------------
 
 @windows_only
@@ -717,7 +974,7 @@ def test_remove_holds_the_file_while_imagemagick_measures_it(tmp_path, monkeypat
 
 @windows_only
 def test_the_known_issues_commands_find_the_kinds_of_this_round(tmp_path):
-    """The three commands this round adds, typed in cmd as they are written."""
+    """The five commands this round adds, typed in cmd as they are written."""
     files, folder = folder_of(tmp_path, {**WRONG, **RIGHT})
     page = (ROOT / "docs" / "known_issues.md").read_text(encoding="utf-8")
 
@@ -727,8 +984,12 @@ def test_the_known_issues_commands_find_the_kinds_of_this_round(tmp_path):
         r = subprocess.run(f'cmd /c "{command}"', cwd=folder, capture_output=True, text=True,
                            encoding="utf-8", errors="replace", timeout=120)
         return {case for case, f in files.items() if f.name in r.stdout}
-    depths = {case for case, (_p, _n, why) in WRONG.items() if "bits per sample, which" in why}
-    assert len(depths) == 2 and listed("$IFD0:BitsPerSample !~") == depths
+    depths = {case for case, (_p, _n, why) in WRONG.items()
+              if "(MinIsWhite) and" in why and "bits per sample" in why}
+    assert len(depths) == 2 and listed("/WhiteIsZero/ and $IFD0:BitsPerSample !~") == depths
+    deep_ones = {case for case, (_p, _n, why) in WRONG.items() if "ImageMagick keeps" in why}
+    assert len(deep_ones) == 5 and listed("(2[4-9]|3[0-2])") == deep_ones
+    assert listed("/YCbCr/") == {"YCbCr of 10 bits", "YCbCr of 12 bits, planar"}
     assert listed("CIELab") == {"CIELab", "CIELab, 16 bits"}
     assert listed("/Palette/") == {case for case, (_p, _n, why) in WRONG.items()
                                    if why in (PALETTE_PLANAR, FOUR_BITS, TEN_BITS)}

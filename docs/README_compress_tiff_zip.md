@@ -345,7 +345,8 @@ all rare: a gray file with an alpha or another extra channel stored one channel 
 (`PlanarConfiguration` 2: the last channel took the picture's place), a gray file with 0 = white
 (MinIsWhite) and an extra channel, marked `PlanarConfiguration` 2, or of another depth than 1, 8 or 16 bits
 (it came out as a negative), CIELab, a palette file that is marked `PlanarConfiguration` 2 or has an extra
-channel other than one alpha, and an alpha at an odd depth (gray of 1 or 4 bits, RGB of 10). Ordinary
+channel other than one alpha, an alpha at an odd depth (gray of 1 or 4 bits, RGB of 10), whole-number samples
+of 24 bits or more, and YCbCr of another depth than 8 or 16 bits. Ordinary
 gray, RGB and CMYK files are written as always, with transparency or infrared too. What earlier versions
 did to such a file: [known_issues.md](known_issues.md).
 
