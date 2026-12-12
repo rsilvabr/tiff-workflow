@@ -426,7 +426,7 @@ original) | <name> | could not create OLD_TIFFs (<reason>) - original untouched`
 3.4.0-dev16 it was `FATAL (unhandled error)` and the run stopped there, every run.
 
 The path of every output is counted with its 26-character temporary name: a destination longer
-than 233 characters is `ERROR (path too long: N chars, Windows allows 259)` before anything is
+than 233 characters (as Windows counts them: an emoji or a rare kanji is two) is `ERROR (path too long: N chars, Windows allows 259)` before anything is
 written (since 3.4.0-dev16, also for a landing from a `--staging-dir`).
 
 A destination that exists but cannot be read (access denied) is never written over, with or

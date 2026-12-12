@@ -115,6 +115,17 @@ def _user_sid():
     return out.rsplit(",", 1)[-1].strip().strip('"')
 
 
+def deny_open(path):
+    """Make `path` a file this user may not READ, its folder still listed: os.stat says "a file"
+    and nobody can open it (audit round 53's checker, B1). Undo with allow_read, ALWAYS. ReadData
+    AND Synchronize, measured: with ReadData alone magick fails and reads no other file; without
+    Synchronize (which the usual "deny read", (R), takes too) it reads the glob twin. Not (R): it
+    denies reading the permissions as well, and in pytest's folders (OWNER RIGHTS) icacls could
+    then not take it back."""
+    subprocess.run(["icacls", str(path), "/deny", f"*{_user_sid()}:(RD,S)"], capture_output=True,
+                   check=True)
+
+
 def deny_read(path):
     """Make `path` a file Windows refuses to describe: this user is denied ReadAttributes on it
     and ListDirectory on its folder (os.stat falls back to listing the folder when the file's

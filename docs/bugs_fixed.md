@@ -51,9 +51,41 @@ embedded thumbnails (run on v3.3.0 and 3.4.0-dev18). Not reached without two suc
 - **Files:** `tiff_workflow/common.py`, `tiff_workflow/compress_tiff_zip.py`,
   `tiff_workflow/copy_exif_to_tiff.py`, `tiff_workflow/generate_thumbnails.py`.
 
+### CRITICAL - the same wrong photo, where ImageMagick cannot open the name (the checker's B1)
+**Issue:** the test for "ImageMagick can open this name", new in this round, was wrong twice. (a) It
+counted the path in Python characters; Windows counts UTF-16 units, and an emoji or U+20BB7 is two. A
+path of 260 units passed as 259, ImageMagick could not open it, took it for a pattern and read the
+twin. (b) `presence` says "file" for a file whose permissions deny reading: the same.
+`copy-exif --compress-zip` in place then wrote the twin over the photo: `OK+ZIP`, exit 0, no backup.
+`thumbnails --remove` deleted a photo `a[b]_thumb.tif` because the twin is small; `thumbnails` and mode
+2 wrote the twin's picture. Every version before did it, with plain letters too at 260 and 261.
+- **Fix:** the path is counted with `path_units`, and the file is opened for reading right before
+  ImageMagick starts (`_magick_opens`). `open()` asks Windows what ImageMagick will ask, so it also
+  answers for a file another program holds, whatever the reason. Only names with `[ ]` or `{ }` are
+  asked: for every other name nothing is called.
+- **Also there:** the three lengths of compress's plan (260 units passed the guard, and the write
+  failed later) and the length at which the wizard writes the folder list to a file. The wizard's page
+  count, its page list and the padded conversion's read gave ImageMagick the plain name of a file that
+  may be gone: they go through `tw.magick_input` too (`_magick_plain`). Its hard-link alias was never
+  affected: the alias has no pattern characters, so a photo that cannot be read is a failure.
+- **Measured:** 7 kinds of name (kanji, emoji, U+20BB7, a decomposed accent, a lone surrogate) at 255 to
+  263 units, read whole and by page: the wrong photo 8 times before, never now. Which permissions do it: a
+  denial that takes Synchronize (`icacls /deny user:(R)`, `(GR)`, `(F)`); with only the data denied
+  ImageMagick fails by itself.
+- **Files:** `tiff_workflow/common.py`, `tiff_workflow/compress_tiff_zip.py`, `tiff_workflow/wizard.py`.
+
+### LOW - what `move_file_replacing` promises
+**Issue:** its docstring said there is never a moment with nothing at the destination, and a test asked
+that of a second thread: under load it failed now and then. In 4,421 kills the checker always found a
+whole photo, the newest one swapped in; but while the rename runs another program can be told, for some
+milliseconds, that the name is not there.
+- **Fix:** the sentence, and the tests: the old photo stays until the one call that replaces it, a
+  failed call leaves both files, and a real kill leaves a whole photo.
+- **Files:** `tiff_workflow/common.py`, `tests/test_round28_backends.py`.
+
 ### LOW - no gate of a rewrite compared the size of a page
-**Issue:** `magick compare` answers RMSE 0, exit 0 for a 64x64 picture and its own 63x64 cut, and the
-metadata gate left width and height out as "structural". With a twin of another size the wrong photo
+**Issue:** `magick compare` repeats the edge of the smaller picture, so it answers RMSE 0, exit 0 for a
+picture and its own cut where the part cut off repeats the edge (a flat border), and the metadata gate left width and height out as "structural". With a twin of another size the wrong photo
 passed all the same.
 - **Fix:** `tiff_metadata_diff` compares width and height, page by page.
 - **Files:** `tiff_workflow/common.py`.

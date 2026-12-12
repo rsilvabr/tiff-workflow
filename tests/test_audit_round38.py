@@ -400,8 +400,7 @@ def test_the_glob_twin_of_a_bracketed_name(tmp_path, how, names, plain_screen):
     the literal has 1 page of 30x20, its glob twin 2 pages of 30x25.
     - normal: every reader reads the literal;
     - locked / denied: the page counters fail, never the twin;
-    - MISSING: tw.tiff_page_count refuses (until round 53 it counted the TWIN's pages, as the
-      wizard's _tiff_page_count still does -- a wrong message at worst);
+    - MISSING: both refuse (until round 53 they counted the TWIN's pages);
     - every gate that decides a replace or a delete fails closed in every state: pixels
       (through a bracket-free alias), the dimensions (same alias), tiffraw's zip integrity.
     Both are ZIP TIFFs and `ref` is a copy of the twin: a gate that read the twin would say
@@ -430,8 +429,7 @@ def test_the_glob_twin_of_a_bracketed_name(tmp_path, how, names, plain_screen):
             assert convert_tiff._tiff_dimensions(lit) == (30, 20)
             assert tw.zip_integrity(str(lit)) is True
         elif how == "missing":
-            assert not pc.ok, "never the twin's pages"
-            assert wpc == 2, "the wizard counts the twin (pinned)"
+            assert not pc.ok and wpc is None, "never the twin's pages"
         else:
             assert not pc.ok and wpc is None
         assert tw.pixel_identical(str(lit), str(ref)) is False

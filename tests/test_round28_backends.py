@@ -25,7 +25,7 @@ import shutil
 import stat
 import subprocess
 import sys
-import threading
+import time
 from pathlib import Path
 
 import numpy as np
@@ -368,48 +368,81 @@ def test_a_failed_metadata_restore_never_replaces_the_original(tmp_path, lane, k
 
 
 # ---------------------------------------------------------------------------------------------
-# #17: move_file_replacing never leaves the destination missing
+# #17: move_file_replacing: whenever the process ends, a whole photo is at the destination
 # ---------------------------------------------------------------------------------------------
 
-def test_move_file_replacing_is_one_rename(tmp_path):
+#: A child that swaps numbered siblings onto one name until it is killed: argv = repo, target, swaps.
+_SWAPS = """
+import os, sys, time
+sys.path.insert(0, sys.argv[1])
+from tiff_workflow import common as tw
+target, n = sys.argv[2], int(sys.argv[3])
+for i in range(1, n):
+    with open(f"{target}.tmp_{i}.tif", "wb") as f:
+        f.write(i.to_bytes(4, "little") * 4096)
+print("go", flush=True)
+for i in range(1, n):
+    for _attempt in range(1000):
+        try:
+            tw.move_file_replacing(f"{target}.tmp_{i}.tif", target)
+            break
+        except PermissionError:         # a scanner has it open
+            time.sleep(0.001)
+"""
+
+
+def test_move_file_replacing_is_one_rename(tmp_path, monkeypatch):
     """A swap that deletes the destination first and renames after left the place of a photo
-    empty when the run was killed in between: 4792 looks out of 60764 saw it missing. One
-    rename (MoveFileEx REPLACE_EXISTING, os.replace) never does."""
+    empty when the run was killed in between. The old photo is there, whole, until the ONE call of
+    the system that puts the new one; a call that fails leaves both files as they were.
+
+    Not "a look never finds the place empty", which this test asked until audit round 53: under
+    load another thread is told for some milliseconds that nothing is there, though no kill ever
+    left it so (round 53's checker: 4,421 kills)."""
     d = tmp_path / HOSTILE
     d.mkdir()
-    target = d / "0014_14 (2).tif"
-    target.write_bytes(bytes(4096))
-    stop = threading.Event()
-    seen = {"n": 0, "missing": 0}
+    target, src = d / "0014_14 (2).tif", d / "0014_14 (2).tif.tmp_1.tif"
+    target.write_bytes(b"old" * 1000)
+    src.write_bytes(b"new" * 1000)
+    real, calls = os.replace, []
 
-    def watch():
-        while not stop.is_set():
-            if os.path.exists(target):
-                seen["n"] += 1
-            else:
-                seen["missing"] += 1
+    def replace(a, b):
+        calls.append((str(a), str(b)))
+        assert target.read_bytes() == b"old" * 1000, "the old photo went before the swap"
+        if len(calls) == 1:
+            raise OSError("refused")
+        return real(a, b)
+    monkeypatch.setattr(os, "replace", replace)
+    with pytest.raises(OSError, match="refused"):
+        tw.move_file_replacing(str(src), str(target))
+    assert target.read_bytes() == b"old" * 1000 and src.read_bytes() == b"new" * 1000
+    tw.move_file_replacing(str(src), str(target))
+    assert calls == [(str(src), str(target))] * 2
+    assert target.read_bytes() == b"new" * 1000 and not src.exists()
 
-    w = threading.Thread(target=watch, daemon=True)
-    w.start()
-    try:
-        for i in range(400):
-            src = d / f"0014_14 (2).tif.tmp_{i}.tif"
-            src.write_bytes(bytes(4096))
-            for _attempt in range(20):
-                try:
-                    tw.move_file_replacing(str(src), str(target))
-                    break
-                except PermissionError:      # the watcher had it open for its look
-                    import time
-                    time.sleep(0.005)
-            else:
-                pytest.fail(f"swap {i} never went through")
-    finally:
-        stop.set()
-        w.join(5)
-    assert seen["n"] > 100
-    assert seen["missing"] == 0, seen
-    assert sorted(x.name for x in d.iterdir()) == ["0014_14 (2).tif"]
+
+def test_a_kill_during_the_swaps_leaves_a_whole_photo(tmp_path):
+    """What move_file_replacing promises, with real kills: after each one a whole photo is at the
+    destination, the newest one swapped in."""
+    for n, wait in enumerate((0, 0.01, 0.03, 0.05, 0.08, 0.12)):
+        d = tmp_path / f"{n} {HOSTILE}"
+        d.mkdir()
+        target = d / "0014_14 (2).tif"
+        target.write_bytes(bytes(16384))
+        child = subprocess.Popen([sys.executable, "-c", _SWAPS, str(REPO), str(target), "600"],
+                                 stdout=subprocess.PIPE)
+        try:
+            assert child.stdout.readline().strip() == b"go"
+            time.sleep(wait)
+        finally:
+            child.kill()
+            child.stdout.close()
+            child.wait(60)
+        data = target.read_bytes()
+        last = int.from_bytes(data[:4], "little")
+        assert len(data) == 16384 and data == data[:4] * 4096, f"kill {n}: not a whole photo"
+        left = [int(p.name.split(".tmp_")[1][:-4]) for p in d.iterdir() if ".tmp_" in p.name]
+        assert min(left, default=600) == last + 1, f"kill {n}: photo {last}, left {sorted(left)[:3]}"
 
 
 # ---------------------------------------------------------------------------------------------

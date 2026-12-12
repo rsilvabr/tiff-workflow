@@ -1631,6 +1631,14 @@ def _magick_spec(path) -> str:
     return s.replace("%", "%%")
 
 
+def _magick_plain(path) -> List[str]:
+    """The arguments for a WHOLE file magick reads by its plain name (no '[n]'): the backends' own
+    (tw.magick_input). Raises tw.ToolError where magick cannot open that name -- too long, not
+    readable, gone -- and would open another file that matches its [ ] or { } (audit round 53, its
+    checker's B1: a page count was the twin's)."""
+    return tw.magick_input(str(path)).arguments()
+
+
 def _file_digest(path: Path) -> str:
     """SHA-256 of a file, streamed so large TIFF sidecars do not land in memory."""
     h = hashlib.sha256()
@@ -1648,7 +1656,7 @@ class _NotReplaced(OSError):
 
 def _safe_move(src: Path, dst: Path, *, replace: bool, recheck=None) -> None:
     """Move a file onto `dst` the way the backends land a file (tw.move_file_into_place): on one
-    volume ONE rename (there is never a moment with nothing at `dst`); from another volume a
+    volume ONE rename (killed at any moment, a whole file is at `dst`); from another volume a
     copy next to `dst`, size-checked, then that rename; `src` goes only after. Raises OSError
     when it cannot, with `src` and `dst` as they were. Never shutil.move: on a locked or
     read-only file it turned into a copy and a delete (v3.1 phase 6, W-O8).
@@ -2511,7 +2519,7 @@ def _decode_console_line(raw: bytes) -> str:
         return raw.decode(enc, errors="replace")
 
 
-# CreateProcess fails past 32767 characters. A Fuji preset redoes the AutoFind on
+# CreateProcess fails past 32767 characters (tw.path_units, not len()). A Fuji preset redoes the AutoFind on
 # every run, so its ';'-joined --input-dir grows with every session (round 22).
 _CMDLINE_SPILL_CHARS = 24000
 _INPUTDIR_FILE_BACKENDS = ("compress_tiff_zip.py", "copy_exif_to_tiff.py")
@@ -2524,7 +2532,7 @@ def _spill_long_input_dir(cmd: List[str]) -> Tuple[List[str], Optional[str]]:
     process has ended. Commands that are short enough, or that do not run one of
     _INPUTDIR_FILE_BACKENDS, or that carry no --input-dir, come back unchanged."""
     cmd = [str(a) for a in cmd]
-    if len(subprocess.list2cmdline(cmd)) <= _CMDLINE_SPILL_CHARS:
+    if tw.path_units(subprocess.list2cmdline(cmd)) <= _CMDLINE_SPILL_CHARS:
         return cmd, None
     sub = _command_backend(cmd)
     if sub is None or SUBCOMMANDS[sub] not in _INPUTDIR_FILE_BACKENDS:
@@ -3231,7 +3239,8 @@ def _tiff_page_geometry(path) -> Optional[List[Tuple[str, int, int]]]:
     """
     try:
         r = _run_captured(
-            ["magick", "identify", "-ping", "-format", "%[tiff:subfiletype]|%w|%h\n", str(path)],
+            ["magick", "identify", "-ping", "-format", "%[tiff:subfiletype]|%w|%h\n",
+             *_magick_plain(path)],
             _work_timeout(30, path), text=True,
         )
         if r.returncode != 0 or not r.stdout:
@@ -4286,7 +4295,8 @@ def _tiff_extra_pages_are_thumbnails(tiff_path) -> Optional[bool]:
     """
     try:
         r = _run_captured(
-            ["magick", "identify", "-ping", "-format", "%[tiff:subfiletype]|%w|%h\n", str(tiff_path)],
+            ["magick", "identify", "-ping", "-format", "%[tiff:subfiletype]|%w|%h\n",
+             *_magick_plain(tiff_path)],
             _work_timeout(30, tiff_path), text=True,
         )
         if r.returncode != 0 or not r.stdout:
@@ -4322,7 +4332,7 @@ def _tiff_page_count(path) -> Optional[int]:
     `%n` prints once per frame, so "%n\\n" plus the first line is the only reliable form."""
     try:
         r = _run_captured(
-            ["magick", "identify", "-ping", "-format", "%n\n", str(path)],
+            ["magick", "identify", "-ping", "-format", "%n\n", *_magick_plain(path)],
             _work_timeout(30, path), text=True,
         )
         if r.returncode != 0 or not r.stdout:
@@ -4517,7 +4527,7 @@ def _process_single_padded(tiff_path, staging) -> PaddedResult:
     try:
         try:
             result = _run_captured(
-                ["magick", str(tiff_path), "-depth", "8"] + type_args
+                ["magick", *_magick_plain(tiff_path), "-depth", "8"] + type_args
                 + ["-compress", "zip"] + tw.zip_level_args(PADDED_ZIP_LEVEL)
                 + [tw.magick_path_spec(tmp8)],
                 _work_timeout(CONVERT_TIMEOUT_S, tiff_path)
@@ -4580,7 +4590,7 @@ def _process_single_padded(tiff_path, staging) -> PaddedResult:
         # Integrity check: ensure the compressed file decodes and dimensions match
         try:
             verify_result = _run_captured(
-                ["magick", str(tmp8), "null:"],
+                ["magick", *_magick_plain(tmp8), "null:"],
                 _work_timeout(30, tmp8)
             )
             if verify_result.returncode != 0:

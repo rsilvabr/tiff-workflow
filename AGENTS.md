@@ -405,8 +405,11 @@ starts it.
   wherever the plain path did, round 52). `{a,b}` globs the same way. **In the backends every image
   magick READS is a `tw.magick_input(path, page)`** (round 53: compress --generate-thumbnail wrote a
   photo from its twin's pixels, `OK`): for such a name it sends the plain path and `-delete`s the
-  other pages, and refuses a file that is gone or past 259 characters; no alias, no copy. Only the
-  FILE name counts (864 reads with globs in folder names, 0 wrong), and no output name globs.
+  other pages, and refuses a file magick cannot open -- gone, not readable (Python's `open` is asked:
+  `presence` says "file" for one whose permissions deny reading), or past 259 `tw.path_units` (UTF-16
+  units, what every Windows limit counts; `len()` gives 1 for an emoji or U+20BB7, which are 2: its
+  checker's B1, a photo replaced by its twin) -- for there the name is a pattern again; no alias, no
+  copy. The wizard's whole-file reads go the same way (`_magick_plain`). Only the FILE name counts (864 reads with globs in folder names, 0 wrong), and no output name globs.
   Never write `f"{...}[0]"` by hand (an AST test). The wizard routes such
   paths through a hard-link alias without those characters (`_magick_spec`, released per file) on
   the photo's OWN volume (round 52, F4: until then every photo on another drive than %TEMP% was
@@ -426,8 +429,9 @@ starts it.
   file that vanished can be the twin's. Never let a magick read of a path that
   may be gone decide a replace or a delete: the gates read pixels through the
   alias or `magick_input` and integrity/metadata through `open()`.
-- **`magick compare` is blind to size**: a 64x64 picture against its own 63x64 cut is RMSE 0, exit 0
-  (round 53). Width and height are `tiff_metadata_diff`'s. The `-compare` of a `magick` command (the
+- **`magick compare` does not say that two sizes differ**: it repeats the edge of the smaller picture,
+  so a cut is RMSE 0, exit 0, where the part cut off repeats the edge (a flat border, a scan's black
+  frame); a cut of real picture content is seen (round 53). Width and height are `tiff_metadata_diff`'s. The `-compare` of a `magick` command (the
   form `_same_pixels` uses for those names) gives the same figure but exits 0 when they differ.
 - **A wait on a lock cannot be interrupted on Windows**: `run_tasks` polls
   with a timeout so Ctrl+C is seen while files are in flight.

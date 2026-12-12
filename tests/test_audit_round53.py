@@ -30,6 +30,9 @@ for p in (ROOT, TESTS):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
+from backends import allow_read, deny_open  # noqa: E402
+from test_audit_round34 import COPY_EXIF, make_jpeg  # noqa: E402
+from test_audit_round34 import run as run_backend  # noqa: E402
 from test_audit_round41 import exif, library, move_tool  # noqa: E402
 from test_audit_round44 import keyword_pair, restore  # noqa: E402
 from test_audit_round45 import compress, need_tools  # noqa: E402
@@ -259,14 +262,18 @@ def test_a_difference_on_the_second_page_is_seen(tmp_path):
 
 @need_tools
 def test_a_cut_picture_is_a_difference(tmp_path):
-    """ImageMagick compares a 96x128 photo with its own 95x128 cut and answers RMSE 0: the width and
-    height are the metadata gate's, page by page. dev18: no gate of a rewrite saw it."""
+    """ImageMagick repeats the edge of the smaller picture, so a photo with a flat border and its own
+    cut inside that border are RMSE 0: the width and height are the metadata gate's, page by page.
+    dev18: no gate of a rewrite saw it."""
     folder = tmp_path / ROLL_PCT
-    want = photo(folder / "a 夏.tif", 1)
+    want = photo(folder / "a 夏.tif", 1).copy()
+    want[90:] = 40
     plain = tmp_path / "cut.part"
-    tifffile.imwrite(str(plain), want[:95], photometric="rgb", metadata=None, software=False)
-    os.replace(plain, folder / "b 夏.tif")
+    for n, data in (("a 夏.tif", want), ("b 夏.tif", want[:95])):
+        tifffile.imwrite(str(plain), data, photometric="rgb", metadata=None, software=False)
+        os.replace(plain, folder / n)
     a, b = str(folder / "a 夏.tif"), str(folder / "b 夏.tif")
+    assert tw.pixel_identical(a, b), "what the pixel gate cannot see"
     assert any("pixels" in d for d in tw.tiff_metadata_diff(a, b)), tw.tiff_metadata_diff(a, b)
     assert tw.tiff_metadata_diff(a, a) == []
 
@@ -658,3 +665,179 @@ def test_the_note_of_an_alias_folder_names_what_is_in_it(tmp_path):
     (folder / f"0123_写真.tif{tw.MAGICK_ALIAS_LINK}").write_bytes(b"x")
     assert "that ends in .alias is a photo with no other name left" in tw.alias_kept_note(str(folder))
     assert tw.alias_kept_note(str(tmp_path / "gone")).startswith("NOTE: ")
+
+
+# --- The fix pass (the checker's B1): the names ImageMagick cannot open ---------------------------
+
+#: A folder where the photo's path has 260 UTF-16 units and 259 characters, or a photo whose
+#: permissions deny reading: ImageMagick cannot open its name and reads the twin.
+HOW = ["emoji", "name kanji", "denied"]
+
+
+def units(path) -> int:
+    """The length of a path as Windows counts it."""
+    return len(str(path).encode("utf-16-le")) // 2
+
+
+def unreadable(tmp_path: Path, how: str, end="[1].tif", twin_end="1.tif", size=(96, 128),
+               twin_size=(96, 128)):
+    """(folder, photo, twin, its pixels, the twin's pixels, what gives the rights back)."""
+    start = {"emoji": "📷", "name kanji": "𠮷", "denied": "夏 "}[how]
+    name, twin = start + end, start + twin_end
+    folder = tmp_path / ROLL
+    if how != "denied":
+        room = 260 - units(folder) - 2 - units(name)
+        while room > 120:
+            folder, room = folder / ("d" * 50), room - 51
+        folder = folder / ("e" * room)
+        assert units(folder / name) == 260 and len(str(folder / name)) == 259
+    os.makedirs(tw.long_path(str(folder)))
+    own = []
+    for n, seed, sz in ((name, 1, size), (twin, 2, twin_size)):
+        own.append(photo(tmp_path / "x" / "p.tif", seed, size=sz))
+        os.replace(tmp_path / "x" / "p.tif", tw.long_path(str(folder / n)))
+    if how == "denied":
+        deny_open(folder / name)
+    return folder, name, twin, *own, lambda: how == "denied" and allow_read(folder / name)
+
+
+def held(path) -> np.ndarray:
+    with tifffile.TiffFile(tw.long_path(str(path))) as t:
+        return t.pages[0].asarray()
+
+
+windows_only = pytest.mark.skipif(sys.platform != "win32", reason="Windows' limits and ACLs")
+
+
+@windows_only
+@need_tools
+@pytest.mark.parametrize("output_dir", [False, True], ids=["in place", "output dir"])
+@pytest.mark.parametrize("how", HOW)
+def test_copy_exif_never_writes_the_twin_of_a_photo_magick_cannot_open(tmp_path, how, output_dir):
+    """d01c29e, in place, 260 units: `OK+ZIP`, exit 0, the twin's picture in the photo, no backup.
+    "denied": exiftool refuses it first, a control."""
+    folder, name, twin, want, other, give_back = unreadable(tmp_path, how)
+    for n in (name, twin):
+        jpg = make_jpeg(tmp_path / "one.jpg", tmp_path / "plain")
+        os.replace(jpg, tw.long_path(str(folder / (Path(n).stem + ".jpg"))))
+    out_dir = tmp_path / "out 夏"
+    args = ["--input-dir", folder, "--compress-zip", "--staging-dir", tmp_path / "st",
+            *(["--output-dir", out_dir] if output_dir else [])]
+    try:
+        rc, out = run_backend("parallel", COPY_EXIF, args, tmp_path)
+    finally:
+        give_back()
+    assert np.array_equal(held(folder / name), want), f"the photo holds another picture\n{out}"
+    assert np.array_equal(held(folder / twin), other)
+    made = out_dir / name
+    assert not made.exists() or np.array_equal(held(made), want), out
+    assert rc == 1 and f"OK+ZIP | {name}" not in out, out
+
+
+@windows_only
+@need_tools
+@pytest.mark.parametrize("extra", [[], ["--generate-thumbnail"], ["--staging-dir", "st"]],
+                         ids=["plain", "thumb", "staging"])
+@pytest.mark.parametrize("how", HOW)
+def test_mode_2_never_copies_the_twin_of_a_photo_magick_cannot_open(tmp_path, monkeypatch, capsys,
+                                                                    how, extra):
+    """d01c29e, 260 units: the copy under the photo's name held the twin, `OK`, exit 0. "denied": the
+    layout cannot be read either, a control."""
+    folder, name, twin, want, other, give_back = unreadable(tmp_path, how)
+    out_dir = tmp_path / "out 夏"
+    extra = [str(tmp_path / a) if a == "st" else a for a in extra]
+    try:
+        rc, out = compress(folder, monkeypatch, capsys, 2, "--output-dir", str(out_dir), *extra)
+    finally:
+        give_back()
+    assert rc == 1 and "ERROR" in out, out
+    assert [p.name for p in out_dir.iterdir()] == [twin], "only the twin, from itself"
+    assert np.array_equal(held(out_dir / twin), other)
+    assert np.array_equal(held(folder / name), want)
+
+
+@windows_only
+@need_tools
+@pytest.mark.parametrize("how", HOW)
+def test_no_thumbnail_is_made_of_the_twin(tmp_path, monkeypatch, capsys, how):
+    """d01c29e: `OK`, and the thumbnail under the photo's name was the twin's."""
+    folder, name, twin, _want, _other, give_back = unreadable(tmp_path, how)
+    out_dir = tmp_path / "out 夏"
+    try:
+        rc, out = thumbnails(folder, monkeypatch, capsys, "--output-dir", str(out_dir))
+    finally:
+        give_back()
+    assert rc == 1 and f"ERROR (magick failed) | {name}" in out, out
+    assert [p.stem for p in out_dir.iterdir()] == [Path(twin).stem + "_thumb"], out
+
+
+@windows_only
+@need_tools
+@pytest.mark.parametrize("how", HOW)
+def test_remove_never_judges_a_photo_by_the_size_of_its_twin(tmp_path, monkeypatch, capsys, how):
+    """d01c29e: a photo of 600x400 was `REMOVED`, exit 0, because its twin is a small thumbnail."""
+    folder, name, _twin, want, _other, give_back = unreadable(
+        tmp_path, how, "[b]_thumb.tif", "b_thumb.tif", size=(400, 600), twin_size=(24, 32))
+    try:
+        _rc, out = thumbnails(folder, monkeypatch, capsys, "--remove")
+        assert os.path.lexists(tw.long_path(str(folder / name))), f"the photo was deleted\n{out}"
+    finally:
+        if os.path.lexists(tw.long_path(str(folder / name))):
+            give_back()
+    assert np.array_equal(held(folder / name), want)
+    assert os.listdir(tw.long_path(str(folder))) == [name], "the twin is a thumbnail: removed"
+
+
+@windows_only
+@need_tools
+@pytest.mark.parametrize("how", [*HOW, "gone"])
+def test_the_wizard_counts_no_pages_of_a_twin(tmp_path, how):
+    """The wizard's whole-file reads gave magick the plain name: the page count and the page list of
+    the twin, where its own alias of the photo cannot be made or is another file."""
+    folder, name, _twin, _want, _other, give_back = unreadable(tmp_path, how if how != "gone"
+                                                               else "denied")
+    p = folder / name
+    if how == "gone":
+        give_back()
+        p.unlink()
+    try:
+        assert ct._tiff_page_count(p) is None
+        assert ct._tiff_page_geometry(p) is None
+        assert ct._tiff_extra_pages_are_thumbnails(p) is None
+    finally:
+        if how != "gone":
+            give_back()
+
+
+def test_paths_are_counted_as_windows_counts_them():
+    assert tw.path_units("E:\\夏 [1].tif") == len("E:\\夏 [1].tif")
+    assert tw.path_units("📷𠮷a") == 5 and tw.path_units("\ud83d") == 1
+    assert tw.path_units(Path("x") / "📷") == 4
+
+
+@windows_only
+@need_tools
+def test_the_output_length_is_counted_as_windows_counts_it(tmp_path, monkeypatch, capsys):
+    """compress counts every output with its temp sibling: at 260 units and 259 characters it passed
+    the guard, and the write failed late with a message that did not say why."""
+    folder = tmp_path / ROLL
+    folder.mkdir()
+    photo(folder / "📷 a.tif", 1)
+    out_dir = tmp_path / "o"
+    out_dir = out_dir / ("e" * (260 - 26 - units(out_dir / "📷 a.tif") - 1))
+    assert units(out_dir / "📷 a.tif") + 26 == 260
+    for dry in (["--dry-run"], []):
+        rc, out = compress(folder, monkeypatch, capsys, 2, "--output-dir", str(out_dir), *dry)
+        assert rc == 1 and "ERROR (path too long: 260 chars, Windows allows 259)" in out, out
+
+
+def test_only_a_name_with_pattern_characters_is_opened_first(tmp_path, monkeypatch):
+    """The cost: an ordinary name is not looked at, let alone opened, before magick starts."""
+    asked = []
+    monkeypatch.setattr(tw, "_magick_opens", lambda p: asked.append(p) or True)
+    folder = tmp_path / ROLL_PCT
+    for page in (None, 0, 2):
+        tw._magick_args([tw.magick_input(folder / "0014_14 (2).tif", page)])
+    assert asked == []
+    tw._magick_args([tw.magick_input(folder / "a[1].tif", 0)])
+    assert asked == [str(folder / "a[1].tif")]

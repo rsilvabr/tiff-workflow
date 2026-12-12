@@ -133,7 +133,8 @@ _STAGING_DIR_RE = re.compile(
 _OVERLAY_PATH_NAMES = ("zip_suffix", "zip_subfolder_name", "export_marker", "export_zip_subfolder",
                        "export_tiff_subfolder")
 
-MAX_PATH_CHARS = 259     # Windows refuses longer paths and magick.exe is not long-path aware
+# Windows refuses longer paths and magick.exe is not long-path aware. In tw.path_units, not len().
+MAX_PATH_CHARS = 259
 TEMP_SIBLING_CHARS = 26  # ".<8 hex>_<12 hex>.tif"
 
 # A copy mode's output that is its own source by another path (audit round 51, A-6): the common
@@ -1779,7 +1780,7 @@ def _plan_jobs(run, files, comp_map):
         # through a temp sibling of final_dst (+26 characters): in place, over an earlier
         # output, onto an empty place (audit round 50, E-1), modes 0/9 -- and a landing from a
         # --staging-dir on another volume copies into one (round 50, A-4).
-        final_len = len(final_dst) + TEMP_SIBLING_CHARS
+        final_len = tw.path_units(final_dst) + TEMP_SIBLING_CHARS
         if final_len > MAX_PATH_CHARS:
             run.count(f"ERROR (path too long: {final_len} chars, Windows allows {MAX_PATH_CHARS}) | {f.name} | {final_dst}")
             continue
@@ -1836,8 +1837,8 @@ def _plan_jobs(run, files, comp_map):
 
         # The same length guard for the staged path and for a final_dst a rename lengthened:
         # final_dst always with its temp sibling (above); a staged file is written as it is.
-        write_len = len(write_dst) + (0 if staging and not dry else TEMP_SIBLING_CHARS)
-        final_len2 = len(final_dst) + TEMP_SIBLING_CHARS
+        write_len = tw.path_units(write_dst) + (0 if staging and not dry else TEMP_SIBLING_CHARS)
+        final_len2 = tw.path_units(final_dst) + TEMP_SIBLING_CHARS
         if write_len > MAX_PATH_CHARS:
             run.count(f"ERROR (path too long: {write_len} chars, Windows allows {MAX_PATH_CHARS}) | {f.name} | {write_dst}")
             continue

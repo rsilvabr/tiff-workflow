@@ -600,6 +600,13 @@ def full_path(path):
     return os.path.abspath(str(path))
 
 
+def path_units(path):
+    """The length of `path` as Windows counts it for its limits: UTF-16 units. An emoji or a rare
+    kanji (U+20BB7, in Japanese family names) is ONE Python character and two units, so len()
+    took a 260-unit path for a 259 one (audit round 53, its checker's B1)."""
+    return len(str(path).encode("utf-16-le", "surrogatepass")) // 2
+
+
 def resolve_input_dirs(entries, allow_files=False):
     """The entries of --input-dir / --input-dir-file as (the ones that exist, the ones that do
     not): each made absolute ("." or "a\\..\\b" once broke the root compare of the folder
@@ -1153,8 +1160,22 @@ class MagickResult(NamedTuple):
 #: measured in audit round 53). '*' and '?' are in no Windows file name.
 _MAGICK_PATTERN_RE = re.compile(r"[\[\]{}*?]")
 #: The longest path magick.exe opens by its plain name; past it the name is a pattern again
-#: (measured: a 260-character `...[1].tif` read `...1.tif`).
+#: (measured: a `...[1].tif` of 260 read `...1.tif`). In path_units, never len().
 MAGICK_MAX_PATH = 259
+
+
+def _magick_opens(path):
+    """Can ImageMagick open this file by its plain name? Asked of a name with pattern characters
+    only, right before magick starts: short enough, and opened here the way magick will (a file
+    whose permissions deny reading is "there" to os.stat, and magick, which cannot open it, opened
+    its twin; audit round 53, its checker's B1)."""
+    if presence(path) != "file" or path_units(full_path(path)) > MAGICK_MAX_PATH:
+        return False
+    try:
+        with open(path, "rb"):
+            return True
+    except OSError:
+        return False
 
 
 class MagickInput(str):
@@ -1174,8 +1195,9 @@ class MagickInput(str):
         if not self.is_pattern:
             return [str(self)]
         # A plain name is opened as it is written -- while magick can open it. One that is gone,
-        # or too long for it, is a pattern again, and magick would open a file that matches.
-        if presence(self.path) != "file" or len(full_path(self.path)) > MAGICK_MAX_PATH:
+        # cannot be read, or is too long for it, is a pattern again, and magick would open a file
+        # that matches.
+        if not _magick_opens(self.path):
             text = (f"ImageMagick cannot open {self.path} by its name, and would open another "
                     f"file that matches the [ ] or {{ }} in it: not read")
             raise ToolError(text, text, -1)
@@ -2301,8 +2323,8 @@ def tiff_metadata_diff(src, dst, lost_ok=(), thumb_page=False, may_change=frozen
         sp, dp = s.pages[si], d.pages[di]
         may = REWRITE_MAY_CHANGE | frozenset(may_change) | (
             THUMBNAIL_PAGE_MAY_CHANGE if _is_reduced(sp, s.byteorder) else frozenset())
-        # `magick compare` calls a picture and a cut of it identical (64x64 and its 63x64: RMSE 0,
-        # exit 0; audit round 53), so the size of a page is compared here.
+        # `magick compare` repeats the edge of the smaller picture: a cut whose missing part repeats
+        # the edge (a flat border) is RMSE 0, exit 0 (audit round 53), so the size is compared here.
         size = [[tiffraw.numbers(p.tags[c], bo) if c in p.tags else None for c in (256, 257)]
                 for p, bo in ((sp, s.byteorder), (dp, d.byteorder))]
         if size[0] != size[1]:
@@ -3462,10 +3484,12 @@ def another_source(cache, paths, dst):
 
 
 def move_file_replacing(src, dst):
-    """Rename `src` onto `dst`, replacing `dst` in ONE step: there is never a moment with
-    nothing at `dst` (MoveFileEx REPLACE_EXISTING; a delete followed by a rename left the
-    place of a photo empty when the run was killed in between -- audit round 28). Both paths
-    must be on one volume. Raises OSError.
+    """Rename `src` onto `dst`, replacing `dst` in ONE call of the system (MoveFileEx
+    REPLACE_EXISTING; a delete followed by a rename left the place of a photo empty when the run
+    was killed in between -- audit round 28). What it promises: whenever this process ends, a whole
+    file is at `dst`, the old one or the new one (4,421 kills under load, audit round 53: always).
+    What it does not: under load ANOTHER program that looks at `dst` during the call can be told
+    for some milliseconds that nothing is there. Both paths must be on one volume. Raises OSError.
 
     A read-only `dst` is replaced too: a scan copied from a CD keeps that attribute and the
     rename refuses it. It is cleared for the swap and put back when the swap fails, so a

@@ -46,8 +46,13 @@ by ImageMagick as a pattern, and where a file that matches it was in the same fo
 one was read instead. The output under the first photo's name holds the second photo; the line says
 `OK`, exit 0, and no check saw it. `0014 [FINAL].tif` next to `0014 F.tif` is such a pair, `b{1,2}.tif`
 next to `b2.tif` too. Every version with embedded thumbnails (measured on v3.3.0 and 3.4.0-dev18);
-only with `--generate-thumbnail` (the wizard's "Generate embedded thumbnails"), and only for such a
+with `--generate-thumbnail` (the wizard's "Generate embedded thumbnails"), and only for such a
 pair in ONE folder. `[ ]` in a folder's name never did it, nor did a `%` anywhere in the path.
+
+**Without thumbnails** the same happened only where the photo's whole path has 260 or 261 characters
+(an emoji or a rare kanji counts as two): `copy-exif --compress-zip` in place wrote the second photo
+over the first, `OK+ZIP`, **and the first is in no file**; mode 2 wrote a wrong copy, the original is
+where it was.
 
 - **Mode 8: the photo is lost.** Its own pixels are in no file.
 - Modes 0 and 9: the wrong picture is in place, the original is in `OLD_TIFFs\`. The wizard's
@@ -76,7 +81,7 @@ listed). Nothing listed: no photo of yours was touched. A pair listed is only a 
 two files, they must be two different pictures. The other photo can also have been moved or renamed
 since.
 **What to do:** where both names show the same picture, take the first photo from `OLD_TIFFs\` (modes
-0/9), compress it again (modes 1-7), or bring it back from your backup (mode 8). Since 3.4.0-dev19 each
+0/9), compress it again (modes 1-7), or bring it back from your backup (mode 8, `copy-exif`). Since 3.4.0-dev19 each
 photo is read by its own name.
 
 ### Delete OLD_TIFFs deleted the photo when `OLD_TIFFs` led back to its own folder -- before 3.4.0-dev17
@@ -106,7 +111,8 @@ not the photos), and bring the missing photos back from your backup drive, or fr
 **What:** `compress --overwrite` in a copy mode, where the folder the copies go to is a LINK (a
 junction, a `subst` letter) to another folder of the same run: `--mode 2 --input-dir "A;B"
 --output-dir` a junction to `B`, or mode 1 where `A\ZIP` is a junction to `B`. A photo of `A`
-was written over the photo of the same name in `B`, `OK`, exit 0, and that one is in no file.
+was written over the photo of the same name in `B`, `OK`, exit 0, and that one is in no file --
+except that mode 2 with more than one worker can have copied it first: look for `<name>_v2.tif` in `B`.
 Measured on v3.3.0. Named without a link, the same folder was refused. The wizard never passes
 `--overwrite`: only a command somebody typed or put in a `.bat` can have done it.
 **Which files:** only a run with `--overwrite` in modes 1 to 7. In PowerShell, from the folder that
@@ -121,8 +127,9 @@ Tested on logs v3.3.0 wrote: the run that replaced a photo (listed) and a run wi
 folder you started `compress` from). For a run that is listed, look whether its output folder
 (`OutputDir:` in the line, or the `ZIP` folders) is a link to a folder of photos: in PowerShell, `Get-ChildItem "D:\Photos" -Recurse -Directory | Where-Object LinkType | Format-List
 FullName, Target`.
-**What to do:** export or scan the photo again, or take it from a backup. Since 3.4.0-dev17 the run
-refuses it: `ERROR (would replace another source file of this run - refused)`.
+**What to do:** in mode 2, open `<name>_v2.tif` in that folder first: it can hold the photo (or a
+second copy of the other one). Else export or scan it again, or take it from a backup. Since
+3.4.0-dev17 the run refuses it: `ERROR (would replace another source file of this run - refused)`.
 
 ### copy-exif `--overwrite` replaced another photo of the same run -- before 3.4.0-dev17
 
