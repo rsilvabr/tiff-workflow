@@ -949,6 +949,23 @@ def _land_own_output(route, dst_seen_as, name):
     return None
 
 
+def _folder_refusal(run, t, name):
+    """The ERROR line when the folder a file needs cannot be made, or None. Asked without making
+    anything (tw.output_folder_problem): OLD_TIFFs for modes 0/9, where the output lands, the
+    --staging-dir."""
+    keep_dir = (tw.join_path(os.path.dirname(t.src), "OLD_TIFFs") if run.opt["mode"] in (0, 9)
+                else None)      # t.keep_dir is not set in a dry run
+    problem = tw.output_folder_problem(keep_dir)
+    if problem:
+        return (f"ERROR (keep original) | {name} | could not create OLD_TIFFs ({problem}) - "
+                f"original untouched")
+    for folder in (os.path.dirname(t.final_dst), run.staging):
+        problem = tw.output_folder_problem(folder)
+        if problem:
+            return f"ERROR ({tw.CANNOT_CREATE_FOLDER}) | {name} | {problem}"
+    return None
+
+
 def process_job(run, t, load):
     """Compress one TIFF (`t`, a Job). Runs on a worker thread: it never logs or counts.
     Returns a JobResult.
@@ -1074,6 +1091,13 @@ def _compress_job(run, t, load, own):
             thumb_note = " [thumb replaced]"
 
     if opt["dry_run"]:
+        # what the real run would find only when it writes or lands (audit round 52, round 51's n5)
+        problem = _folder_refusal(run, t, name)
+        if problem:
+            return res(problem)
+        problem = tw.replace_problem(final_dst) if dst_seen else None
+        if problem:
+            return res(f"ERROR ({tw.CANNOT_REPLACE}: {problem}) | {name} | {final_dst}")
         what = f"{comp} -> ZIP"
         if recompress:
             what += ", recompress"
@@ -1163,6 +1187,11 @@ def _compress_job(run, t, load, own):
     # left an empty ZIP\ZIP\ for the files it then skipped (A-5); a folder that could not be
     # made -- a FILE named ZIP there -- was FATAL for the whole run (A-3). A staged file's
     # folder is made where it lands (_move_staged).
+    # Before anything is written (audit round 52, round 50's m4): mode 9 compressed the photo, then
+    # found that OLD_TIFFs cannot be made.
+    problem = _folder_refusal(run, t, name)
+    if problem:
+        return res(problem)
     if route.lands_on and route.how == ROUTE_EMPTY:
         failed = tw.make_output_folder(os.path.dirname(route.lands_on))
         if failed:
@@ -2213,10 +2242,7 @@ def _collect_files(run, mode, input_roots):
             seen_files.add(f.path.lower())
             # mode 2's own output folder inside the input (F-6): never input
             where = in_flat_output(f.dir) if in_flat_output is not None else None
-            if where == "unknown":
-                cannot_tell.append((root, f))
-                continue
-            if where is not None:
+            if where is not None and where != "unknown":
                 in_output[root] = in_output.get(root, 0) + 1
                 continue
             # this toolkit's own backups, in EVERY mode, relative to THIS root
@@ -2233,6 +2259,10 @@ def _collect_files(run, mode, input_roots):
             # --include-folders: only the folders of those names (the root's own name counts)
             if not tw.path_included(f.dir, root, run.include_names):
                 outside += 1
+                continue
+            # after the filters: a file they leave out is no ERROR (audit round 52, round 51's n1)
+            if where == "unknown":
+                cannot_tell.append((root, f))
                 continue
             f.input_root = root
             all_files.append(f)
@@ -2325,7 +2355,9 @@ def run_modes(run, bound):
 
     # A RELATIVE --output-dir is resolved ONCE, against the current folder: re-based on each
     # input root it scattered one flat output across A\out and B\out.
-    if opt["output_dir"] and not os.path.isabs(opt["output_dir"]):
+    # Normalised too when it is absolute (audit round 52, round 51's m1): the root typed with `/`,
+    # a trailing separator or `\\.` is the root, not "the same folder by another path".
+    if opt["output_dir"]:
         opt["output_dir"] = tw.full_path(opt["output_dir"])
 
     # a bad path in a ';' list still yields exit code 1
@@ -2466,7 +2498,7 @@ def _sweep_leftovers(run, tasks):
     swept = tw.sweep_leftovers([(t.final_dst, t.src) for t in tasks], run.run_id, dry)
     tw.report_swept(run.log, swept, dry)
     run.swept = swept
-    tw.report_temp_sweep(run.log, dry)
+    tw.report_temp_sweep(run.log, dry, {os.path.dirname(t.src) for t in tasks})
     if run.staging and not run.created_default_staging:
         tw.report_staged_leftovers(run.log, run.staging, run.run_id)
 

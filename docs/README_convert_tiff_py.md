@@ -79,6 +79,14 @@ new folder, and goes back to its default with a sentence (`... : the output fold
 3.4.0-dev17. A preset saved earlier runs as it was saved. The default `<input>\ZIP_flat` lies inside
 the input folder: the backend does not read it back as input (since 3.4.0-dev17).
 
+**Folders you type** (mode 2's output folder, the staging folder) are kept and shown as full paths
+(since 3.4.0-dev18): a relative one is taken from the folder the wizard was started in, once, so a
+preset writes to the same place whoever starts it. The output folder of Thumbnails is different: a
+relative one is a folder next to each TIFF, and stays as typed.
+
+**Exclude folders** and **Only folders named** take folder NAMES, separated by `;`. A path is said
+and not kept (`... takes folder NAMES, not paths ... not changed`).
+
 **Workers** are clamped to 1-64, the range the backends accept.
 
 Two rows exist only for compress (since v3.2):
@@ -205,6 +213,18 @@ When a compress run ends with `STRANDED: N original(s) still in OLD_TIFFs ...`, 
 whether to put them back and compress them now (it runs the same command again with
 `--restore-stranded`). It never asks on a preset, a scheduled run or a dry run -- there it prints
 what to do instead.
+
+### Photos with `[ ]` in their path
+
+ImageMagick reads `[ ]` and `{ }` in a path as a pattern: for `a[1].tif` it can open `a1.tif`.
+Restore, Delete OLD_TIFFs, Diagnose and the padded conversion therefore give it another name of the
+same file, a hard link, while they check a photo. Since 3.4.0-dev18 the link is on the photo's own
+drive, so nothing is copied: when the photos are on another drive than `%TEMP%` you may see a hidden
+folder `magick_alias_...` in that drive's root while the wizard works. It is removed when the wizard
+ends; one that a killed wizard left is removed by the next run. It holds no photo of its own, only
+second names. A drive that cannot hold a hard link (FAT, exFAT, some network shares) is said once
+(`NOTE: no hard link can be made on ...`): there each photo is copied to `%TEMP%` to be read and the
+copy deleted right after, as every version before did for every other drive.
 
 ### Delete OLD_TIFFs (option 6)
 
@@ -364,6 +384,9 @@ F:\2025\Tokyo\TIFF,F:\2025\Tokyo\ZIP_flat,2
 - Written as UTF-8 **with BOM** so Excel detects the encoding. A manifest re-saved
   by Excel in ANSI is refused, not guessed (paths drive a tool that can delete
   sources in mode 8).
+- A relative `Source` or `Destination` is read from the folder the CSV is in, as in jxl-photo, and
+  the run says how many rows have one (since 3.4.0-dev18; until then it was read from the folder the
+  wizard was started in). `..` refuses the whole manifest.
 - Rows starting with `#` are skipped. An empty `Destination` falls back to `Source`.
 - A **mode 2** row whose `Destination` is empty or is its `Source` (also by another path: a
   junction, a `subst` letter) refuses the whole manifest, with the row's number (`Manifest row 2

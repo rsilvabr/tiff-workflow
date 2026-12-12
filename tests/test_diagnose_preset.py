@@ -460,7 +460,8 @@ class TestBracketAliasesAreReleased:
         made = []
 
         def copy_not_link(src, dst):  # behave like G: -> C:, where linking fails
-            made.append(dst)
+            if str(dst).endswith(".alias"):     # not the trial link of a volume (round 52)
+                made.append(dst)
             raise OSError("cross-volume")
         monkeypatch.setattr(ct.os, "link", copy_not_link)
         return alias_dir, made

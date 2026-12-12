@@ -84,7 +84,7 @@ The defaults below are the `PARAMS` table at the top of `tiff_workflow/copy_exif
 | `--workers` | int | `16` | TIFFs processed at once (1-64). `1` = one at a time |
 | `--zip-level` | int | `7` | With `--compress-zip`: the Deflate level 1-9 (lower = faster, a little larger; the pixels are the same). Settings file: `zip_level` |
 | `--worker-memory-fraction` | double | `0.8` | Cap parallel workers so their ImageMagick compares fit in this share of the memory still free (0 = no cap; with `--workers 1` there is nothing to cap) |
-| `--dry-run` | switch | off | Show what would be copied, don't modify anything. No folder is created either, `--output-dir` included. A TIFF the real run would refuse because of its destination is the same ERROR here, exit 1 (since 3.4.0-dev17) |
+| `--dry-run` | switch | off | Show what would be copied, don't modify anything. No folder is created either, `--output-dir` included. A TIFF the real run would refuse because of its destination is the same ERROR here, exit 1 (since 3.4.0-dev17; since 3.4.0-dev18 also an `--output-dir` or staging folder that cannot be made because a file has its name and, with `--overwrite`, a folder with the TIFF's name there or a file another program holds open). What only a write can show, such as a missing permission, is not seen |
 | `--skip-if-tiff-has-exif` | switch | off | Skip TIFFs that already carry camera EXIF (an Exif IFD: exposure, aperture, dates). The basic tags every TIFF has -- size, resolution, orientation, and the Make/Model some converters write -- do not count. Before v2.7.1 they did, and the option skipped every TIFF |
 | `--compress-zip` | switch | off | Compress TIFF to ZIP after copying EXIF |
 | `--overwrite` | switch | off | Overwrite existing TIFFs |

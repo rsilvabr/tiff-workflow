@@ -402,6 +402,27 @@ def process_pair(run, p, write_dir, final_dir, load_factor):
         raise
 
 
+def _dry_refusal(run, p, final_dir):
+    """The ERROR line of a dry run for what the real run would find only when it writes or lands
+    (audit round 52, round 51's n5), or None: an output or staging folder that cannot be made;
+    with --overwrite, a folder at the destination or a file another program holds open."""
+    opt = run.opt
+    folders = [opt["output_dir"]]
+    if opt["compress_zip"]:
+        folders.append(opt["staging_dir"])
+    for folder in folders:
+        problem = tw.output_folder_problem(folder)
+        if problem:
+            return f"ERROR ({tw.CANNOT_CREATE_FOLDER}) | {p.tif_name} | {problem}"
+    if opt["overwrite"] and final_dir and \
+            final_dir.lower() != tw.full_path(os.path.dirname(p.tiff)).rstrip("\\/").lower():
+        dest = tw.join_path(final_dir, p.dest_name)
+        problem = tw.replace_problem(dest)
+        if problem:
+            return f"ERROR ({tw.CANNOT_REPLACE}: {problem}) | {p.tif_name} | {dest}"
+    return None
+
+
 def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
     """process_pair's work. `own`: the files of this pair that exist only while it works
     (process_pair removes them when this raises)."""
@@ -439,6 +460,9 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
         return PairResult(f"ERROR ({p.refused}) | {name} | {tw.join_path(final_dir, p.dest_name)}")
 
     if opt["dry_run"]:
+        refusal = _dry_refusal(run, p, final_dir)
+        if refusal:
+            return PairResult(refusal)
         zip_info = " + ZIP" if opt["compress_zip"] else ""
         return PairResult(f"DRY (EXIF{zip_info}) | {name} <= {jpeg_name}{raw_suffix}")
 
@@ -1098,7 +1122,7 @@ def run_main(argv, state):
         f"OutputDir: {opt['output_dir'] or '(overwrite in place)'} | "
         f"Staging: {opt['staging_dir'] or 'disabled'} | DryRun: {opt['dry_run']}")
 
-    tw.report_temp_sweep(log, opt["dry_run"])
+    tw.report_temp_sweep(log, opt["dry_run"], input_dirs)
     if opt["staging_dir"] and opt["compress_zip"]:
         tw.report_staged_leftovers(log, opt["staging_dir"], run.run_id)
 

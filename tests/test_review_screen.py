@@ -319,7 +319,7 @@ def test_the_screen_shows_hostile_names_as_they_are_on_rich(tmp_path, monkeypatc
     from rich.console import Console
     out = io.StringIO()
     lib = rg.make_tree(tmp_path)
-    seq = _Seq(["9", str(lib), _row_number("Exclude folders"), "[bold]x[/bold];a [/b]", "q"])
+    seq = _Seq(["9", str(lib), _row_number("Exclude folders"), "[bold]x;a [red]", "q"])
     rg._script(monkeypatch, ct, "rich", seq)
     monkeypatch.setattr(ct, "console", Console(file=out, force_terminal=False, color_system=None,
                                                width=300))
@@ -327,7 +327,7 @@ def test_the_screen_shows_hostile_names_as_they_are_on_rich(tmp_path, monkeypatc
     ct.run_free_compress(SimpleNamespace(config=ct.ToolConfig(), save_config=lambda: None))
     text = out.getvalue()
     assert "伊豆沼 [FINAL] 50% x" in text, text
-    assert "[bold]x[/bold];a [/b]" in text, text
+    assert "[bold]x;a [red]" in text, text
 
 
 def test_every_asked_option_is_a_row_or_asked_first():

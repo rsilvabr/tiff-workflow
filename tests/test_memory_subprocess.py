@@ -388,8 +388,11 @@ def test_compress_memory_estimate_reads_non_ascii_paths(tmp_path):
         "exit /b %ERRORLEVEL%",
     ]) + "\r\n").encode("cp850"))
 
+    # A console of its own: every magick.exe sets its console's output code page to 65001, and the
+    # suite's workers share one, so cmd could read this cp850 file as UTF-8 ("Sess?o" not found).
     result = subprocess.run(["cmd", "/c", str(cmd_file)], stdin=subprocess.DEVNULL,
-                            capture_output=True, timeout=300)
+                            capture_output=True, timeout=300,
+                            creationflags=subprocess.CREATE_NO_WINDOW)
     text = (result.stdout.decode("utf-8", "replace")
             + result.stderr.decode("utf-8", "replace"))
     for log in (tmp_path / "Logs" / "compress_tiff_zip").glob("*.log"):

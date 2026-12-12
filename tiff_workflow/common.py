@@ -3410,6 +3410,59 @@ def make_output_folder(path):
     return None
 
 
+def output_folder_problem(path):
+    """Why the folder `path` could not be made, asked WITHOUT making it: None, or a sentence -- a
+    FILE stands where it or one of its parents should be, or its drive is not there (audit round
+    52: a dry run said DRY, and mode 9 compressed the whole photo before it found out). What a
+    look cannot tell -- a permission -- is None: make_output_folder says it."""
+    if not path or not str(path).strip():
+        return None
+    here = full_path(path)
+    while True:
+        there = presence(here)
+        if there == "file":
+            return f"a file stands where a folder is needed: {here}"
+        if there != "absent":
+            return None
+        parent = os.path.dirname(here)
+        if parent == here:
+            return f"there is no {here}"
+        here = parent
+
+
+def replace_problem(path):
+    """Why the file at `path` could not be replaced by a rename now, for a DRY run with
+    --overwrite (audit round 52): None, or a sentence -- a folder has the name, or another
+    program holds the file open. Nothing is changed. A real run does not ask: it tries, and the
+    file may be free by then."""
+    there = presence(path)
+    if there == "other":
+        return "a folder has this name"
+    if there != "file" or os.name != "nt":
+        return None
+    try:
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateFileW.restype = wintypes.HANDLE
+        k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                                    wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD,
+                                    wintypes.HANDLE]
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        # DELETE access, what a replacing rename needs; every share mode; OPEN_EXISTING
+        handle = k32.CreateFileW(long_path(full_path(path)), 0x00010000, 0x7, None, 3, 0, None)
+        if handle is None or handle == wintypes.HANDLE(-1).value:
+            return ("it is open in another program"
+                    if ctypes.get_last_error() == 32 else None)     # ERROR_SHARING_VIOLATION
+        k32.CloseHandle(handle)
+    except (OSError, AttributeError, ValueError):
+        pass
+    return None
+
+
+#: The error line's reason of a dry run whose destination could not be replaced (replace_problem).
+CANNOT_REPLACE = "cannot replace the destination"
+
+
 def file_identity(path):
     """(size, write time in ns) of what is at `path` now, or None when it cannot be read: what a
     run SAW at a destination that --overwrite lets it replace (audit round 50, round 42's m1).
@@ -3965,30 +4018,69 @@ MAGICK_ALIAS_PREFIX = "magick_alias_"
 MAGICK_ALIAS_LOCK = ".in_use"
 
 
+def volume_root(path):
+    """The root folder of the VOLUME that holds `path` (which must exist), or None when it cannot
+    be told. The real path first: the root of a `subst` letter or of a junction is a folder of
+    photos, not the volume's."""
+    try:
+        real = os.path.realpath(str(path))
+        if os.name != "nt":
+            while not os.path.ismount(real):
+                real = os.path.dirname(real)
+            return real
+        buf = ctypes.create_unicode_buffer(32768)
+        if not ctypes.WinDLL("kernel32").GetVolumePathNameW(real, buf, len(buf)):
+            return None
+        return buf.value or None
+    except (OSError, AttributeError, ValueError):
+        return None
+
+
+def make_alias_folder(parent, hidden=False):
+    """A new folder for the wizard's magick aliases in `parent`, its lock file held open: (the
+    folder, the open lock). Raises OSError; nothing is left then. `hidden`: not shown in Explorer
+    (the folder in the root of a photo volume, audit round 52)."""
+    folder = tempfile.mkdtemp(prefix=MAGICK_ALIAS_PREFIX, dir=str(parent))
+    try:
+        if hidden and os.name == "nt":
+            ctypes.WinDLL("kernel32").SetFileAttributesW(folder, 0x2)
+        return folder, open(os.path.join(folder, MAGICK_ALIAS_LOCK), "wb")
+    except OSError:
+        try:
+            os.rmdir(folder)
+        except OSError:
+            pass
+        raise
+
+
 class AliasSweep(NamedTuple):
     files: int
     size: int
 
 
-def sweep_alias_folders():
-    """Remove the magick alias folders a wizard that was KILLED left in the temp folder (audit
+def sweep_alias_folders(folders=None):
+    """Remove the magick alias folders a wizard that was KILLED left in `folders` (the temp folder
+    when None; since audit round 52 also the root of a photo volume; audit
     round 49, round 45's m7: on another volume than the photos every alias is a whole copy of a
     TIFF, and nothing removed them). A folder whose lock file is held open is a live wizard's
     and is not touched; one without a lock (an older version's) only when every file in it is
-    older than LEFTOVER_MIN_AGE_S. Only regular files are removed; a hard link is only a name
+    older than LEFTOVER_MIN_AGE_S -- an EMPTY one only when the folder itself is: a wizard that
+    starts makes the folder first and its lock a moment later (audit round 52, round 49's m1).
+    Only regular files are removed; a hard link is only a name
     (its photo stays), and a read-only one is removed without clearing its attribute or kept.
     Windows only (the lock is the proof the owner ended). Never raises. -> AliasSweep(files
     removed, bytes freed by the copies among them)."""
     if os.name != "nt":
         return AliasSweep(0, 0)
-    folder = tempfile.gettempdir()
     files = size = 0
     now = time.time()
-    try:
-        with os.scandir(folder) as it:
-            dirs = [e for e in it if e.name.startswith(MAGICK_ALIAS_PREFIX)]
-    except OSError:
-        return AliasSweep(0, 0)
+    dirs = []
+    for folder in ([tempfile.gettempdir()] if folders is None else folders):
+        try:
+            with os.scandir(folder) as it:
+                dirs += [e for e in it if e.name.startswith(MAGICK_ALIAS_PREFIX)]
+        except OSError:
+            continue
     for d in dirs:
         try:
             if not d.is_dir(follow_symlinks=False) or entry_flags(d)[1]:
@@ -4006,6 +4098,8 @@ def sweep_alias_folders():
                 continue              # held open: a live wizard's
         else:
             try:
+                if not names and not _leftover_old_enough(d.stat(follow_symlinks=False), now):
+                    continue
                 if not all(e.is_file(follow_symlinks=False)
                            and _leftover_old_enough(e.stat(follow_symlinks=False), now)
                            for e in names):
@@ -4034,19 +4128,30 @@ def sweep_alias_folders():
     return AliasSweep(files, size)
 
 
-def report_temp_sweep(log, dry_run=False):
+def report_temp_sweep(log, dry_run=False, inputs=()):
     """The temp folder's sweep and its lines, for every backend (audit round 49, B-8: no line
     claims who left a file). tw_* temp files older than LEFTOVER_MIN_AGE_S, then the alias
-    folders of a wizard that ended (sweep_alias_folders). Nothing in a dry run."""
+    folders of a wizard that ended (sweep_alias_folders), in the temp folder and in the root of
+    each volume of `inputs` (audit round 52). Nothing in a dry run."""
     if dry_run:
         return
     folder = tempfile.gettempdir()
     n = sweep_temp_files()
     if n:
         log(f"Removed {n} old temp file(s) named tw_* from {folder}")
-    swept = sweep_alias_folders()
-    if swept.files:
-        log(f"Removed {swept.files} old ImageMagick alias file(s) of the wizard"
+    roots = {r.lower(): r for r in map(volume_root, inputs) if r}
+    for where in [folder] + list(roots.values()):
+        line = alias_sweep_line(where)
+        if line:
+            log(line)
+
+
+def alias_sweep_line(folder):
+    """sweep_alias_folders of one folder, and its line ("" when nothing was removed)."""
+    swept = sweep_alias_folders([folder])
+    if not swept.files:
+        return ""
+    return (f"Removed {swept.files} old ImageMagick alias file(s) of the wizard"
             + (f" ({swept.size / 1e9:.2f} GB)" if swept.size else "") + f" from {folder}")
 
 

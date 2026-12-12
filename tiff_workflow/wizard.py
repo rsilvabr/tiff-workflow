@@ -86,6 +86,7 @@ import os
 import platform
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -1407,9 +1408,19 @@ _magick_alias_scope = threading.local()
 # {alias: its source} of every alias alive: a read-only hard link shares its photo's attribute,
 # which tw.remove_alias_file puts back on the photo when it had to clear it (audit round 49).
 _magick_alias_sources: Dict[str, Optional[str]] = {}
-# The lock file the wizard holds open in its alias folder while it lives: tw.sweep_alias_folders
-# removes a folder only once that file can be deleted, i.e. once this wizard has ended.
-_magick_alias_lock_file = None
+# Every alias folder this wizard made, with the lock file it holds open in it while it lives:
+# tw.sweep_alias_folders removes a folder only once that file can be deleted, i.e. once this
+# wizard has ended.
+_magick_alias_folders: List[Tuple[Path, Any]] = []
+# {the root of a photo volume, lower case: the alias folder there; None = no hard link possible}
+_magick_alias_volumes: Dict[str, Optional[Path]] = {}
+# The volumes whose photos had to be COPIED to %TEMP%, said once each.
+_magick_alias_copy_said: set = set()
+
+
+#: The characters ImageMagick reads as a glob in an input spec that carries a '[n]' ('{a,b}' too:
+#: `a{1,2}.tif[0]` read `a1.tif`, measured in audit round 52), and what an alias name has instead.
+_GLOB_FREE = str.maketrans("[]{}", "()()")
 
 
 def _release_alias(alias: Path) -> None:
@@ -1420,33 +1431,108 @@ def _release_alias(alias: Path) -> None:
 
 
 def _remove_alias_folder() -> None:
-    """At exit: every alias still alive (made outside a scope), the lock, the folder."""
-    global _magick_alias_lock_file
+    """At exit: every alias still alive (made outside a scope), the locks, the folders."""
     for alias in list(_magick_alias_sources):
         _release_alias(Path(alias))
-    if _magick_alias_lock_file is not None:
+    while _magick_alias_folders:
+        _drop_alias_folder(*_magick_alias_folders.pop())
+
+
+def _drop_alias_folder(folder: Path, lock) -> None:
+    try:
+        lock.close()
+    except OSError:
+        pass
+    shutil.rmtree(str(folder), True)
+
+
+def _new_alias_folder(parent, hidden: bool = False) -> Path:
+    """A new alias folder in `parent`, removed at exit. The caller holds _magick_alias_lock."""
+    folder, lock = tw.make_alias_folder(parent, hidden)
+    if not _magick_alias_folders:
+        atexit.register(_remove_alias_folder)
+    _magick_alias_folders.append((Path(folder), lock))
+    return Path(folder)
+
+
+def _alias_folder_on_volume(root: str) -> Optional[Path]:
+    """This wizard's alias folder in the root of a photo volume (audit round 52, F4): hidden, with
+    a lock, swept like the one in %TEMP%. The root, because it is the one folder that is surely on
+    that volume and is not a folder of photos. None when the volume cannot hold it or a hard link
+    (tried once, on a file of the toolkit's own)."""
+    key = root.lower()
+    with _magick_alias_lock:
+        if key in _magick_alias_volumes:
+            return _magick_alias_volumes[key]
+        line = tw.alias_sweep_line(root)        # what a killed wizard left there
+        if line:
+            _say(line, "dim")
+        folder = None
         try:
-            _magick_alias_lock_file.close()
+            folder = _new_alias_folder(root, hidden=True)
+            probe, linked = folder / "probe", folder / "probe_link"
+            probe.write_bytes(b"")
+            os.link(probe, linked)
+            os.remove(linked)
+            os.remove(probe)
         except OSError:
-            pass
-        _magick_alias_lock_file = None
-    if _magick_alias_dir is not None:
-        shutil.rmtree(str(_magick_alias_dir), True)
+            if folder is not None:
+                _drop_alias_folder(*_magick_alias_folders.pop())
+                folder = None
+        _magick_alias_volumes[key] = folder
+        return folder
+
+
+def _link_alias(path: Path, name: str) -> Optional[Path]:
+    """A hard link of `path` called `name`: in %TEMP% when that is the photo's volume, else in the
+    alias folder of the photo's own volume. None when neither can be made."""
+    temp = _magick_alias_dir
+    if temp is not None and os.stat(path).st_dev == os.stat(temp).st_dev:
+        try:
+            os.link(path, temp / name)
+            return temp / name
+        except OSError:
+            pass        # a network name of this disk: the same volume, but no link across names
+    root = tw.volume_root(path)
+    folder = _alias_folder_on_volume(root) if root else None
+    if folder is None:
+        return None
+    try:
+        os.link(path, folder / name)
+        return folder / name
+    except OSError:
+        return None
+
+
+def _say_alias_copy(path: Path) -> None:
+    """Once per volume and run: its photos are copied to %TEMP% to be read."""
+    root = tw.volume_root(path) or path.anchor
+    with _magick_alias_lock:
+        if root.lower() in _magick_alias_copy_said:
+            return
+        _magick_alias_copy_said.add(root.lower())
+    _say(f"NOTE: no hard link can be made on {root}: each photo there with [ ] or {{ }} in its path is "
+         f"copied to {tempfile.gettempdir()} for ImageMagick to read, and the copy is deleted "
+         f"right after.", "yellow")
 
 
 def _bracket_free_alias(path: Path) -> Optional[Path]:
-    """Hard link (copy fallback) of `path` under a bracket-free name in %TEMP%.
+    """Hard link (copy fallback) of `path` under a bracket-free name, on the photo's own volume.
 
     Exists because no '[' escape works on Windows ImageMagick (see _magick_spec).
     Returns None on any failure -- callers fail closed. Inside a _scoped_magick_aliases
     function one alias per source is made and deleted when it returns; outside one,
     aliases are wiped at exit.
 
-    The hard link fails across volumes (a photo library on G:, %TEMP% on C:), and the
-    fallback is a FULL COPY of the TIFF: before the scope, a Diagnose over 5000 files
-    left ~3 copies of each in %TEMP% until the run ended -- 434 GB on 2026-10-17.
+    A hard link cannot cross volumes (a photo library on G:, %TEMP% on C:). Until audit round 52
+    (F4) the link was tried in %TEMP% only, and the fallback is a FULL COPY of the TIFF: every
+    photo read was written once to the SSD of %TEMP% (434 GB on 2026-10-17, when the copies also
+    stayed until the run ended). Now the link is made on the photo's volume (_link_alias), and
+    only a volume that cannot hold one (FAT, exFAT, some network shares) is copied, said once.
+    The alias does not end in .tif: a folder search never takes it for a photo, and ImageMagick
+    knows a TIFF by its first bytes.
     """
-    global _magick_alias_dir, _magick_alias_lock_file
+    global _magick_alias_dir
     try:
         if not path.is_file():
             return None
@@ -1456,19 +1542,19 @@ def _bracket_free_alias(path: Path) -> Optional[Path]:
             return scope[key]
         with _magick_alias_lock:
             if _magick_alias_dir is None:
-                _magick_alias_dir = Path(tempfile.mkdtemp(prefix=tw.MAGICK_ALIAS_PREFIX))
-                _magick_alias_lock_file = open(_magick_alias_dir / tw.MAGICK_ALIAS_LOCK, "wb")
-                atexit.register(_remove_alias_folder)
-        alias = _magick_alias_dir / (
-            f"{uuid.uuid4().hex}_{path.name.replace('[', '(').replace(']', ')')}")
-        try:
-            os.link(path, alias)
-            linked = True
-        except OSError:
-            shutil.copy2(path, alias)
-            linked = False
-            if tw.is_read_only(str(alias)):
-                os.chmod(alias, 0o666)      # this copy is ours: removable (round 45's m7)
+                _magick_alias_dir = _new_alias_folder(tempfile.gettempdir())
+        name = f"{uuid.uuid4().hex}_{path.name.translate(_GLOB_FREE)[:100]}.alias"
+        alias = _link_alias(path, name)
+        linked = alias is not None
+        if alias is None:
+            _say_alias_copy(path)
+            alias = _magick_alias_dir / name
+            # the bytes only: a copied read-only attribute made the copy undeletable (B-7)
+            try:
+                shutil.copyfile(path, alias)
+            except OSError:
+                tw.remove_alias_file(str(alias))
+                raise
         with _magick_alias_lock:
             _magick_alias_sources[str(alias)] = str(path) if linked else None
         if scope is not None:
@@ -1522,7 +1608,9 @@ def _magick_spec(path) -> str:
     on Windows ImageMagick (verified live on 7.1.2-27: `\\[` and `[[]` are treated
     literally and simply fail to open, and a `tiff:` prefix still globs), so a path
     containing brackets is routed through a bracket-free hard-link alias -- the only form
-    in which the literal file wins. If the alias cannot be made, a backslash-escaped name
+    in which the literal file wins. The long-path prefix does not help either: with a '[n]'
+    it read the twin everywhere the plain path did (measured in audit round 52). If the
+    alias cannot be made, the name of a file that does not exist
     is returned instead: magick cannot open it, so the caller's gate fails CLOSED rather
     than comparing the wrong file. The '[n]' selectors are appended by CALLERS after this
     returns and are never touched. OUTPUT specs never come here: an output does not exist
@@ -1531,12 +1619,10 @@ def _magick_spec(path) -> str:
     goes through tw.magick_path_spec ('%' only); magick writes a '[ ]' folder literally.
     """
     s = str(path)
-    if "[" in s or "]" in s:
+    if s.translate(_GLOB_FREE) != s:
         alias = _bracket_free_alias(Path(path))
-        if alias is not None:
-            s = str(alias)
-        else:
-            s = s.replace("[", "\\[").replace("]", "\\]")
+        s = (str(alias) if alias is not None
+             else f"no_alias_{uuid.uuid4().hex}_{Path(path).name.translate(_GLOB_FREE)}")
     return s.replace("%", "%%")
 
 
@@ -1746,7 +1832,56 @@ def _read_workers(text: str, cfg: "ConfigManager") -> int:
 
 def _staging_default(cfg: "ConfigManager") -> str:
     """The staging folder Enter keeps: the last one used, else the config's staging_dir."""
-    return cfg.config.last_staging or cfg.config.staging_dir or ""
+    return _absolute_folder(cfg.config.last_staging or cfg.config.staging_dir or "")
+
+
+def _absolute_folder(text: str) -> str:
+    """A folder answer as it is kept and shown: without the quotes of a pasted path, and ABSOLUTE
+    (audit round 52, F-2): as typed, a relative one went into the preset, and --run-preset from
+    the Task Scheduler wrote below System32. "" stays "". The Thumbnails output folder is not an
+    answer of this kind: relative, it is a folder next to each TIFF."""
+    text = text.strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in ("'", '"'):
+        text = text[1:-1]
+    return os.path.abspath(text) if text.strip() else ""
+
+
+def _folder_names_problem(key: str, text: str) -> str:
+    """Why the backend would refuse this "Exclude folders" / "Only folders named" answer, in its
+    own words (the first line); "" when it is fine (audit round 52, F-5)."""
+    try:
+        tw.parse_folder_names(text, "Exclude folders" if key == "exclude_folders"
+                              else "Only folders named", "")
+    except tw.UsageError as e:
+        return str(e).splitlines()[0]
+    return ""
+
+
+def _remembered_names(cfg: "ConfigManager", key: str) -> str:
+    """The folder names of the last run, offered again. One the backend would refuse (remembered
+    by an earlier version) is said and forgotten: it ended the wizard, or every run with exit 2."""
+    attr = "last_" + key
+    text = getattr(cfg.config, attr) or ""
+    problem = _folder_names_problem(key, text)
+    if problem:
+        _say(f"{problem} -- remembered from an earlier run, dropped.", "yellow")
+        setattr(cfg.config, attr, None)
+        return ""
+    return text
+
+
+def _ask_folder_names(cfg: "ConfigManager", key: str, question: str, none: str) -> str:
+    """The folder names of one option, asked again until the backend would take them; kept for
+    the next run."""
+    while True:
+        text = _review_names(_ask([(question, "cyan"),
+                                   f" (';'-separated folder names, '-' = {none})"],
+                                  _remembered_names(cfg, key) or "-", style=""))
+        problem = _folder_names_problem(key, text)
+        if not problem:
+            setattr(cfg.config, "last_" + key, text or None)
+            return text
+        _error(problem)
 
 
 def _read_staging(text: str, cfg: "ConfigManager") -> str:
@@ -1756,7 +1891,7 @@ def _read_staging(text: str, cfg: "ConfigManager") -> str:
     t = text.strip()
     if t.lower() in ("-", "none"):
         return ""
-    return t or _staging_default(cfg)
+    return _absolute_folder(t) or _staging_default(cfg)
 
 
 def step_basic_params(cfg: "ConfigManager", workflow: Dict) -> bool:
@@ -1800,28 +1935,13 @@ def step_basic_params(cfg: "ConfigManager", workflow: Dict) -> bool:
             _say(f"Invalid cap '{cap_str}', using {cap_default}", "yellow")
             workflow["cap_workers"] = cap_default
 
-    excl_default = cfg.config.last_exclude_folders or ""
-    excl = _ask([("Exclude folders?", "cyan"), " (';'-separated folder names, '-' = none)"],
-                excl_default or "-", style="")
-    if excl in ("-", "", "none"):
-        workflow["exclude_folders"] = ""
-        cfg.config.last_exclude_folders = None
-    else:
-        workflow["exclude_folders"] = excl
-        cfg.config.last_exclude_folders = excl
+    workflow["exclude_folders"] = _ask_folder_names(cfg, "exclude_folders", "Exclude folders?", "none")
 
     # compress only (v3.2): the opposite filter, e.g. TIFF16 -- only the TIFFs inside a folder
     # of one of those names. Offered again like the exclusion; '-' = every folder.
     if _supports_cap_workers(workflow):
-        incl_default = cfg.config.last_include_folders or ""
-        incl = _ask([("Only folders named?", "cyan"), " (';'-separated folder names, '-' = all)"],
-                    incl_default or "-", style="")
-        if incl in ("-", "", "none"):
-            workflow["include_folders"] = ""
-            cfg.config.last_include_folders = None
-        else:
-            workflow["include_folders"] = incl
-            cfg.config.last_include_folders = incl
+        workflow["include_folders"] = _ask_folder_names(cfg, "include_folders",
+                                                        "Only folders named?", "all")
 
     # The backends work on several files at once; --force-sequential turns that off.
     if _ask_yes_no("Force sequential? (override parallelism)", False, "yellow"):
@@ -2497,11 +2617,13 @@ def run_subprocess(cmd: List[str], timeout: Optional[int] = None,
         def _kill_tree():
             try:
                 if sys.platform == "win32":
-                    _run_captured(
-                        ["taskkill", "/F", "/T", "/PID", str(process.pid)],
-                        10,
-                    )
-                else:
+                    # taskkill shares this console: a Ctrl+C can end it before it did its work
+                    for _ in range(3):
+                        if process.poll() is not None or _run_captured(
+                                ["taskkill", "/F", "/T", "/PID", str(process.pid)],
+                                10).returncode == 0:
+                            break
+                if process.poll() is None:
                     process.kill()
             except Exception:
                 try:
@@ -2512,13 +2634,17 @@ def run_subprocess(cmd: List[str], timeout: Optional[int] = None,
         start_time = time.time()
 
         def _drain_lines():
-            with queue_lock:
-                pending = output_queue[:]
-                output_queue.clear()
-            for line in pending:
-                line = line.strip()
-                if not line:
-                    continue
+            # A line leaves the queue only once it is printed: a Ctrl+C in the middle of a print
+            # dropped the rest of the batch (audit round 52, round 43's m3). Only the lines that
+            # are there now: a backend that never stops talking must not keep the caller here.
+            for _ in range(len(output_queue)):
+                _print_line(output_queue[0])
+                with queue_lock:
+                    del output_queue[0]
+
+        def _print_line(line):
+            line = line.strip()
+            if line:
                 m = _STRANDED_LEFT_RE.search(line)
                 if m:
                     stranded_left[0] = int(m.group(1))
@@ -2528,13 +2654,21 @@ def run_subprocess(cmd: List[str], timeout: Optional[int] = None,
                                  "blue" if "DRY" in line else "")])
 
         def _kill_tree_firmly():
-            # a Ctrl+C pressed again while taskkill runs must not leave the backend running
-            for _ in range(3):
+            # A Ctrl+C pressed again must not leave the backend running: held while the tree is
+            # killed (audit round 52, round 43's m2: three of them gave up). signal.signal works
+            # in the main thread only; nothing else gets a Ctrl+C.
+            while True:
                 try:
-                    _kill_tree()
+                    main = threading.current_thread() is threading.main_thread()
+                    old = signal.signal(signal.SIGINT, signal.SIG_IGN) if main else None
+                    try:
+                        _kill_tree()
+                    finally:
+                        if old is not None:
+                            signal.signal(signal.SIGINT, old)
                     return
                 except KeyboardInterrupt:
-                    continue
+                    continue        # it landed before it was held: again
 
         def _wait_for_backend_stop():
             """Ctrl+C (audit round 43, E-2): the backend shares this console and got the same
@@ -2542,16 +2676,17 @@ def run_subprocess(cmd: List[str], timeout: Optional[int] = None,
             Killing it at once (taskkill /F, as until then) cut that clean-up short. Wait for it,
             printing what it says, for BACKEND_STOP_GRACE_S; a second Ctrl+C, or the grace
             passing, stops it and what it started by force."""
-            grace = BACKEND_STOP_GRACE_S
-            end = time.time() + grace
             try:
+                grace = BACKEND_STOP_GRACE_S
+                end = time.time() + grace
                 _say(f"Stopping: the backend is putting things back - Ctrl+C again to stop it "
                      f"now (it is stopped anyway after {grace} s).", "yellow")
                 while process.poll() is None:
                     _drain_lines()
                     if time.time() >= end:
-                        _say(f"The backend did not stop within {grace} s: stopped now.", "yellow")
+                        # killed first, then said: a Ctrl+C during the print left it running
                         _kill_tree_firmly()
+                        _say(f"The backend did not stop within {grace} s: stopped now.", "yellow")
                         return
                     time.sleep(0.05)
                 # its last lines: the reader may still be queueing them (polled -- a wait on
@@ -2561,8 +2696,8 @@ def run_subprocess(cmd: List[str], timeout: Optional[int] = None,
                     time.sleep(0.05)
                 _drain_lines()
             except KeyboardInterrupt:
-                _say("Stopped now.", "yellow")
                 _kill_tree_firmly()
+                _say("Stopped now.", "yellow")
 
         try:
             while True:
@@ -2623,7 +2758,9 @@ def _dirs_below(folder: Path) -> List[Path]:
     back to a folder on its own path, or when the system cannot tell: rglob walked an OLD_TIFFs
     that is a junction to the photo's own folder into itself down to the path limit, and one
     photo was compared 63 times (audit round 51, its checker's n4). A symbolic link is listed
-    and not entered, also as rglob does. A folder that cannot be listed is passed over."""
+    and not entered, also as rglob does. A folder that cannot be listed is passed over; a junction
+    the system cannot identify is not entered and SAID (audit round 52, round 51's n8: Restore
+    answered "No OLD_TIFFs folders found" over backups below one)."""
     found = []
     # (folder, the folders it was reached through, itself included, a junction among them)
     stack: List[Tuple[Path, Tuple[Path, ...], bool]] = [(Path(folder), (Path(folder),), False)]
@@ -2652,6 +2789,8 @@ def _dirs_below(folder: Path) -> List[Path]:
                     back = here is None or any(tw.disk_id(str(p)) == here for p in trail)
                 except OSError:
                     back = True
+                    _warn(f"Not searched: {path} is a link, and the system cannot tell where it "
+                          f"leads (a read failed). OLD_TIFFs folders below it are not in this list.")
                 if back:
                     continue
             stack.append((path, trail + (path,), through))
@@ -5343,8 +5482,14 @@ def load_manifest_entries(manifest_path) -> Optional[List[Tuple[str, str, Option
 
     Shared by the wizard and by "Repeat last workflow" so both get the same
     Mode/traversal guards -- mode 8 deletes sources, so a repeat must never
-    take a laxer path than the wizard did."""
+    take a laxer path than the wizard did.
+
+    A relative Source or Destination is read from the CSV's own folder, as jxl-photo's loader
+    does, and that is said (audit round 52, F-2; owner's answer Q17): it was read from the folder
+    the wizard was started in, System32 for a preset the Task Scheduler runs."""
     entries = []
+    csv_dir = tw.full_path(Path(manifest_path).parent)
+    anchored = 0
     stream = _open_manifest_for_read(manifest_path)
     if stream is None:
         _error(
@@ -5406,18 +5551,8 @@ def load_manifest_entries(manifest_path) -> Optional[List[Tuple[str, str, Option
                     if not 0 <= entry_mode <= 9:
                         _error(f"Mode out of range (0-9) in manifest: {entry_mode} (row: {source})")
                         return None
-                # ';' is legal in Windows folder names, but the backend splits
-                # --input-dir on ';', so one entry would arrive as two roots --
-                # and in mode 8 the wrong root gets its sources deleted.
-                if ';' in source or ';' in dest:
-                    _error(
-                        f"';' is not allowed in manifest paths: {source} -> {dest}\n"
-                        f"The backend splits folder lists on ';', so this path would be "
-                        f"processed as two different folders.")
-                    return None
-                # Validate paths to prevent directory traversal. Check
-                # path PARTS (not a substring match, which false-
-                # positives on legitimate names like "2024..final").
+                # Path PARTS are checked as TYPED, before the CSV's folder is put in front (not a
+                # substring match, which refuses names like "2024..final").
                 if '..' in Path(source).parts or '..' in Path(dest).parts:
                     # Refuse the whole manifest, do not skip the row.
                     # Skipping shrank the run silently: the summary
@@ -5427,7 +5562,26 @@ def load_manifest_entries(manifest_path) -> Optional[List[Tuple[str, str, Option
                     # Mode checks above.
                     _error(
                         f"Path traversal in manifest entry: {source} -> {dest}\n"
-                        f"Use absolute paths (or paths without '..') and run it again.")
+                        f"Use absolute paths, or paths relative to the CSV's folder, without '..', "
+                        f"and run it again.")
+                    return None
+                typed = (source, dest)
+                source, dest = (p if Path(p).is_absolute() else os.path.join(csv_dir, p)
+                                for p in typed)
+                if not (Path(source).is_absolute() and Path(dest).is_absolute()):
+                    # "D:photos": relative to whatever folder is the current one of D:
+                    _error(f"Manifest row {row_n}: {typed[0]} -> {typed[1]}: a path with a drive "
+                           f"letter needs the '\\' after it. Write the whole path.")
+                    return None
+                anchored += (source, dest) != typed
+                # ';' is legal in Windows folder names, but the backend splits
+                # --input-dir on ';', so one entry would arrive as two roots --
+                # and in mode 8 the wrong root gets its sources deleted.
+                if ';' in source or ';' in dest:
+                    _error(
+                        f"';' is not allowed in manifest paths: {source} -> {dest}\n"
+                        f"The backend splits folder lists on ';', so this path would be "
+                        f"processed as two different folders.")
                     return None
                 # Mode 2 into its own Source (audit round 51, F-3; owner's answer Q16): an empty
                 # Destination became the Source, and the run recompressed every TIFF of the root
@@ -5448,6 +5602,9 @@ def load_manifest_entries(manifest_path) -> Optional[List[Tuple[str, str, Option
     if not entries:
         _say("Manifest is empty or only has comments.", "yellow")
         return None
+    if anchored:
+        _say(f"NOTE: {anchored} row(s) of the manifest have a relative path, read from the "
+             f"manifest's own folder: {csv_dir}", "yellow")
 
     return entries
 
@@ -5657,10 +5814,17 @@ def build_manifest_entry_cmd(source: str, dest_path: str, mode: int,
 
 
 def _manifest_ready(entries: List[Tuple], workflow: Dict, unattended: bool, dry_run: bool) -> bool:
-    """The checks before a manifest runs: a note on Destinations a mode ignores; refusals for a
+    """The checks before a manifest runs: a note on Destinations a mode ignores; refusals for
+    Exclude folders the backend would refuse (a repeat or preset saved before round 52), a
     mode 2 whose Destination is its Source (round 51), Source folders that overlap (asked, never
     unattended), outputs that collide, a Source that is missing, and mode 8 without its
     confirmation. False = do not run (said why)."""
+    for key in ("exclude_folders", "include_folders"):
+        problem = _folder_names_problem(key, workflow.get(key) or "")
+        if problem:
+            _error(f"The manifest cannot run: {problem}")
+            return False
+
     # The Destination column is only honored by mode 2 -- every other mode
     # computes its own output location from the backend's rules.
     ignored_dests = [(s, d, m) for s, d, m in entries
@@ -6084,10 +6248,9 @@ def _review_defaults(cfg: "ConfigManager", workflow: Dict, folder: Path) -> Dict
                        else (False, "script"))
     out["recompress_zip"] = (False, "script")
     out["cap_workers"] = backend(comp, "cap_workers")
-    out["exclude_folders"] = (c.last_exclude_folders or "",
-                              "last run" if c.last_exclude_folders else "-")
-    out["include_folders"] = (c.last_include_folders or "",
-                              "last run" if c.last_include_folders else "-")
+    for key in ("exclude_folders", "include_folders"):
+        names = _remembered_names(cfg, key)
+        out[key] = (names, "last run" if names else "-")
     out["force_sequential"] = (False, "-")
     out["generate_thumbnail"] = (False, "-")
     out["skip_compressed_with_thumb"] = (False, "-")
@@ -6110,20 +6273,18 @@ _REVIEW_UNSET_UNTIL_EDITED = ("thumb_size", "thumb_quality", "thumb_format")
 
 def _review_init(cfg: "ConfigManager", workflow: Dict, folder: Path, edited: set) -> None:
     """Fill what the rows show: an edited row keeps its answer (b comes back here with the
-    answers kept), every other row takes its default again. A row its `when` hides takes its key away, an edit of it too: mode 2's
-    output folder must not reach mode 9 after a b. The thumbnail size, quality and format of
+    answers kept), every other row takes its default again. A key no row of the screen shows is taken
+    away, an edit of it too: mode 2's output folder must not reach mode 9 after a b, nor the
+    Exclude folders of Thumbnails its Remove (audit round 52, F-4). The thumbnail size, quality and format of
     Compress are set only when edited (the backend's own setting otherwise, as "Configure? No"
     did)."""
     defaults = _review_defaults(cfg, workflow, folder)
     task = _review_task(workflow)
-    shown = {r.key for r in _review_rows(workflow)}
-    for row in _REVIEW_ROWS:
-        if task not in row.tasks:
-            continue
-        if row.key not in shown:
-            workflow.pop(row.key, None)
-            edited.discard(row.key)
-            continue
+    rows = _review_rows(workflow)
+    for key in {r.key for r in _REVIEW_ROWS} - {r.key for r in rows}:
+        workflow.pop(key, None)
+        edited.discard(key)
+    for row in rows:
         if row.key in edited or row.key in _REVIEW_UNSET_UNTIL_EDITED:
             continue
         # not edited: the default as it is NOW (b to another folder moves mode 2's ZIP_flat
@@ -6203,9 +6364,14 @@ def _review_edit(cfg: "ConfigManager", workflow: Dict, row: ReviewRow, value) ->
         workflow[row.key] = clamped
         return True
     if ed == "names":
-        workflow[row.key] = _review_names(
+        names = _review_names(
             _ask([(row.label + "?", "cyan"), " (';'-separated folder names, '-' = none)"],
                  value or "-", style=""))
+        problem = _folder_names_problem(row.key, names)
+        if problem:
+            _say(f"{problem}: not changed.", "yellow")
+            return False
+        workflow[row.key] = names
         return True
     if ed in ("flat_output", "output_dir"):
         text = _ask(row.label, value or "")
@@ -6215,6 +6381,7 @@ def _review_edit(cfg: "ConfigManager", workflow: Dict, row: ReviewRow, value) ->
             _error(f"Output path contains ';' which is not supported: {text}")
             return False
         if ed == "flat_output":
+            text = _absolute_folder(text)
             # v3.3 (review): mode 2 into its own input folder would recompress every TIFF in
             # place with no backup. The screen does not offer it -- not changed, said.
             why = _mode2_pair_refusal(workflow.get("input_dir", ""), text)
@@ -7237,11 +7404,9 @@ def main(argv: Optional[List[str]] = None) -> None:
     if not args.dry_run:
         # the alias folders of a wizard that was killed (round 45's m7): on another volume
         # than the photos each alias is a whole copy of a TIFF
-        swept = tw.sweep_alias_folders()
-        if swept.files:
-            print(f"Removed {swept.files} old ImageMagick alias file(s) of the wizard"
-                  + (f" ({swept.size / 1e9:.2f} GB)" if swept.size else "")
-                  + f" from {tempfile.gettempdir()}")
+        line = tw.alias_sweep_line(tempfile.gettempdir())
+        if line:
+            print(line)
 
     if args.run_preset:
         presets = cfg.config.presets or {}

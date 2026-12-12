@@ -399,9 +399,13 @@ starts it.
   suffix** (`magick_path_spec`: `%%`); a plain input must stay unescaped.
 - **magick globs `[ ]` in a spec that carries a `[n]` selector**, and a glob
   match wins over the literal file (`foo[1].tif[0]` reads `foo1.tif` when both
-  exist; no escape works on Windows). The wizard routes such paths through a
-  bracket-free hard-link alias (`_magick_spec`, released per file: across
-  drives the alias is a full COPY). A read-only TIFF's alias is read-only too (a hard link
+  exist; no escape works on Windows, and neither does the `\\?\` prefix: it read the twin
+  wherever the plain path did, round 52). `{a,b}` globs the same way. The wizard routes such
+  paths through a hard-link alias without those characters (`_magick_spec`, released per file) on
+  the photo's OWN volume (round 52, F4: until then every photo on another drive than %TEMP% was
+  copied whole to it): in %TEMP% on the same volume, else in a hidden `magick_alias_*` folder in
+  the volume's root (`tw.volume_root`); the full COPY is left for a volume that cannot hard-link,
+  said once. An alias never ends in `.tif`. A read-only TIFF's alias is read-only too (a hard link
   shares the FILE's attribute): `tw.remove_alias_file` deletes it without clearing the attribute
   (`tw.delete_ignoring_read_only`), else clears it and puts it back on the photo; a killed
   wizard's alias folder is removed by the next run once its lock file (held open while the

@@ -12,6 +12,103 @@ This document tracks critical and significant bug fixes applied to the TIFF Work
 > that way now. Rounds 8-14 shipped after v2.2 and make up **v2.3**. Rounds 15-16 make up **v2.4**,
 > rounds 17-22 **v2.5**.
 
+## v3.4.0-dev18 - Audit round 52: the wizard's aliases, relative folders, exclude folders
+
+The twelfth round of the fixes for the audit of 2026-12-10, from the plan
+`261211_Fable_plan_audit-fixes.md`, round 52 (B-7's rest, F-2, F-4, F-5), with the padded design's
+F4 and what the checkers of rounds 43, 49, 50 and 51 left for it. Every new test that is not a
+guard fails on dev17 (`tests/test_audit_round52.py`).
+
+### MEDIUM - every photo with `[ ]` in its path was copied whole to %TEMP% to be read (F4, B-7)
+**Issue:** ImageMagick reads `[ ]` as a glob once a page selector `[n]` follows the path, and a glob
+match wins over the file of that name. The wizard gives it an alias: a hard link in `%TEMP%`. A
+hard link cannot cross volumes, so with the photos on another drive than `%TEMP%` each one was
+COPIED, once per gate: Delete OLD_TIFFs, Restore's twin, Diagnose, the padded conversion. Four real
+scans through Delete OLD_TIFFs wrote 495 MB to the SSD of `%TEMP%`, and 92 % of the owner's library
+has `[ ]` in its paths.
+- **Measured, rejected:** the `\\?\` prefix instead of an alias. With a page selector it reads the
+  glob twin wherever the plain path does (`a[1].tif` with `a1.tif` next to it; `0014 [FINAL].tif`
+  with `0014 F.tif`; 18 names, the twin there, gone, and the file itself gone): the `?` of the
+  prefix does not turn the glob off. These reads decide whether a backup is deleted.
+- **Fix:** the hard link is made on the photo's own volume: in `%TEMP%` when that is the same one,
+  else in a folder of its own in the volume's ROOT (`tw.volume_root`: of the real path, so never the
+  root of a `subst` letter, which is a folder of photos). The folder is hidden, has the same lock
+  file as the one in `%TEMP%`, goes when the wizard ends, and what a killed wizard left is swept by
+  the next wizard that reads a photo of that volume and by every backend run whose input is there.
+  An alias does not end in `.tif` any more: no folder search (this toolkit's, jxl-photo's) takes it
+  for a photo; ImageMagick knows a TIFF by its first bytes.
+- A volume that cannot hold a hard link (tried once, on an empty file of the toolkit's own) keeps
+  the copy, said once per volume and run. The copy has the bytes only, no read-only attribute (B-7;
+  round 49 had fixed the delete of a read-only alias and the sweep of a dead wizard's folder).
+- **`{ }` too:** `a{1,2}.tif[0]` read `a1.tif`. Such a name gets an alias as well; without one the
+  wizard now gives magick a name that does not exist (it was the path with `\[`).
+- **To know:** a hard link is a second name of the SAME file. Where the system cannot delete a
+  read-only link without clearing its attribute (before Windows 10 1809, or not NTFS), the attribute
+  of the PHOTO is cleared and set back for an instant (`tw.remove_alias_file`, since round 49).
+- **Files:** `tiff_workflow/wizard.py`, `tiff_workflow/common.py`, `tiff_workflow/compress_tiff_zip.py`,
+  `tiff_workflow/copy_exif_to_tiff.py`.
+
+### MEDIUM - a relative output or staging folder was saved as typed (F-2)
+**Issue:** `flat_out` typed as mode 2's Output folder went into the preset as `--output-dir
+flat_out`, next to an absolute `--input-dir`; the backend resolves it against the folder it is
+started in, which for `--run-preset` in the Task Scheduler is System32.
+- **Fix:** `_absolute_folder` at the answer (the row then shows the full path), for mode 2's output
+  and for the Staging answer of both screens, a remembered relative one included. The Thumbnails
+  output folder is relative on purpose and stays as typed.
+- **A manifest** had the same hole: a relative Source or Destination was read from the folder the
+  wizard was started in. It is read from the CSV's own folder, as jxl-photo's loader does (owner's
+  answer Q17), with one line saying how many rows; `..` is refused as typed, `D:photos` (a drive
+  letter without the `\`) too, and the mode-2 and `;` checks see the whole path.
+- **Files:** `tiff_workflow/wizard.py`.
+
+### MEDIUM - a path as "Exclude folders" ended the wizard (F-5)
+**Issue:** the answer was taken as it was. On a manifest run `_manifest_ready` let `tw.UsageError`
+through: a traceback, after the value had been saved as the last run's, so Repeat ended the same
+way and every later run was refused by the backend (exit 2).
+- **Fix:** the backend's own check (`tw.parse_folder_names`) at the answer, also for "Only folders
+  named": the review row says why and is not changed, the manifest's question is asked again. A bad
+  remembered value is said and dropped. `_manifest_ready` refuses a saved one with the sentence.
+- **Files:** `tiff_workflow/wizard.py`.
+
+### LOW - Thumbnails Remove got an option its screen does not show (F-4)
+**Issue:** `_review_init` looked only at the rows of the CURRENT task: Create's Exclude folders
+stayed in the workflow after `b` and Remove, and `--exclude-folders` was in the command line.
+- **Fix:** every key no shown row has is taken away, an edit of it too (Create's size and quality
+  after a visit to Remove are the defaults again).
+- **Files:** `tiff_workflow/wizard.py`.
+
+### LOW - Ctrl+C while the backend is stopped (round 43's m2, m3)
+**Issue:** the wizard printed "Stopped now." and killed after: a Ctrl+C in that print left the
+backend running; so did three of them during the kill. A Ctrl+C in the print of a backend line
+dropped the rest of that batch from the screen.
+- **Fix:** the kill comes first, with Ctrl+C ignored until it is done; `taskkill` shares the console
+  and can be stopped by the same Ctrl+C, so it is tried again and then the process is ended directly.
+  A line leaves the queue only once it is printed.
+- **Files:** `tiff_workflow/wizard.py`.
+
+### LOW - what cannot land is found before the work (round 50's m4, round 51's n5)
+**Issue:** with a FILE named `OLD_TIFFs`, modes 0/9 compressed each photo and then refused to land
+it. A dry run said DRY, exit 0, for an output folder that cannot be made, and with `--overwrite` for
+an output whose name a folder has or that another program holds open; the real run ends in an ERROR.
+- **Fix:** `tw.output_folder_problem` looks (a file where the folder or one of its parents should
+  be; a drive that is not there) without making anything: asked before the write and in the dry run.
+  `tw.replace_problem`, dry run only: the real run tries, and the file may be free by then. A folder
+  that is refused for a PERMISSION is still found only by the real run.
+- **Files:** `tiff_workflow/common.py`, `tiff_workflow/compress_tiff_zip.py`,
+  `tiff_workflow/copy_exif_to_tiff.py`.
+
+### LOW - the rest
+- Round 49's m1: an empty alias folder without a lock is swept only when it is old itself: another
+  run removed a new wizard's folder between its making and its lock, and every `[ ]` path then
+  failed closed until the wizard was restarted.
+- Round 51's m1: compress normalises `--output-dir` once (`tw.full_path`), as copy-exif does: the
+  input folder typed `E:/roll/` or `E:\roll\.` is the input folder, with its WARN.
+- Round 51's n1: mode 2 says "cannot tell whether its folder is the output folder" only of a file
+  that the other filters would have read.
+- Round 51's n8: a junction the system cannot identify is not entered and is named (`Not searched:
+  ...`); Restore answered `No OLD_TIFFs folders found` over the backups below one.
+- **Files:** `tiff_workflow/common.py`, `tiff_workflow/compress_tiff_zip.py`, `tiff_workflow/wizard.py`.
+
 ## v3.4.0-dev17 - Audit round 51: mode 2 -- the output is, or is inside, the input
 
 The eleventh round of the fixes for the audit of 2026-12-10, from the plan

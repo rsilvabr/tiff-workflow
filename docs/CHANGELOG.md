@@ -10,6 +10,30 @@ the [GitHub Releases page](https://github.com/rsilvabr/tiff-workflow/releases).
 
 ---
 
+## v3.4.0-dev18
+
+Development version, not published (tag only). Audit round 52: the wizard's aliases, relative folders, exclude folders.
+
+- **No photo is copied to %TEMP% just to be read**: Delete OLD_TIFFs, Restore, Diagnose and the padded conversion wrote a whole copy of every TIFF with `[ ]` in its path to %TEMP% (C:) when the photos are on another drive -- ImageMagick cannot read such a name with a page number. The stand-in is now a hard link on the photo's own drive, in a hidden `magick_alias_*` folder in the drive's root, gone when the wizard ends. Four real scans through Delete OLD_TIFFs: 495 MB written to %TEMP% before, none now. A drive that cannot hold a hard link (FAT, exFAT, some network shares) keeps the copy, and the wizard says so once
+- **A TIFF named `a{1,2}.tif` next to `a1.tif` is read as itself** by those four: ImageMagick takes `{ }` for a pattern too
+- **The Output folder (mode 2) and the Staging folder typed on the review screen are kept as full paths**: a relative one was saved in the preset as typed, and the same preset started by the Task Scheduler wrote below `C:\Windows\System32`. (The Thumbnails output folder stays relative: there it is a folder next to each TIFF)
+- **A relative Source or Destination in a manifest is read from the manifest's own folder**, as in jxl-photo, and the run says so; it was read from the folder the wizard was started in. `..` is refused, as before
+- **A path typed as "Exclude folders" or "Only folders named" is refused at the answer**: it was remembered, ended the wizard with a traceback on a manifest run, and failed every later run. One remembered by an earlier version is said and dropped; a manifest saved with one is refused with the reason
+- **Thumbnails: Remove no longer gets the Exclude folders of an earlier Create** (`b` and then Remove): the command line carried an option the screen did not show
+- **Ctrl+C**: the backend is stopped first and the sentence printed after, with Ctrl+C held meanwhile (a third Ctrl+C at the wrong moment left it running); a Ctrl+C during a print no longer drops the backend's next lines from the screen
+- **compress and copy-exif `--dry-run`** say the ERROR of the real run, exit 1, where the output folder (or `OLD_TIFFs`, or the staging folder) cannot be made because a file has its name, and, with `--overwrite`, where a folder has the output's name or another program holds that file open
+- **Modes 0/9 look for a file named `OLD_TIFFs` before they compress**, not after
+- **Mode 2**: `--output-dir` is the input folder however it is typed (`E:/roll/`, `E:\roll\.`): those spellings were refused since 3.4.0-dev17. A file that `--exclude-folders` leaves out, or a backup, is never an ERROR because its folder cannot be compared with the output folder
+- Delete and Restore OLD_TIFFs say which linked folder they did not search, when the system cannot tell where the link leads
+
+For the release notes ("changed behaviour"):
+- The wizard makes a hidden `magick_alias_*` folder in the root of the photos' drive while it checks photos with `[ ]` in their path, and removes it at the end
+- A relative Source or Destination in a manifest CSV is read from the CSV's own folder; until 3.4.0-dev17 it was read from the folder the wizard was started in
+- A preset saved from the review screen holds full paths for the output and staging folders
+- `--dry-run` ends with exit 1 when an output folder cannot be made or an existing output could not be replaced
+
+---
+
 ## v3.4.0-dev17
 
 Development version, not published (tag only). Audit round 51: mode 2 -- the output is, or is inside, the input.

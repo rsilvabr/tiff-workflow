@@ -154,7 +154,9 @@ def test_a_read_only_hard_link_alias_is_removed_and_its_photo_stays_read_only(tm
 @need_tools
 @pytest.mark.skipif(not SECOND_VOLUME, reason="TW_SECOND_VOLUME (a folder on another volume) not set")
 def test_a_read_only_alias_copied_to_another_volume_is_removed(tmp_path, monkeypatch):
-    """Across volumes the alias is a whole copy, read-only like its photo: dev14 left it."""
+    """On a volume without hard links the alias is a whole copy, read-only like its photo: dev14
+    left it. (Since round 52 only there: across volumes the link is made on the photo's own.)"""
+    monkeypatch.setattr(ct, "_alias_folder_on_volume", lambda root: None, raising=False)
     alias_dir = Path(SECOND_VOLUME) / f"r49_alias_{os.getpid()}_{tmp_path.name}"
     if os.path.splitdrive(str(alias_dir))[0].lower() == os.path.splitdrive(str(tmp_path))[0].lower():
         pytest.skip("TW_SECOND_VOLUME is on the volume of the test folders")

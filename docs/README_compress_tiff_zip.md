@@ -71,7 +71,7 @@ The defaults below are the `PARAMS` table at the top of `tiff_workflow/compress_
 | `--workers` | int | `8` | Files processed at once (1-64) |
 | `--cap-workers` | int | `0` | Clamp parallel workers to this value (0 = no cap). Independent of safe mode |
 | `--worker-memory-fraction` | double | `0.8` | Cap parallel workers so their ImageMagick processes fit in this share of the memory still free (0 = no cap) |
-| `--dry-run` | switch | off | Show what would be compressed, don't write anything |
+| `--dry-run` | switch | off | Show what would be compressed, don't write anything. An output folder, `OLD_TIFFs` or staging folder that cannot be made because a file has its name is the real run's ERROR here too, exit 1; so is, with `--overwrite`, an output whose name a folder has or that another program holds open (since 3.4.0-dev18) |
 | `--safe-mode` / `--no-safe-mode` | yes/no | on | Skip multi-page TIFFs (scanner IR, Photoshop layers). Does NOT cap workers |
 | `--skip-lzw-as-compressed` / `--no-skip-lzw-as-compressed` | yes/no | off | Treat LZW as already compressed (skip re-compression) |
 | `--recompress-zip` | switch | off | Also rewrite TIFFs that are already ZIP **without a predictor** (Capture One's exports), keeping a file only when it comes out smaller. See [Recompressing ZIP TIFFs](#recompressing-zip-tiffs-without-a-predictor---recompress-zip) |
