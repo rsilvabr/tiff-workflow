@@ -3001,6 +3001,7 @@ def run_undo_old_tiffs(cfg: "ConfigManager") -> bool:
     aside = 0
     differs = 0         # kept: the file in the place is not this backup's copy (B-2)
     claimed = 0         # kept: a base backup and its timestamped namesake (B-5)
+    wrong_copies = 0    # kept: the backup is a file ImageMagick writes wrong (round 55)
 
     def _try_move(src: Path, dest: Path, label: str, judged=None) -> bool:
         """
@@ -3049,7 +3050,7 @@ def run_undo_old_tiffs(cfg: "ConfigManager") -> bool:
         pixels, a value changed, data the backup has not, a loss AND an edit (audit round 44,
         fix pass B-1), a read that failed -- KEPT. A pair that changed while it was compared is
         kept too, and so is one that changes before the rename (_try_move's `judged`)."""
-        nonlocal differs, skipped
+        nonlocal differs, skipped, wrong_copies
         one_file = _same_as_copy(src, dest)
         if one_file:        # nothing to put back: the gate would compare the file with itself
             skipped += 1
@@ -3068,6 +3069,10 @@ def run_undo_old_tiffs(cfg: "ConfigManager") -> bool:
             label = None
         if label and (None in before or (_size_and_time(src), _size_and_time(dest)) != before):
             label, detail = None, "it changed while it was compared"
+        if label is None and isinstance(detail, _WrongCopy):
+            wrong_copies += 1
+            _say(f"  KEPT (both files; {detail}): {dest.name}", "yellow")
+            return None, None
         if label is None:
             differs += 1
             if _lost_something(detail):
@@ -3075,9 +3080,11 @@ def run_undo_old_tiffs(cfg: "ConfigManager") -> bool:
                 lost = [s for s in detail.differences if _is_loss(s)]
                 edits = [s for s in detail.differences if not _is_loss(s)]
                 more = f"; +{len(edits) - 1} more" if len(edits) > 1 else ""
-                # an unreadable half is no edit (audit round 53, round 44's n2)
-                unread = edits[0].startswith(_UNREADABLE)
-                also = "the rest could not be checked" if unread else "was also edited"
+                # what could not be read or judged is no edit (audit round 53, round 44's n2;
+                # round 55): an edit that was seen is named first
+                edits.sort(key=_is_unchecked)
+                also = ("the rest could not be checked" if _is_unchecked(edits[0])
+                        else "was also edited")
                 why = (f"its copy lost {_what_was_lost(detail)} ({lost[0]}) but {also} "
                        f"({edits[0]}{more}): compare the two")
                 _say(f"  KEPT ({why}): {dest.name}", "yellow")
@@ -3160,6 +3167,8 @@ def run_undo_old_tiffs(cfg: "ConfigManager") -> bool:
         parts.append(f"skipped {skipped}")
     if differs > 0:
         parts.append(f"kept {differs} that differ from their backup")
+    if wrong_copies > 0:
+        parts.append(f"kept {wrong_copies} with a copy that cannot be trusted")
     if claimed > 0:
         parts.append(f"kept {claimed} that share a name with another backup")
     if failed > 0:
@@ -3171,6 +3180,11 @@ def run_undo_old_tiffs(cfg: "ConfigManager") -> bool:
         _say(f"{differs} file(s) in the parent folder are not the compressed copy of their "
              f"backup (edited after it was written?): both are kept -- compare the two and "
              f"keep the one you want.", "yellow")
+    if wrong_copies:
+        _say(f"{wrong_copies} file(s) in the parent folder are copies of a kind of TIFF that "
+             f"ImageMagick writes wrong: each can be a negative, hold no picture at all, or "
+             f"differ in some values. Both files are kept. Open the two; where the one in "
+             f"OLD_TIFFs is right, move it back by hand (docs/known_issues.md).", "yellow")
     if claimed:
         _say(f"{claimed} backup(s) are a photo's backup and its timestamped namesake (it was "
              f"compressed twice): both are kept in OLD_TIFFs -- move the right one by hand.",
@@ -3447,11 +3461,6 @@ _FORMAT_NAMES = {"2": "signed-integer", "3": "floating-point", "4": "undefined-f
 _COLOUR_NAMES = {"3": "palette", "8": "CIELab", "9": "ICCLab", "10": "ITULab"}
 
 
-class _WrittenWrong(str):
-    """A reason of _unproven_page: what ImageMagick writes is wrong, and no compare that reads
-    through ImageMagick can see it (the checker's B2 and B3 of audit round 54)."""
-
-
 def _unproven_page(path: Path, layout: List[Dict]) -> str:
     """"" when the pixel compares above can judge every page of `layout` (_tiff_sample_layout of
     `path`), else the first page they cannot, as "page N holds ...". A closed list, each kind
@@ -3461,15 +3470,9 @@ def _unproven_page(path: Path, layout: List[Dict]) -> str:
     associated alpha that is not opaque (magick divides the colour by it on reading); Lab, YCbCr
     and any other colour model at 16 bits; any other depth.
 
-    Not judged either, at any depth, two kinds of gray page which magick reads or writes wrong,
-    the same way on both sides of every compare (_WrittenWrong):
-    - with an extra sample and stored one channel after the other (PlanarConfiguration 2; the
-      checker's B3): each channel overwrites the one before, and the last one, an alpha, is
-      written as the picture;
-    - MinIsWhite with an extra sample (B2), or marked PlanarConfiguration 2 even with one sample
-      (found in the second fix pass): magick writes MinIsBlack, and turns the values around
-      only where the page has one sample and is not planar: the picture comes out as its
-      negative."""
+    Not judged either, at any depth, a page ImageMagick writes wrong, the same way on both sides
+    of every compare: tw.written_wrong, the one question of every writer (audit round 55; the
+    checker's B2 and B3 of round 54). Its answer is a tw.WrittenWrong."""
     for i, page in enumerate(layout):
         fmt, bits = str(page.get("fmt", "1")), str(page["bits"]).split()
         if fmt != "1":
@@ -3482,38 +3485,31 @@ def _unproven_page(path: Path, layout: List[Dict]) -> str:
         if page["cls"] not in ("gray", "rgb", "5"):
             return f"page {i} holds 16-bit {_COLOUR_NAMES.get(page['cls'], 'Photometric ' + page['cls'])} samples"
     try:
-        structure = tw.tiffraw.read_structure(str(path))
-        for i, raw in enumerate(structure.pages):
-            if not raw.tags.get(262) or i >= len(layout):
-                continue
-            photometric = tw.tiffraw.numbers(raw.tags[262], structure.byteorder)
+        wrong = tw.written_wrong(str(path))
+        if wrong:
+            return wrong
+        for i, tags in enumerate(tw.tiffraw.page_numbers(str(path), (262,))[:len(layout)]):
             # the layout calls YCbCr "rgb" (magick writes it as RGB): not its own samples
-            if photometric == [6] and _is_16bit_page(layout[i]):
+            if tags.get(262) == [6] and _is_16bit_page(layout[i]):
                 return f"page {i} holds 16-bit YCbCr samples"
-            if photometric not in ([0], [1]):
-                continue
-            extra = _has_extra_samples(layout[i])
-            planar = bool(raw.tags.get(284)) and (
-                tw.tiffraw.numbers(raw.tags[284], structure.byteorder) == [2])
-            if planar and extra:
-                return _WrittenWrong(
-                    f"page {i} is gray with an alpha or another extra channel, stored one channel "
-                    f"after the other (PlanarConfiguration 2): ImageMagick writes only the last "
-                    f"channel, not the picture")
-            if photometric == [0] and (extra or planar):
-                what = "an alpha or another extra channel" if extra else "PlanarConfiguration 2"
-                return _WrittenWrong(f"page {i} is gray with 0 = white (MinIsWhite) and {what}, "
-                                     f"which ImageMagick writes as a negative")
-    except (tw.tiffraw.TiffRawError, OSError):
-        pass                    # the metadata gate reads it with tiffraw too, and refuses
+    except (tw.tiffraw.TiffRawError, OSError) as e:
+        # one read that fails is never "nothing wrong" (audit round 55, round 54's p1: the reads
+        # after it can work, and a real 16-bit photo was then converted to its alpha)
+        return f"the pages cannot be read ({tw.one_line(str(e))[:200]})"
     if not tw.associated_alpha_rewritable(str(path), _layout_texts(layout), _work_timeout(30, path)):
         return "a page holds associated (premultiplied) alpha that is not opaque"
     return ""
 
 
-#: The verdict of a pair whose 16-bit backup was replaced by an 8-bit copy and is not proven
-#: padded (audit round 54, F1-F3).
+#: The verdict of a pair whose 16-bit backup was replaced by an 8-bit copy and holds real 16-bit
+#: data (audit round 54, F1-F3).
 _REAL_16BIT = "REAL_16BIT"
+#: The same pair when no sample is proven lost: the copy was edited, or a check could not run
+#: (audit round 55, round 54's m4: these were called REAL_16BIT too).
+_8BIT_COPY = "COPY_IN_8_BITS"
+#: The verdict of a pair whose backup is a file ImageMagick writes wrong (tw.written_wrong; audit
+#: round 55): no compare can see what its copy lost, and no copy of one is right.
+_WRONG_COPY = "WRONG_COPY"
 
 
 class _SampleLoss(tw.Lost):
@@ -3523,7 +3519,11 @@ class _SampleLoss(tw.Lost):
 
 class _SampleDoubt(str):
     """A sentence of the purge gate about samples that is no loss: they could not be judged, or
-    the copy is not this backup reduced to 8 bits (edited). Both files are kept."""
+    the copy is not this backup reduced to 8 bits (_SampleEdit). Both files are kept."""
+
+
+class _SampleEdit(_SampleDoubt):
+    """The copy's samples were compared and are not the backup's: somebody changed it."""
 
 
 def _padded_copy_problems(old_path: Path, new_path: Path, old_layout: List[Dict],
@@ -3534,8 +3534,6 @@ def _padded_copy_problems(old_path: Path, new_path: Path, old_layout: List[Dict]
     backup's reduced to 8 bits, the colour under alpha 0 included. The pixel compare before this
     gate sees neither: it weighs colour by alpha, and a regenerated thumbnail page is excused."""
     unproven = _unproven_page(old_path, old_layout)
-    if isinstance(unproven, _WrittenWrong):
-        return [_SampleDoubt(f"{unproven}: compare the two pictures")]
     if unproven:
         return [_SampleDoubt(f"{unproven}: nothing here can prove that its 8-bit copy lost nothing")]
     timeout = _work_timeout(COMPARE_TIMEOUT_S, old_path, new_path)
@@ -3553,10 +3551,11 @@ def _padded_copy_problems(old_path: Path, new_path: Path, old_layout: List[Dict]
         for sp, dp in pairs:
             same = _same_page_samples(old_path, new_path, (sp, dp),
                                       _page_is_compared_twice(old_layout[sp]), timeout, reduced=True)
-            if not same:
-                out.append(_SampleDoubt(f"page {sp} " + (
-                    "of the copy could not be checked" if same is None else
-                    "of the copy is not this backup reduced to 8 bits (edited?)")))
+            if same is None:
+                out.append(_SampleDoubt(f"page {sp} of the copy could not be checked"))
+            elif not same:
+                out.append(_SampleEdit(f"page {sp} of the copy is not this backup reduced to 8 "
+                                       f"bits (edited?)"))
     except Exception as e:      # a refusal, never a pass
         out.append(_SampleDoubt(f"the samples could not be checked ({tw.one_line(str(e))[:200]})"))
     return out
@@ -3587,9 +3586,37 @@ _DIFFERS = ("its copy differs from this backup without having lost anything to i
 _KEEP_16BIT = ("the copy was converted to 8 bits and is not this photo in full: keep the backup "
                "(docs/known_issues.md)")
 _KEEP_UNPROVEN = "the copy has 8 bits: the backup is kept -- compare the two"
+#: A backup ImageMagick writes wrong (tw.written_wrong; audit round 55): _purge_verdict.
+_KEEP_WRONG = "its copy cannot be trusted: keep the backup (docs/known_issues.md)"
 #: What a thumbnail page holds that is no one's data is tw.THUMBNAIL_PAGE_OWN (checker M-1;
 #: moved to the common module in audit round 45): a removed thumbnail page that holds anything
 #: else is a loss.
+
+
+class _WrongCopy(str):
+    """A WRONG_COPY verdict (_wrong_copy_refusal): the backup is what Restore may never let go
+    and never call "edited"."""
+
+
+def _wrong_copy_refusal(old_path: Path, new_path: Path) -> str:
+    """"" or why no copy of the backup `old_path` can be taken for it (audit round 55): it is a
+    file ImageMagick writes wrong (tw.written_wrong) -- every version before 3.4.0-dev21 wrote
+    one, and Delete OLD_TIFFs deleted the only picture: each compare reads both files through
+    ImageMagick, which reads them alike. Two files with the same bytes are no copy ImageMagick
+    wrote, and pass. A backup that cannot be read for it is refused."""
+    try:
+        wrong = tw.written_wrong(str(old_path))
+    except (tw.tiffraw.TiffRawError, OSError) as e:
+        return f"the pages of the backup cannot be read ({tw.one_line(str(e))[:200]})"
+    if not wrong:
+        return ""
+    try:
+        if tw.same_file_bytes(str(old_path), str(new_path)):
+            return ""
+    except OSError:
+        pass                    # cannot tell: refused
+    what = "compare the two pictures" if wrong.picture else "the copy may not be all of it"
+    return _WrongCopy(f"{_WRONG_COPY} ({wrong}: {what})")
 
 
 def _is_loss(sentence: str) -> bool:
@@ -3622,11 +3649,19 @@ class _Mismatch(str):
 _UNREADABLE = ("the tags cannot be read", "the metadata cannot be read")
 
 
+def _is_unchecked(sentence: str) -> bool:
+    """A sentence of the purge gate about something that could not be read or judged: it is
+    neither a loss nor an edit, and Restore never calls it one."""
+    return sentence.startswith(_UNREADABLE) or (
+        isinstance(sentence, _SampleDoubt) and not isinstance(sentence, _SampleEdit))
+
+
 def _metadata_refusal(diff: List[str]) -> str:
     """The verdict of a metadata gate that found `diff`: METADATA_UNREADABLE when a reader
     could not read, else METADATA_MISMATCH (<first difference>; +N more), a loss first -- a
-    _Mismatch, which carries the list; REAL_16BIT when a difference is one of the samples of a
-    16-bit backup with an 8-bit copy (_padded_copy_problems)."""
+    _Mismatch, which carries the list; when a difference is one of the samples of a 16-bit
+    backup with an 8-bit copy (_padded_copy_problems), REAL_16BIT where one is lost, else
+    COPY_IN_8_BITS."""
     if diff[0].startswith(_UNREADABLE):
         return f"METADATA_UNREADABLE ({diff[0]}) -- refusing purge"
     # what the samples lost is said before any tag (audit round 54)
@@ -3635,7 +3670,8 @@ def _metadata_refusal(diff: List[str]) -> str:
     samples = [s for s in diff if isinstance(s, (_SampleLoss, _SampleDoubt))]
     more = f"; +{len(diff) - 1} more" if len(diff) > 1 else ""
     if samples:
-        return _Mismatch(f"{_REAL_16BIT} ({samples[0]}{more})", diff)
+        label = _REAL_16BIT if any(isinstance(s, _SampleLoss) for s in samples) else _8BIT_COPY
+        return _Mismatch(f"{label} ({samples[0]}{more})", diff)
     return _Mismatch(f"{_METADATA_MISMATCH} ({diff[0]}{more})", diff)
 
 
@@ -3866,6 +3902,10 @@ def _compare_tiff_metadata(old_path: Path, new_path: Path) -> tuple[bool, str]:
     if old_pages is None or new_pages is None:
         return False, ("page count unreadable (cannot verify pages were preserved)"
                        + _which_cannot_be_opened(old_path, new_path))
+    # Before any compare: of these files they see nothing (audit round 55).
+    wrong_copy = _wrong_copy_refusal(old_path, new_path)
+    if wrong_copy:
+        return False, wrong_copy
     # A differing page count is still a refusal by default -- it is decided below, together
     # with the one exception (a thumbnail page added or regenerated), so that the exception
     # cannot be reached without reading the page layout of BOTH files.
@@ -5062,7 +5102,7 @@ def _padded_outcome(status: str, error: Optional[str]) -> Optional[Tuple[str, st
         # audit round 16: the page markers could not be
         # restored, so the rewrite's metadata is not trustworthy -- degraded, not OK.
         return "    WARN: could not restore per-page SubfileType markers -- original preserved", "yellow"
-    if status == "samples_not_judged" and isinstance(error, _WrittenWrong):
+    if status == "samples_not_judged" and isinstance(error, tw.WrittenWrong):
         return f"    SKIPPED: {error} -- original preserved", "yellow"
     if status == "samples_not_judged":
         return (f"    SKIPPED: {error}, and the pixel compare cannot prove that 8 bits would "
@@ -5322,7 +5362,11 @@ def _purge_verdict(item) -> Optional[Tuple[Path, Path, str]]:
         if detail.startswith(_METADATA_MISMATCH):
             detail = f"{detail} -- {_KEEP_IT if _lost_something(detail) else _DIFFERS}"
         elif detail.startswith(_REAL_16BIT):
-            detail = f"{detail} -- {_KEEP_16BIT if _lost_samples(detail) else _KEEP_UNPROVEN}"
+            detail = f"{detail} -- {_KEEP_16BIT}"
+        elif detail.startswith(_8BIT_COPY):
+            detail = f"{detail} -- {_KEEP_UNPROVEN}"
+        elif detail.startswith(_WRONG_COPY):
+            detail = f"{detail} -- {_KEEP_WRONG}"
         return (old_file, new_file, detail)
     return None
 
@@ -5412,6 +5456,13 @@ def _purge_report(folder: Path, old_dirs: list, items: list, orphans: list, mism
                  f"an 8-bit copy of them: the padded conversion before 3.4.0-dev20 took a file for "
                  f"padded without looking at every page, nor under transparent pixels. Keep the "
                  f"backup: it is the only full copy -- docs/known_issues.md says what to do.", "red")
+        wrong = sum(1 for m in mismatches if m[2].endswith(_KEEP_WRONG))
+        if wrong:
+            _say(f"\n{wrong} backup(s) are of a kind of TIFF that ImageMagick writes wrong: the "
+                 f"file in the parent folder can be a negative, hold no picture at all, or differ "
+                 f"in some values. Versions before 3.4.0-dev21 compressed such files. Keep the "
+                 f"backup: it can be the only picture -- docs/known_issues.md says what to do.",
+                 "red")
         if differ:
             # checker M-4 of round 40: an edited copy is not the bug of an old version.
             _say(f"\n{differ} backup(s) differ from their copy in the parent folder without "

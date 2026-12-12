@@ -71,7 +71,8 @@ starts it.
   wizard's `run_subprocess` switches to it when the command line would pass
   `_CMDLINE_SPILL_CHARS`.
 - `tiff_workflow/tiffraw.py` -- a TIFF reader of the standard library (audit round 36): the
-  main chain of IFDs and the bytes of their tags (`read_structure`, `canonical`), the Deflate
+  main chain of IFDs and the bytes of their tags (`read_structure`, `canonical`; `page_numbers`: a few
+  tags of every page, without judging the rest, round 55), the Deflate
   check of every strip (`check_deflate`, the first half of `tw.zip_integrity` since round 37), and `append_tags`, which adds tags to a file THIS run
   wrote (a new IFD at the end, flushed, then one pointer swapped, then the file READ BACK --
   anything but "what it said plus the new tags" puts the pointer back and refuses; never an
@@ -229,6 +230,8 @@ starts it.
   purge's for a thumbnail page it removed or regenerated). `--generate-thumbnail` drops a page
   only when the second rule says so (`thumbnail_safe_source`); anything else is an ERROR.
   Delete OLD_TIFFs keeps a pair whose Deflate BACKUP is damaged (`BACKUP_DAMAGED`).
+  copy-exif's ZIP passes the metadata gate too since round 55 (`_zip_staged`); a TIFF tiffraw cannot
+  parse is checked for its page sizes only, and its line says `[tags not checked: ...]`.
   `pixel_identical` (and the wizard's `_pages_identical`) cannot see the colour under alpha 0 nor
   a float sample moved by one ulp (audit round 46, D-5, documented): a file with a float page is
   therefore never rewritten (`tw.layout_has_float`: SKIP in every mode, `OK+SKIP-ZIP` in
@@ -239,14 +242,22 @@ starts it.
   16-bit gray/RGB/CMYK; no signed, premultiplied, Lab, YCbCr), measured channel by channel -- a kind
   is added to it only with that measurement. A page is compared twice when its samples are not its
   colours (`_has_extra_samples`: gray 1, RGB 3, CMYK 4), never by a fixed count: gray + alpha + IR
-  has 3 too. MinIsWhite with ANY extra sample, or with tag 284 = 2 even with one sample, is refused at
-  any depth: magick writes `MinIsBlack` and turns the values around only where the page has one sample
-  and is not planar (else a negative), and reads both alike,
-  so no pixel compare sees it. PLANAR gray (tag 284 = 2) with any extra sample is refused too: magick
-  reads each channel over the one before and writes the last one, an alpha, as the picture (a photo with
-  an opaque alpha: blank white), reads both files alike, and Diagnose calls a real 16-bit one padded.
-  `compress` and `copy-exif --compress-zip` still do both. A witness that is not ImageMagick (tifffile,
-  the raw strips) is the only test of such a list: run every layout it accepts through one.
+  has 3 too.
+  **What ImageMagick writes wrong is ONE question, `tw.written_wrong`** (audit round 55), asked by every
+  writer (compress, copy-exif `--compress-zip`, thumbnails with `picture=True`, `_unproven_page`) and,
+  of the BACKUP, by Delete OLD_TIFFs and Restore (`_wrong_copy_refusal`: `WRONG_COPY`, both kept unless the
+  bytes are equal); never a second copy of the rule. magick reads source and copy alike, so no compare through
+  it sees these: PLANAR gray (tag 284 = 2) with any extra sample (each channel is read over the one before:
+  the alpha becomes the picture, the photo is lost); MinIsWhite unless it has one sample, of 1, 8 or 16 bits,
+  not planar (a negative); CIELab (an a or b of -1 becomes 0; its thumbnail is fine). And where modes 0-7
+  and 9 write without a pixel compare, the ones a compare does see: palette that is planar or has an extra
+  that is not one alpha, one alpha at an odd depth (`_ALPHA_DEPTHS_WRONG`): search for such kinds through
+  mode 1 too, never mode 8 alone. compress: `SKIP (not rewritten - <reason>)`; copy-exif: `OK+SKIP-ZIP`, the
+  EXIF in. It reads the file with `tiffraw.page_numbers`, which judges the tags asked for and no other:
+  `read_structure` refuses a file for ANY tag it does not know (a tag twice, a type of Exif 3), and
+  copy-exif compresses such files right. A read that FAILS raises, and every caller refuses. A witness that is not ImageMagick (tifffile,
+  `tests/tiffgen.py`, which writes the fixture too) is the only test of such a list: run every layout it
+  accepts through one, and one kind is added only with that measurement.
   **The metadata gate** (audit round 36, owner's decision 45): every rewrite, in every mode, is
   compared with its source by `tw.tiff_metadata_diff` -- tiffraw for every tag of every page,
   ONE exiftool reading (`tw.METADATA_READING` through `tw.metadata_readings`, ONE exiftool

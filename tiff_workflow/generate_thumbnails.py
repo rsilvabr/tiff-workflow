@@ -128,6 +128,15 @@ def make_thumbnail(src, dest, cfg):
     name = os.path.basename(src)
     if thumb_exists(dest, cfg.page == "all") and not cfg.dry_run:
         return f"SKIP (exists) | {name}"
+    # A page ImageMagick reads as another picture -- an alpha, a negative -- gets no thumbnail
+    # (audit round 55: a planar gray photo with an opaque alpha came out blank white, OK). Asked
+    # in a dry run too.
+    try:
+        wrong = tw.written_wrong(src, None if cfg.page == "all" else (int(cfg.page),), picture=True)
+    except tw.tiffraw.TiffRawError as e:
+        return tw.pages_unreadable_line(src, name, e)
+    if wrong:
+        return f"SKIP (no thumbnail: {wrong}) | {name}"
     if cfg.dry_run:
         return f"DRY-RUN | {name} -> {os.path.basename(dest)}"
     try:
@@ -395,7 +404,15 @@ def _own_thumbnail(path, size):
     # Every page, by the plain name (`identify` takes no page of a name with '[ ]': the
     # thumbnail's twin would answer). The largest side of any page decides (audit round 53, round
     # 41's m1: until then page 0 alone, and a small first page gave away the photo behind it).
-    r = tw.magick_probe(["identify", "-ping", "-format", "%w %h\n", tw.magick_input(path)], 120)
+    # The file is held open while ImageMagick runs: another program that takes it away in between is
+    # refused by Windows. ImageMagick would read the file that matches `a[1]` instead, and the
+    # photo would go for a small picture's size (audit round 55, round 53's r4).
+    try:
+        with open(path, "rb"):
+            r = tw.magick_probe(["identify", "-ping", "-format", "%w %h\n", tw.magick_input(path)],
+                                120)
+    except OSError as e:
+        return False, f"size unreadable: {tw.open_problem(path) or tw.one_line(str(e))}"
     w = h = 0
     pages = [ln.split() for ln in r.lines if ln.strip()]
     read_ok = (not r.timed_out and r.exit_code == 0 and bool(pages)

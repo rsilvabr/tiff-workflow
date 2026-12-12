@@ -16,7 +16,8 @@ from types import SimpleNamespace
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from tiff_workflow import wizard as convert_tiff
-from backends import fake_padded_metadata, fake_purge_metadata, stdin_bytes  # noqa: E402
+from backends import (fake_nothing_written_wrong, fake_padded_metadata,  # noqa: E402
+                      fake_purge_metadata, stdin_bytes)
 # audit round 28: the padded conversion and the purge gate also read the per-page sample
 # layout (exiftool -SamplesPerPixel ...) and the XMP/IPTC values (exiftool -j). Test doubles
 # that answer every exiftool call with "" have to answer those two as well.
@@ -512,6 +513,7 @@ class TestComparePageCount:
             return SimpleNamespace(returncode=0, stdout="", stderr="")
 
         monkeypatch.setattr(convert_tiff.subprocess, "run", fake_run)
+        fake_nothing_written_wrong(monkeypatch, convert_tiff)
         match, detail = _compare_tiff_metadata(Path("old.tif"), Path("new.tif"))
         assert match is False
         assert "PAGE_COUNT_MISMATCH" in detail

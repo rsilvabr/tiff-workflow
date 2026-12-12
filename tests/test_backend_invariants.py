@@ -4477,7 +4477,7 @@ class TestThumbnails:
         line = f"Workers: {asked} asked, {gt.MAX_PARALLEL} used"
         assert (line in out) == said_so, out
 
-    def test_remove_keeps_a_tiff_larger_than_size(self, monkeypatch):
+    def test_remove_keeps_a_tiff_larger_than_size(self, tmp_path, monkeypatch):
         """Round 28: --remove finds thumbnails by NAME, and a 1200x800 hitchhiker_thumb.tif
         was a photo. This script never writes a thumbnail larger than --size."""
         seen = []
@@ -4487,7 +4487,10 @@ class TestThumbnails:
                 seen.append([str(a) for a in args])
                 return tw.MagickResult(False, 0, list(lines))
             monkeypatch.setattr(tw, "magick_probe", fake)
-        path = "E:\\伊豆沼 [FINAL] 50%\\hitchhiker_thumb.tif"
+        folder = tmp_path / "伊豆沼 [FINAL] 50%"       # the files are there: each is held open
+        folder.mkdir()                              # while it is measured (audit round 55)
+        path = str(folder / "hitchhiker_thumb.tif")
+        Path(path).write_bytes(b"II")
         says("1200 800")
         assert gt._own_thumbnail(path, 256) == (False, "1200x800 is larger than --size 256")
         assert seen[-1][0] == "identify", "a probe (with a timeout), never a conversion"
@@ -4513,7 +4516,7 @@ class TestThumbnails:
         photo.write_bytes(b"II")
         assert gt._own_thumbnail(str(photo), 4096) == (False, "size unreadable")
 
-    def test_remove_measures_the_other_formats_too(self, monkeypatch):
+    def test_remove_measures_the_other_formats_too(self, tmp_path, monkeypatch):
         """Audit round 41 (B-3): a hitchhiker_thumb.jpg of 3000x2000 was deleted unread -- this
         test said 'only a .tif thumbnail can be mistaken for a photo' until then. A JPG/PNG is
         one image: its plain path, never '[0]' (it would glob '[FINAL]'), never '%' escaped."""
@@ -4523,7 +4526,11 @@ class TestThumbnails:
             seen.append([str(a) for a in args])
             return tw.MagickResult(False, 0, ["3000 2000"])
         monkeypatch.setattr(tw, "magick_probe", fake)
-        for name in ("E:\\伊豆沼 [FINAL] 50%\\a_thumb.jpg", "a_thumb.PNG", "p [1]_thumb-0.jpeg"):
+        monkeypatch.chdir(tmp_path)
+        folder = tmp_path / "伊豆沼 [FINAL] 50%"
+        folder.mkdir()
+        for name in (str(folder / "a_thumb.jpg"), "a_thumb.PNG", "p [1]_thumb-0.jpeg"):
+            Path(name).write_bytes(b"x")
             assert gt._own_thumbnail(name, 256) == (False, "3000x2000 is larger than --size 256")
             assert seen[-1][0] == "identify" and seen[-1][-1] == name
 
@@ -4554,6 +4561,7 @@ class TestThumbnails:
             return ""
         monkeypatch.setattr(tw, "magick_run", magick_run)
         src = str(tmp_path / "伊豆沼 [x] 50%off.tif")
+        Path(src).write_bytes(b"not a TIFF")        # it is read first (audit round 55)
         dest = str(tmp_path / "out 100%" / "伊豆沼 [x] 50%off_thumb.jpg")
         cfg = gt.ThumbSettings(64, "85", "jpg", "0", False, None)
         assert gt.make_thumbnail(src, dest, cfg) == \

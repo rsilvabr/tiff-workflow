@@ -767,7 +767,7 @@ def test_no_thumbnail_is_made_of_the_twin(tmp_path, monkeypatch, capsys, how):
         rc, out = thumbnails(folder, monkeypatch, capsys, "--output-dir", str(out_dir))
     finally:
         give_back()
-    assert rc == 1 and f"ERROR (magick failed) | {name}" in out, out
+    assert rc == 1 and f"ERROR ({'cannot be opened' if how == 'denied' else 'magick failed'}) | {name}" in out, out
     assert [p.stem for p in out_dir.iterdir()] == [Path(twin).stem + "_thumb"], out
 
 

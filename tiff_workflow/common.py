@@ -2940,6 +2940,108 @@ def tiff_has_float_page(path):
     return False
 
 
+class WrittenWrong(str):
+    """A reason of written_wrong: what ImageMagick writes of this page is not the page. Mostly no
+    compare that reads through ImageMagick can see it -- it reads both files the same way.
+    `picture`: it READS the page as another picture, so a thumbnail of it is wrong too."""
+    picture: bool
+
+    def __new__(cls, text, picture=True):
+        self = super().__new__(cls, text)
+        self.picture = picture
+        return self
+
+
+#: The tags written_wrong judges a page by: BitsPerSample, PhotometricInterpretation,
+#: SamplesPerPixel, PlanarConfiguration, ExtraSamples.
+_WRONG_PAGE_TAGS = (258, 262, 277, 284, 338)
+#: The depths at which ImageMagick writes a chunky page with ONE alpha wrong, by the samples of its
+#: colour: gray and RGB, every depth from 1 to 16 measured. CMYK: none.
+_ALPHA_DEPTHS_WRONG = {1: (1, 4), 3: (10,)}
+
+
+def _page_written_wrong(index, tags):
+    """written_wrong of one page (tiffraw.page_numbers: the _WRONG_PAGE_TAGS it has)."""
+    def first(code, default):
+        return tags[code][0] if tags.get(code) else default
+    photometric, bits = first(262, None), first(258, 1)
+    page = f"page {index}"
+    if photometric == 8:
+        return WrittenWrong(f"{page} is CIELab, where ImageMagick writes every a or b of -1 as 0",
+                            picture=False)
+    samples, planar = first(277, 1), first(284, 1) == 2
+    if photometric == 3:
+        one_alpha = samples == 2 and first(338, 0) in (1, 2) and bits != 1
+        if planar or (samples > 1 and not one_alpha):
+            what = "marked PlanarConfiguration 2" if planar else "with an extra channel"
+            return WrittenWrong(f"{page} is a palette page {what}, which ImageMagick reads as "
+                                f"another picture")
+    colours = {0: 1, 1: 1, 2: 3}.get(photometric, 0)
+    if samples == colours + 1 and not planar and first(338, 0) in (1, 2) \
+            and bits in _ALPHA_DEPTHS_WRONG.get(colours, ()):
+        # gray of 1 bit is read as a negative too; the others are read right
+        return WrittenWrong(f"{page} is {'gray' if colours == 1 else 'RGB'} with {bits} bit"
+                            f"{'s' if bits > 1 else ''} per sample and an alpha, which ImageMagick "
+                            f"{'reads and ' if bits == 1 else ''}writes wrong",
+                            picture=bits == 1 or photometric == 0)
+    if photometric not in (0, 1):
+        return ""
+    if samples > 1 and planar:
+        return WrittenWrong(f"{page} is gray with an alpha or another extra channel, stored one "
+                            f"channel after the other (PlanarConfiguration 2): ImageMagick writes "
+                            f"only the last channel, not the picture")
+    if photometric == 0 and (samples > 1 or planar or bits not in (1, 8, 16)):
+        what = ("an alpha or another extra channel" if samples > 1 else
+                "PlanarConfiguration 2" if planar else f"{bits} bits per sample")
+        return WrittenWrong(f"{page} is gray with 0 = white (MinIsWhite) and {what}, which "
+                            f"ImageMagick writes as a negative")
+    return ""
+
+
+def written_wrong(path, pages=None, picture=False):
+    """The ONE question of audit round 55: does ImageMagick (7.1.2) write a page of this TIFF
+    wrong, most of them the same way on both sides of every compare that reads through it? (Where
+    the pixel compare does see it, modes 0-7 and 9 of compress make none.) The first such page
+    and the true reason (a WrittenWrong), or "". `pages`: only these page numbers (None: all);
+    `picture`: only what it reads as another PICTURE, the question of a thumbnail.
+
+    The kinds, each found and measured with two readers that are not ImageMagick (rounds 54, 55:
+    gray, RGB, CMYK, palette and CIELab, 1 to 16 bits, 0 to 2 extra samples, planar or not):
+    - gray with any extra sample, planar (PlanarConfiguration 2): each channel is read over the
+      one before, and the last one, an alpha, is written as the picture. The picture is lost;
+    - gray with 0 = white (MinIsWhite): written as 0 = black, and the values are turned around
+      only where the page has ONE sample, of 1, 8 or 16 bits, and is not marked planar (which
+      means nothing for one sample). Anything else comes out as a negative;
+    - one alpha at an odd depth (_ALPHA_DEPTHS_WRONG): gray of 1 bit is read as a negative (0 =
+      black) and written with other pixels at the end of each row where the width is no multiple
+      of 4; gray of 4 bits gets another alpha; RGB of 10 bits other samples everywhere;
+    - a palette page that is planar, also with one sample, or has an extra channel that is not one
+      alpha (by chance, the same file once right and once wrong): other colours;
+    - CIELab: an a or b of -1 (255, or 65535) is written as 0, every other value as it is.
+
+    Asked by everything that writes a file from what ImageMagick reads: compress, copy-exif
+    --compress-zip, thumbnails, the padded conversion; and by Delete OLD_TIFFs and Restore, of a
+    backup whose copy an earlier version wrote. Read from the file with tiffraw.page_numbers (no
+    tool), which refuses less than read_structure: a file with a tag nobody knows converts.
+
+    Raises tiffraw.TiffRawError when the file or one of the tags cannot be read. That is never
+    "nothing wrong": the caller refuses."""
+    for i, tags in enumerate(tiffraw.page_numbers(path, _WRONG_PAGE_TAGS)):
+        if pages is None or i in pages:
+            wrong = _page_written_wrong(i, tags)
+            if wrong and (wrong.picture or not picture):
+                return wrong
+    return ""
+
+
+def pages_unreadable_line(path, name, error):
+    """The ERROR result line of a file written_wrong cannot answer for (`error`: the TiffRawError
+    it raised): why it does not open, or what in it cannot be read."""
+    why = open_problem(path)
+    return (f"ERROR (cannot be opened) | {name} | {why}" if why else
+            f"ERROR (the pages cannot be read) | {name} | {one_line(str(error))[:200]}")
+
+
 def associated_alpha_rewritable(path, pages, timeout=30):
     """False when a page carries ASSOCIATED alpha and the image is not fully opaque:
     ImageMagick un-premultiplies on read and re-premultiplies on write, and the alpha
@@ -3627,6 +3729,15 @@ def replace_problem(path):
 
 #: The error line's reason of a dry run whose destination could not be replaced (replace_problem).
 CANNOT_REPLACE = "cannot replace the destination"
+
+
+def write_problem(path):
+    """Why a program could not write the file at `path` in place just now, in words for the user, or
+    "" when nothing here says why: it does not open (open_problem), it is read-only, or another
+    program holds it open. Asked after a write failed, never to decide one (audit round 55: a
+    read-only `.tif` said only `ERROR (exiftool EXIF)`)."""
+    return (open_problem(path) or ("it is read-only" if is_read_only(path) else "")
+            or replace_problem(path) or "")
 
 
 def file_identity(path):

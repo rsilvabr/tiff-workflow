@@ -10,6 +10,26 @@ the [GitHub Releases page](https://github.com/rsilvabr/tiff-workflow/releases).
 
 ---
 
+## v3.4.0-dev21
+
+Development version, not published (tag only). Audit round 55a: no backend rewrites a TIFF that ImageMagick writes wrong.
+
+- **`compress` and `copy-exif --compress-zip` refuse the kinds of TIFF that ImageMagick writes wrong.** It reads the source and the copy wrong in the same way, so every check passed and the line said `OK`. A gray photo with an alpha or an infrared, stored one channel after the other (`PlanarConfiguration` 2), came out as that alpha: **in mode 8 and in `copy-exif` in place the photo was lost**, in every version before this one. Now the file is left as it is, in every mode: `SKIP (not rewritten - page 0 is gray with an alpha or another extra channel, stored one channel after the other ...)`, exit 0. `copy-exif` writes the EXIF and leaves the TIFF uncompressed: `OK+SKIP-ZIP (...)`. All these files are rare
+- **So is a gray file with 0 = white (MinIsWhite) that came out as a negative**: with an extra channel, marked `PlanarConfiguration` 2, or of another depth than 1, 8 or 16 bits (12-bit scans, for example). The ordinary 1-, 8- and 16-bit ones are written as always
+- **A CIELab TIFF is not rewritten any more**: ImageMagick writes every a or b of -1 as 0. You cannot see the difference, but the copy was not the photo. Nor are a palette TIFF marked Planar or with an extra channel that is not an alpha, and an alpha at an odd depth (gray of 1 or 4 bits, RGB of 10): modes 1-7 wrote a wrong copy of those, the original stayed
+- **Delete OLD_TIFFs keeps the original of a copy an earlier version made of such a file**: `MISMATCH ... WRONG_COPY (...)`. It took the copy for complete and deleted the only picture. Restore OLD_TIFFs keeps both files and says why
+- `thumbnails` makes no picture of a page that ImageMagick reads as another one: `SKIP (no thumbnail: page 0 is gray ...)`. A photo with an opaque alpha got a blank white JPEG
+- Which files earlier versions wrote wrong, and what to do: [known_issues.md](known_issues.md)
+- `copy-exif --compress-zip` compares the size and the metadata of the ZIP with the TIFF before it takes its place, as `compress` does: `ERROR (metadata not carried: ...)`
+- `copy-exif` says why it cannot write a TIFF: `ERROR (exiftool EXIF) | <photo> | it is read-only`, or `it is open in another program`. With `--output-dir` it said `it is not there any more`, which was not true
+- Delete OLD_TIFFs says `REAL_16BIT` only where 16-bit data is lost; an 8-bit copy that was edited, or could not be checked, is `COPY_IN_8_BITS`
+- `thumbnails --remove` holds the file open while it is measured, so another program cannot swap it in that moment
+- The padded conversion refuses a file whose pages cannot be read at that moment; until now it went on
+
+Not changed yet: Diagnose still looks at the first page only, so it can list a file as padded that the conversion then refuses.
+
+---
+
 ## v3.4.0-dev20
 
 Development version, not published (tag only). Audit round 54: the padded conversion refuses every file it would change for real.
@@ -22,7 +42,7 @@ Development version, not published (tag only). Audit round 54: the padded conver
 - **A photo that cannot be opened is no longer called `possibly corrupted`**: the line says why, `ERROR (cannot be opened) | <photo> | its path is too long (260 characters, Windows allows 259)` or `you have no permission to read it, or another program holds it open`. The same reason is in the messages of thumbnails, Diagnose, the padded conversion and Delete OLD_TIFFs, and after `cannot detect compression`
 - A photo whose path is short only once a `..` in it is resolved is refused too when the path as written is too long for ImageMagick: for a name with `[ ]` it opened the twin
 
-Not changed yet: Diagnose still looks at the first page only, so it can list such a file as padded; the conversion then refuses it. `compress` and `copy-exif --compress-zip` still do both: **a gray file with an extra channel, stored one channel after the other, loses its picture** (mode 8: the photo is lost), and one with 0 = white and an extra channel, or marked Planar, comes out as a negative (no sample is lost). Until they refuse such files: which ones they are, and what to do, in [known_issues.md](known_issues.md).
+Not changed yet: Diagnose still looks at the first page only, so it can list such a file as padded; the conversion then refuses it. `compress` and `copy-exif --compress-zip` still do both: **a gray file with an extra channel, stored one channel after the other, loses its picture** (mode 8: the photo is lost), and one with 0 = white and an extra channel, or marked Planar, comes out as a negative (no sample is lost). They refuse such files since 3.4.0-dev21. Which ones they are, and what to do, in [known_issues.md](known_issues.md).
 
 ---
 

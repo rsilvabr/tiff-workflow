@@ -63,7 +63,8 @@ from tiff_workflow.wizard import (
 )
 
 REPO = Path(__file__).resolve().parent.parent
-from backends import (BACKENDS, LANES, backend_cmd, fake_padded_metadata, fake_purge_metadata,
+from backends import (BACKENDS, LANES, backend_cmd, fake_nothing_written_wrong,
+                      fake_padded_metadata, fake_purge_metadata,
                       run_backend,  # noqa: E402
                       stdin_bytes)
 
@@ -722,6 +723,7 @@ class TestFailClosedGates:
         monkeypatch.setattr(
             subprocess, "run", self._compare_fake(calls=calls, **kwargs)
         )
+        fake_nothing_written_wrong(monkeypatch, convert_tiff)
         match, detail = _compare_tiff_metadata(Path("old.tif"), Path("new.tif"))
 
         assert match is False
@@ -748,6 +750,7 @@ class TestFailClosedGates:
     def test_compare_accepts_identical_files(self, monkeypatch):
         """Guard against the gates being tightened into always-False."""
         monkeypatch.setattr(subprocess, "run", self._compare_fake())
+        fake_nothing_written_wrong(monkeypatch, convert_tiff)
         match, detail = _compare_tiff_metadata(Path("old.tif"), Path("new.tif"))
         assert match is True and "IDENTICAL" in detail
 

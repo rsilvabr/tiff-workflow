@@ -187,6 +187,79 @@ def _read_ifd(f, bo, bigtiff, offset, pointer_at, file_size):
     return Page(offset, pointer_at, tags, nxt)
 
 
+def page_numbers(path, codes):
+    """[{code: [its values as numbers]}] of every page of the main chain, for the tags `codes`
+    ALONE (audit round 55). read_structure vouches for a whole file and refuses one for any tag it
+    does not understand (a type of Exif 3, a private tag given twice, a value outside the file);
+    ImageMagick reads such files, so a question about what it does with one is asked here: nothing
+    else in a page is judged, the first of two tags with one code counts (libtiff's rule), and a
+    chain that breaks or loops after page 0 ends there, as it does for libtiff.
+
+    [] for a file that is no TIFF (a JPEG named .tif: ImageMagick goes by the content).
+    TiffRawError when the file cannot be read, its first page cannot, or one of `codes` cannot."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            file_size = f.tell()
+            f.seek(0)
+            head = f.read(16)
+            bo = {b"II": "<", b"MM": ">"}.get(head[:2])
+            magic = struct.unpack(bo + "H", head[2:4])[0] if bo and len(head) >= 8 else 0
+            if magic not in (42, 43) or (magic == 43 and len(head) < 16):
+                return []
+            big = magic == 43
+            offset = struct.unpack(bo + ("Q" if big else "I"), head[8:16] if big else head[4:8])[0]
+            pages: list = []
+            seen = set()
+            while (offset or not pages) and offset not in seen and len(pages) < MAX_PAGES:
+                seen.add(offset)
+                try:
+                    entries, offset = _raw_entries(f, bo, big, offset, file_size)
+                except TiffRawError:
+                    if pages:
+                        break
+                    raise
+                page: dict = {}
+                for code, typ, count, field in entries:
+                    if code in codes and code not in page:
+                        page[code] = _entry_numbers(f, bo, big, code, typ, count, field, file_size)
+                pages.append(page)
+            return pages
+    except OSError as e:
+        raise TiffRawError(f"cannot read {path}: {e}") from e
+    except struct.error as e:
+        raise TiffRawError(f"cannot parse {path}: {e}") from e
+
+
+def _raw_entries(f, bo, big, offset, file_size):
+    """([(code, type, count, value field)], the next IFD's offset) of the IFD at `offset`."""
+    n = struct.unpack(bo + ("Q" if big else "H"), _read_at(f, offset, 8 if big else 2, file_size))[0]
+    if n == 0 or n > 4096:
+        raise TiffRawError(f"an IFD at {offset} with {n} entries")
+    size, head, ptr = (20, 8, 8) if big else (12, 2, 4)
+    raw = _read_at(f, offset + head, n * size + ptr, file_size)
+    entries = []
+    for i in range(n):
+        e = raw[i * size:(i + 1) * size]
+        code, typ, count = struct.unpack(bo + ("HHQ" if big else "HHI"), e[:size - ptr])
+        entries.append((code, typ, count, e[size - ptr:]))
+    return entries, struct.unpack(bo + ("Q" if big else "I"), raw[n * size:])[0]
+
+
+def _entry_numbers(f, bo, big, code, typ, count, field, file_size):
+    """The numbers of one entry, [] for one without values (an empty ExtraSamples: libtiff reads
+    it as not there); TiffRawError when they cannot be read."""
+    if count == 0:
+        return []
+    if typ not in _STRUCT_CODES or count > 65535:
+        raise TiffRawError(f"tag {code} cannot be read (type {typ}, {count} values)")
+    size = count * TYPE_SIZES[typ]
+    if size > len(field):
+        at = struct.unpack(bo + ("Q" if big else "I"), field)[0]
+        field = _read_at(f, at, size, file_size)
+    return list(struct.unpack(bo + _STRUCT_CODES[typ] * count, field[:size]))
+
+
 def _swapped(data, typ):
     unit = _SWAP_UNIT[typ]
     if unit == 1:

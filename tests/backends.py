@@ -147,12 +147,20 @@ def allow_read(path):
         subprocess.run(["icacls", str(target), "/remove:d", f"*{sid}"], capture_output=True)
 
 
+def fake_nothing_written_wrong(monkeypatch, ct):
+    """The first question of the Delete OLD_TIFFs gate answered "nothing wrong" (tw.written_wrong,
+    audit round 55: it reads the backup itself), for a test whose files are names only: a file
+    that is not there is refused before the gate the test is about."""
+    monkeypatch.setattr(ct.tw, "written_wrong", lambda *a, **k: "")
+
+
 def fake_purge_metadata(monkeypatch, ct, diff=()):
     """The Delete OLD_TIFFs gate's metadata comparator replaced (audit round 40: its metadata
     half is tw.tiff_metadata_diff, which reads the files with tiffraw -- a test that fakes
     `subprocess.run` over placeholder bytes cannot serve it). `diff`: its answer. The sample
     layout is still read through the faked exiftool. The other way, what the copy adds
     (`_copy_additions`, the checker's M-2 of round 40), answers nothing added."""
+    fake_nothing_written_wrong(monkeypatch, ct)
     monkeypatch.setattr(ct.tw, "tiff_metadata_diff", lambda *a, **k: list(diff))
     monkeypatch.setattr(ct, "_copy_additions", lambda *a, **k: [])
 

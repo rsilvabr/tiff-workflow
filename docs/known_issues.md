@@ -5,11 +5,11 @@ a file or printed something wrong. For each one: which versions wrote such files
 and what to do. Everything else that was fixed is in [bugs_fixed.md](bugs_fixed.md).
 
 Most of them are tags and metadata that a compressed file lost or gained next to its original.
-Six lost a photo; one of them, the first entry below, is **not fixed yet** in `compress` and `copy-exif`.
-Three changed pixel values: a signed, 32-bit integer or 16-bit float TIFF rewritten in another sample
-format, a 32- or 64-bit float TIFF rewritten with its samples rounded, and a 16-bit TIFF taken for padded
-and rounded to 8 bits. One, the second entry below, makes a negative of a rare kind of gray TIFF: it loses
-no sample, and it is not fixed yet either.
+Six lost a photo; the last of them, the first entry below, was fixed in 3.4.0-dev21.
+Others changed pixel values: a signed, 32-bit integer or 16-bit float TIFF rewritten in another sample
+format, a 32- or 64-bit float TIFF rewritten with its samples rounded, a 16-bit TIFF taken for padded
+and rounded to 8 bits, and some rare kinds (CIELab, a planar palette, an alpha at an odd depth). One, the
+second entry below, makes a negative of some kinds of gray TIFF: it loses no sample.
 
 ## Find the files a version wrote
 
@@ -42,21 +42,25 @@ writes (it adds no history entry).
 
 ## The list, newest first
 
-### A gray TIFF with an extra channel, stored one channel after the other, loses its picture -- every version so far
+### A gray TIFF with an extra channel, stored one channel after the other, lost its picture -- before 3.4.0-dev21
 
 **What:** a TIFF can store its channels together, pixel by pixel, or one whole channel after the other
 (`PlanarConfiguration` 2, Planar; a program may call it "per channel"). ImageMagick reads such a file
 wrong when it is **gray and has an alpha or another extra channel**: each channel is read over the one
 before. The file that is written holds the LAST channel where the picture was. With an ordinary opaque
 alpha that is a blank white picture; with an infrared or a mask, it is the infrared or the mask. ImageMagick
-reads both files the same way, so every check passes and the line says `OK (Uncompressed -> ZIP)`.
+reads both files the same way, so every check passed and the line said `OK (Uncompressed -> ZIP)`.
 
-**It is not fixed yet** in `compress` (8 and 16 bits) and in `copy-exif --compress-zip` (`OK+ZIP`); a fix
-is planned that refuses such a file. Measured on v3.3.0 and 3.4.0-dev20:
+**Fixed for new runs in 3.4.0-dev21:** `compress` refuses such a file in every mode, `SKIP (not rewritten -
+page 0 is gray with an alpha or another extra channel, stored one channel after the other ...)`, and
+`copy-exif --compress-zip` writes the EXIF and leaves it uncompressed (`OK+SKIP-ZIP`). The files an earlier
+version wrote stay as they are. What those versions did, measured on v3.0.0, v3.3.0 and 3.4.0-dev20, at any
+depth, `compress` and `copy-exif --compress-zip` (`OK+ZIP`):
 
 - **mode 8, and `copy-exif --compress-zip` in place: the photo is lost.** Its picture is in no file;
-- modes 0 and 9: the original is in `OLD_TIFFs\`, but Delete OLD_TIFFs takes the copy for a complete
-  one and **deletes the original**: the photo is lost then;
+- modes 0 and 9: the original is in `OLD_TIFFs\`, but Delete OLD_TIFFs took the copy for a complete
+  one and **deleted the original**: the photo is lost then. Since 3.4.0-dev21 it keeps it
+  (`WRONG_COPY ...`), and Restore keeps both files and says so;
 - modes 1-7, and `copy-exif` with `--output-dir`: the copy is wrong, the original is where it was.
 
 The wizard's padded conversion did the same before 3.4.0-dev20, also to a photo with real 16-bit data
@@ -65,8 +69,10 @@ The wizard's padded conversion did the same before 3.4.0-dev20, also to a photo 
 version converted.
 
 Not affected: a gray file with one channel (with 0 = white, see the next entry), and RGB or CMYK however it
-is stored. With two or more extra channels a run sometimes refuses the file with an ERROR instead. Such
-files are rare.
+is stored. An earlier version refused some of these files with an ERROR: always when the alpha is stored
+multiplied into the gray (premultiplied); and by chance, in mode 8 and in `copy-exif`, when there are two or
+more extra channels, because ImageMagick leaves one of them unread and its answer changes from run to run.
+Such files are rare.
 
 **Which files:** this lists the files it would happen to (in `cmd`):
 
@@ -87,34 +93,41 @@ exiftool -r -ext tif -ext tiff -if "$IFD0:PhotometricInterpretation =~ /BlackIsZ
 Open each one. Blank white, or only a mask or an infrared picture: it is one of these. The right picture: it
 is fine. The picture as a negative: that is the next entry. Both commands look at the first page only.
 
-**What to do:** until it is fixed, keep the files the first command lists out of every run, and keep their
-originals: do not run Delete OLD_TIFFs or delete `OLD_PADDED\` on such a folder. Where the original is
-left, move it back over the copy by hand. Where it is not, the picture can only come from your own backup:
-no command brings it back.
+**What to do:** with a version before 3.4.0-dev21, keep the files the first command lists out of every run, and
+do not run its Delete OLD_TIFFs on their folder. Never delete the originals it finds in `OLD_TIFFs\` or
+`OLD_PADDED\`. Where the original is left, move it back over the copy by hand. Where it is not, the picture
+can only come from your own backup: no command brings it back.
 
-### A gray TIFF with 0 = white and an extra channel, or marked Planar, comes out as a negative -- every version so far
+### A gray TIFF with 0 = white came out as a negative, but for the ordinary 1-, 8- and 16-bit ones -- before 3.4.0-dev21
 
 **What:** a gray TIFF can say that 0 is white (`PhotometricInterpretation` 0, MinIsWhite). ImageMagick
 writes such a file as 0 = black and turns the values around with it, so the picture stays the same.
 Where the page has a second channel (an alpha, an infrared or any other extra one) it changes the tag
 and leaves the values: the file that was written shows the picture **as a negative**. The same happens to a
 file with one channel only that is marked `PlanarConfiguration` 2 (Planar; for one channel it means
-nothing). `compress` does it at 8 and at 16 bits, and the line says `OK (Uncompressed -> ZIP)`:
+nothing), and to one whose samples have another depth than 1, 8 or 16 bits: 2, 4, 10, 12 or 14, as some
+medical and document scanners write. A **1-bit file with an alpha** belongs here too, whatever its 0 means: the
+last one to three pixels of each row came out wrong where its width is no multiple of 4, and with 0 = white
+the picture is a negative as well.
 
-- mode 8 writes the negative over the photo. No other copy is left;
-- modes 0 and 9: the original is in `OLD_TIFFs\`, but Delete OLD_TIFFs takes the negative for a
-  complete copy and deletes it;
+**Fixed for new runs in 3.4.0-dev21:** `compress` refuses such a file (`SKIP (not rewritten - page 0 is gray
+with 0 = white (MinIsWhite) and ...)`), `copy-exif --compress-zip` writes the EXIF and leaves it
+uncompressed, Delete OLD_TIFFs keeps the original of such a copy. The files an earlier version wrote stay as
+they are. What those versions did, with an `OK (Uncompressed -> ZIP)`:
+
+- mode 8 wrote the negative over the photo. No other copy is left;
+- modes 0 and 9: the original is in `OLD_TIFFs\`, but Delete OLD_TIFFs took the negative for a
+  complete copy and deleted it;
 - modes 1-7: the copy is a negative, the original is where it was.
 
-`copy-exif --compress-zip` does it too (`OK+ZIP`). The padded conversion did it before 3.4.0-dev20
-(its own entry, the next one). **No sample is lost**: every number is as it was, only what 0 means is
+`copy-exif --compress-zip` did it too (`OK+ZIP`). The padded conversion did it before 3.4.0-dev20
+(its own entry, below). **No sample is lost**: every number is as it was, only what 0 means is
 wrong. That is not true of a file that has an extra channel AND is Planar: it lost its picture, it belongs
-to the entry above, and nothing here helps it. An ordinary gray file, one channel and not marked Planar, is
-not affected, whatever its 0 means.
+to the entry above, and nothing here helps it. An ordinary gray file, one channel of 1, 8 or 16 bits and
+not marked Planar, is not affected, whatever its 0 means.
 
-Measured on v3.0.0, v3.3.0 and 3.4.0-dev20 (one channel: on the last two). It is **still there** in `compress` and `copy-exif`; a fix
-is planned that refuses such a file. Until then, leave these files out of a run, and do not let Delete
-OLD_TIFFs delete their originals.
+Measured on v3.0.0, v3.3.0 and 3.4.0-dev20. With one of those, leave these files out of a run, and do not
+let its Delete OLD_TIFFs delete their originals.
 
 **Which files:** this lists the ZIP files that are gray, say 0 = black and have an extra channel (in
 `cmd`):
@@ -131,10 +144,16 @@ files it would happen to:
 exiftool -r -ext tif -ext tiff -if "$IFD0:PhotometricInterpretation =~ /WhiteIsZero/ and ($IFD0:SamplesPerPixel > 1 or $IFD0:PlanarConfiguration =~ /Planar/)" -p "$Directory/$FileName" "D:\Photos"
 ```
 
-Both look at the first page only. The second one lists files of the entry above too (those with an extra
+And the ones it would happen to for their depth:
+
+```
+exiftool -r -ext tif -ext tiff -if "$IFD0:PhotometricInterpretation =~ /WhiteIsZero/ and $IFD0:BitsPerSample !~ /^(1|8|16)( |$)/" -p "$Directory/$FileName" "D:\Photos"
+```
+
+All three look at the first page only. The second one lists files of the entry above too (those with an extra
 channel that are Planar). The first one cannot list a negative with one channel: nothing in such a file
-tells it from any other gray ZIP. Where the original is left, the second command finds it: for each file it
-lists in an `OLD_TIFFs\` or `OLD_PADDED\` folder, the copy in the folder above is a negative (or lost its
+tells it from any other gray ZIP, except an odd depth. Where the original is left, the second and the third
+command find it: for each file they list in an `OLD_TIFFs\` or `OLD_PADDED\` folder, the copy in the folder above is a negative (or lost its
 picture, the entry above). Where none is left, look at your gray files.
 
 **What to do:** for a file that shows the negative of its picture, put the tag back (in `cmd`, in the folder
@@ -145,8 +164,52 @@ exiftool -overwrite_original -P -n -IFD0:PhotometricInterpretation=0 photo.tif
 ```
 
 Only for a file that IS a negative: on any other one this command makes one. Do not let
-a later run write it again (`--recompress-zip`): it would be turned once more. It turns the photo only: a
+a version before 3.4.0-dev21 write it again (`--recompress-zip`): it would be turned once more. It turns the photo only: a
 thumbnail that `--generate-thumbnail` put inside the file stays a negative.
+
+### A CIELab TIFF came back with one value of a and b changed -- before 3.4.0-dev21
+
+**What:** ImageMagick writes every a or b of exactly -1 as 0 when it rewrites a CIELab TIFF (Photoshop's
+"Lab Color" mode), at 8 bits (255 becomes 0) and at 16 (65535 becomes 0). Every other value is exact, and so
+is the lightness. It reads both files alike, so `compress` said `OK` and `copy-exif --compress-zip` `OK+ZIP`.
+At 8 bits that is one step of colour in almost neutral places; at 16 bits a 256th of a step. You cannot
+see it, but the file is not the one you had. Measured on v3.0.0, v3.3.0 and 3.4.0-dev20.
+
+**Fixed for new runs in 3.4.0-dev21:** a CIELab TIFF is never rewritten, `SKIP (not rewritten - page 0 is
+CIELab, where ImageMagick writes every a or b of -1 as 0)`, and Delete OLD_TIFFs keeps the original of an
+earlier copy. Nothing here can compress such a file without that change.
+
+**Which files:** all the CIELab ones that are ZIP now, when a version before 3.4.0-dev21 made them so (in `cmd`):
+
+```
+exiftool -r -ext tif -ext tiff -if "$IFD0:PhotometricInterpretation =~ /CIELab/" -p "$Directory/$FileName | $IFD0:Compression" "D:\Photos"
+```
+
+**What to do:** where the original is in `OLD_TIFFs\`, move it back by hand if one step matters to you.
+Where it is not, nothing tells which values were -1.
+
+### A palette TIFF marked Planar, and an alpha at 4 or 10 bits, came out wrong in the modes that compare no pixels -- before 3.4.0-dev21
+
+**What:** three more rare kinds that ImageMagick writes wrong:
+
+- a palette TIFF marked `PlanarConfiguration` 2 (Planar), or one with an extra channel that is not an alpha:
+  other colours (for the second kind only now and then);
+- a gray TIFF of 4 bits per sample with an alpha: the picture is right, the alpha is not;
+- an RGB TIFF of 10 bits per sample with an alpha: every sample is a little off.
+
+Here the comparison of the pixels does see it, and where there is one nothing was lost: mode 8 and
+`copy-exif --compress-zip` refused such a file (`ERROR (pixel check failed - source preserved)`), and Delete
+OLD_TIFFs keeps its original (`PIXEL_DIFF`). **Modes 1-7 compare no pixels, nor do 0 and 9 before Delete
+OLD_TIFFs: the copy is wrong, with an `OK`.** The original is where it was, or in `OLD_TIFFs\`. Measured
+on v3.3.0 and 3.4.0-dev20. Since 3.4.0-dev21 every mode leaves such a file as it is (`SKIP (not rewritten - ...)`).
+
+**Which files** (in `cmd`):
+
+```
+exiftool -r -ext tif -ext tiff -if "($IFD0:PhotometricInterpretation =~ /Palette/ and ($IFD0:PlanarConfiguration =~ /Planar/ or $IFD0:SamplesPerPixel > 1)) or (($IFD0:ExtraSamples || '') =~ /ssociated/ and ($IFD0:BitsPerSample eq '4 4' or $IFD0:BitsPerSample eq '10 10 10 10'))" -p "$Directory/$FileName" "D:\Photos"
+```
+
+**What to do:** take the original again, and delete the copy.
 
 ### A 16-bit TIFF taken for "padded" was rounded to 8 bits -- before 3.4.0-dev20
 

@@ -338,6 +338,17 @@ A TIFF with associated alpha that is not opaque (ImageMagick would change the al
 `SKIP (not rewritten - associated alpha that is not opaque: ImageMagick would change it)` in
 every mode, the file as it was (an ERROR until v3.2).
 
+**A TIFF that ImageMagick writes wrong** is never rewritten either (since 3.4.0-dev21): mostly no compare
+can see it, because ImageMagick reads both files the same way. In every mode it is `SKIP (not
+rewritten - page N ...)` with the reason, exit 0, the file as it was; `--dry-run` says it too. The kinds,
+all rare: a gray file with an alpha or another extra channel stored one channel after the other
+(`PlanarConfiguration` 2: the last channel took the picture's place), a gray file with 0 = white
+(MinIsWhite) and an extra channel, marked `PlanarConfiguration` 2, or of another depth than 1, 8 or 16 bits
+(it came out as a negative), CIELab, a palette file that is marked `PlanarConfiguration` 2 or has an extra
+channel other than one alpha, and an alpha at an odd depth (gray of 1 or 4 bits, RGB of 10). Ordinary
+gray, RGB and CMYK files are written as always, with transparency or infrared too. What earlier versions
+did to such a file: [known_issues.md](known_issues.md).
+
 A TIFF with a floating-point page (32- or 64-bit float samples, SampleFormat 3) is never
 rewritten: ImageMagick rounds float samples, and its pixel compare cannot see it. In every mode
 it is `SKIP (not rewritten - floating-point samples: ImageMagick would round them)`, exit 0, the

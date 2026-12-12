@@ -370,7 +370,7 @@ def test_copy_exif_leaves_the_photoshop_blocks_iptc_alone(tmp_path, zip_):
     """dev13: a NEW IPTC tag made from the block, without the charset ('Legenda ç ???') nor the
     time; with --compress-zip magick then wrote it over the block: the original text gone.
     With --compress-zip the block is still not carried byte for byte here -- the camera JPEG's
-    XResolution 72 lands on the TIFF and magick rewrites the block's resolution resource (round
+    XResolution lands on the TIFF and magick rewrites the block's resolution resource (round
     47's checker, m5) -- so the IPTC is copied back, the record versions added and the tag
     written a second time, as before round 47 (no loss; round 53). Without it, nothing changes."""
     folder = tmp_path / ROUTES["pct"]
@@ -378,7 +378,10 @@ def test_copy_exif_leaves_the_photoshop_blocks_iptc_alone(tmp_path, zip_):
     before = iptc_read(tiff)
     jpeg = folder.parent / "cam.jpg"
     tw.magick_run(["-size", "64x48", "gradient:", str(jpeg)])
+    # 300 dpi, as every S5 Pro writes: with no unit (1), ImageMagick takes the block's and the
+    # metadata check after the ZIP refuses it, as compress always did (audit round 55)
     tw.exiftool(["-overwrite_original", "-EXIF:Make=FUJIFILM", "-EXIF:Model=FinePix S5Pro",
+                 "-IFD0:XResolution=300", "-IFD0:YResolution=300", "-IFD0:ResolutionUnit=inches",
                  str(jpeg)])
     os.replace(jpeg, folder / (Path(NAME).stem + ".jpg"))
     out = copy_exif(folder, *(["--compress-zip"] if zip_ else []))

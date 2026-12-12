@@ -143,12 +143,17 @@ alone. `--dry-run` skips the cap entirely (nothing runs).
    compressed copy was kept) | <name> | <path>`. The landed ZIP gets the date of the TIFF it was
    made from; a ZIP staged on another drive is compared with its copy beside the TIFF (MD5), and
    the TIFF once more with the file that was read, before it takes the TIFF's place. (A
-   read-only TIFF is an error at step 5: exiftool does not write into it)
+   read-only TIFF is an error at step 5, exiftool does not write into it: `ERROR (exiftool EXIF) |
+   <name> | it is read-only`; one another program holds open: `| it is open in another program`)
 7. A file whose EXIF copy failed is reported as `ERROR`, and the run ends with exit code 1
 8. With `--compress-zip`, a TIFF with associated alpha that is not opaque keeps its EXIF and is
    not compressed: `OK+SKIP-ZIP (associated alpha that is not opaque)` (ImageMagick would change
-   the alpha; an ERROR until v3.2). A ZIP that cannot be moved into place (the TIFF held open by
-   another program) is `ERROR (move failed) | <name> | EXIF copied, the TIFF stays uncompressed`,
+   the alpha; an ERROR until v3.2). The same for a TIFF that ImageMagick writes wrong
+   (`OK+SKIP-ZIP (page 0 is gray ...)`, since 3.4.0-dev21: the kinds are in
+   `docs/README_compress_tiff_zip.md`). The ZIP's size and metadata are compared with the TIFF's before it
+   lands (since 3.4.0-dev21: `ERROR (metadata not carried: ...)`, the TIFF stays); a TIFF with a tag that
+   cannot be read for that is compressed as before, and its line says `[tags not checked: ...]`. A ZIP
+   that cannot be moved into place (the TIFF held open by another program) is `ERROR (move failed) | <name> | EXIF copied, the TIFF stays uncompressed`,
    and its staged file is removed
 9. What a killed run left next to the TIFFs (a staged file, exiftool's temp file of one) is
    removed by the next run under the rules of compress (`docs/README_compress_tiff_zip.md`).

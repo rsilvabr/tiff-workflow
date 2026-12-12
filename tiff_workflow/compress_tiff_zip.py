@@ -971,6 +971,12 @@ def _folder_refusal(run, t, name):
     return None
 
 
+def _written_wrong_line(wrong, name, comp=None):
+    """The SKIP of a file ImageMagick would write wrong (tw.written_wrong's answer), the real
+    run's and the dry run's. `comp`: the compression of a --recompress-zip candidate."""
+    return f"SKIP ({comp + ': ' if comp else ''}not rewritten - {wrong}) | {name}"
+
+
 def process_job(run, t, load):
     """Compress one TIFF (`t`, a Job). Runs on a worker thread: it never logs or counts.
     Returns a JobResult.
@@ -1100,6 +1106,12 @@ def _compress_job(run, t, load, own):
         # stays a DRY
         if tw.tiff_has_float_page(src):
             return res(f"SKIP (not rewritten - {tw.FLOAT_NOT_REWRITTEN}) | {name}")
+        try:
+            wrong = tw.written_wrong(src, (0,) if generate_thumb else None)
+        except tw.tiffraw.TiffRawError:
+            wrong = ""          # the real run refuses it
+        if wrong:
+            return res(_written_wrong_line(wrong, name, comp if recompress else None))
         # what the real run would find only when it writes or lands (audit round 52, round 51's n5)
         problem = _folder_refusal(run, t, name)
         if problem:
@@ -1149,6 +1161,16 @@ def _compress_job(run, t, load, own):
         return res(f"SKIP (not rewritten - {tw.FLOAT_NOT_REWRITTEN}) | {name}")
     layout_pages = [src_pages[0]] if generate_thumb else list(src_pages)
     type_args = tw.magick_keep_type_args(layout_pages)
+    # A page ImageMagick would write as another picture, with every gate below blind to it (audit
+    # round 55): a planar gray photo with an alpha became its alpha, OK, in mode 8 with no copy
+    # left. Refused before anything is written, as the alpha below; a file that cannot be read for
+    # it is never taken for a good one.
+    try:
+        wrong = tw.written_wrong(src, (0,) if generate_thumb else None)
+    except tw.tiffraw.TiffRawError as e:
+        return refused(tw.pages_unreadable_line(src, name, e), "the pages cannot be read")
+    if wrong:
+        return res(_written_wrong_line(wrong, name, comp if recompress else None))
     if not tw.associated_alpha_rewritable(src, layout_pages, timeout):
         # Nothing can write this file without changing it, and nothing is wrong with it: a
         # SKIP with the reason, in every mode (audit round 34; until then an ERROR, exit 1, on

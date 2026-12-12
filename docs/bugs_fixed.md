@@ -12,6 +12,88 @@ This document tracks critical and significant bug fixes applied to the TIFF Work
 > that way now. Rounds 8-14 shipped after v2.2 and make up **v2.3**. Rounds 15-16 make up **v2.4**,
 > rounds 17-22 **v2.5**.
 
+## v3.4.0-dev21 - Audit round 55a: no backend rewrites a TIFF that ImageMagick writes wrong
+
+The faults round 54's checker and coder found in the padded conversion (B2, B3, the "fourth kind"), in the
+backends, and five kinds more. Tests: `tests/test_audit_round55.py`; its fixtures are written and read by
+`tests/tiffgen.py` (struct and zlib): ImageMagick wrote the file and was also its only witness.
+
+### CRITICAL - compress and copy-exif lost a planar gray photo with an extra channel
+**Issue:** ImageMagick reads each channel of a planar gray page (PlanarConfiguration 2) over the one before, and
+writes the last one, an alpha or an infrared, as the gray. It reads the source and the copy the same way: RMSE
+0, the layout and the tags equal, `OK (Uncompressed -> ZIP)`. Mode 8 and `copy-exif --compress-zip` in place
+left no other copy; after modes 0 and 9 Delete OLD_TIFFs deleted the original. Every version (v3.0.0 and v3.3.0 measured).
+- **Fix:** one question for every writer, `tw.written_wrong`: the first page ImageMagick writes wrong, and the true
+  reason. compress asks it where it asks `associated_alpha_rewritable`, before anything is written, in every
+  mode and in a dry run: `SKIP (not rewritten - <reason>)`, or `SKIP (<compression>: not rewritten - <reason>)` for
+  a `--recompress-zip` candidate. copy-exif: `OK+SKIP-ZIP (<reason>)`, the EXIF in, the strips the bytes they were.
+  `_unproven_page` of the padded conversion asks it too; its own copy of the rule is gone. With
+  `--generate-thumbnail` page 0 alone is rewritten, and page 0 alone is asked.
+- **Files:** `tiff_workflow/common.py` (`written_wrong`), `tiffraw.py` (`page_numbers`), `compress_tiff_zip.py`
+  (`_compress_job`), `copy_exif_to_tiff.py` (`_zip_staged`), `wizard.py` (`_unproven_page`)
+
+### HIGH - a gray page with 0 = white came out as a negative
+**Issue:** ImageMagick writes MinIsWhite as MinIsBlack and turns the values around only where the page has ONE
+sample, of 1, 8 or 16 bits, and is not marked planar. With an extra channel, marked planar, or at 2, 4, 10, 12 and
+14 bits (found in this round) it writes the values as they were: a negative, no sample lost.
+- **Fix:** the same question refuses them.
+
+### MEDIUM - a CIELab page with one value changed, a 1-bit page with an alpha
+**Issue:** found by the search of this round. Every a or b of -1 (255, or 65535) is written as 0; all other values,
+of 256 and of 65,536, come back exact. A 1-bit gray page with one alpha has other pixels at the end of each row where
+its width is no multiple of 4. Both `OK`.
+- **Fix:** the same question refuses both kinds, as a float TIFF is refused since round 46. A thumbnail of a CIELab
+  page is right but for that one step, and is made (`WrittenWrong.picture`).
+
+### MEDIUM - compress wrote a wrong copy in the modes that compare no pixels
+**Issue:** modes 1-7 check the layout, the tags and the page count, never a pixel, and modes 0 and 9 leave that to
+Delete OLD_TIFFs. A palette page that is planar, or has an extra channel that is not one alpha, came out in other
+colours; gray of 4 bits with an alpha got another alpha; RGB of 10 bits with an alpha other samples: `OK`. Mode 8, copy-exif
+and Delete OLD_TIFFs saw it (`pixel check failed`, `PIXEL_DIFF`), so no photo was lost. Found when the search was
+run through mode 1 too.
+- **Fix:** the same question refuses them, in every mode.
+- **Measured:** ImageMagick alone, gray, RGB, CMYK, palette and CIELab, every depth from 1 to 16 bits, 0 to 2
+  extra samples, planar or not, several widths: what is changed is what the question refuses. Uncompressed YCbCr becomes RGB, within one step of
+  the TIFF formula: the same picture, as before (mode 8 refuses it).
+
+### CRITICAL - Delete OLD_TIFFs deleted the original of such a copy
+**Issue:** `_compare_tiff_metadata` compares through ImageMagick: `IDENTICAL`.
+- **Fix:** it asks `written_wrong` of the BACKUP before any compare (`_wrong_copy_refusal`): `WRONG_COPY (<reason>)`,
+  kept, whatever the copy looks like, unless the two files have the same bytes. Restore keeps both
+  (`KEPT (both files; WRONG_COPY ...)`): putting the original back would lose an edit nothing here can see. It no longer says
+  that an old negative which lost a tag "was also edited" (round 54's n3). Any page of the backup counts, a preview too.
+
+### HIGH - a read that failed counted as "nothing wrong" (round 54's p1)
+**Issue:** `except (TiffRawError, OSError): pass` in `_unproven_page`: one failed read, the next ones good, and a real
+16-bit photo was converted to its alpha.
+- **Fix:** refused there, in compress, copy-exif, thumbnails (`ERROR (cannot be opened)` or `ERROR (the pages cannot be
+  read)`) and in the purge.
+- **A file only `tiffraw.read_structure` refuses** -- a tag given twice, a type of Exif 3, a value outside the file --
+  is not one that cannot be read: `page_numbers` reads the five tags the question needs and judges nothing else.
+  compress always ended such a file with `ERROR (metadata not carried: the tags cannot be read ...)`, and still does;
+  copy-exif compresses some of them with the picture exact, and still does.
+
+### MEDIUM - thumbnails showed the alpha, or a negative
+**Issue:** the JPEG of a planar gray photo with an opaque alpha was blank white, `OK`.
+- **Fix:** `SKIP (no thumbnail: <reason>)`, for the page or pages asked for; also in a dry run.
+
+### MEDIUM - copy-exif never checked the size and the metadata of its ZIP (round 53's m1)
+**Issue:** the pixel compare calls a cut of a flat border identical, and sees no tag; the ZIP replaces the TIFF.
+- **Fix:** `tw.tiff_metadata_diff` before the pixel gate, as in compress: `ERROR (metadata not carried: ...)`. A TIFF with a tag
+  tiffraw cannot parse cannot be checked: its page sizes are, and the line says `OK+ZIP [tags not checked: ...]`.
+
+### LOW - reasons that were missing or not true
+- copy-exif on a read-only TIFF, or one another program holds open, said only `ERROR (exiftool EXIF)`; with
+  `--output-dir` it added `it is not there any more`, of the copy it had removed itself. `tw.write_problem` says why, and is
+  asked before the copy goes (round 53's m2, round 54's m5).
+- `REAL_16BIT` also labelled an 8-bit copy that was only edited, or a check that could not run: `COPY_IN_8_BITS` now
+  (round 54's m4). Restore calls what could not be checked by its name, never "edited" (`_is_unchecked`).
+
+### LOW - thumbnails --remove measured a file that could be swapped (round 53's r4)
+**Issue:** a photo `a[1]_thumb.tif` taken away in the milliseconds before ImageMagick opened it: the twin was measured and
+the photo, back again, deleted.
+- **Fix:** the file is held open while ImageMagick runs; Windows then refuses to move it.
+
 ## v3.4.0-dev20 - Audit round 54: the padded conversion proves every sample
 
 The first of the three rounds of `261212_padded_detection_design.md` (its findings F1-F3; detection

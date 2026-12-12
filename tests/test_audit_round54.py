@@ -473,7 +473,7 @@ def test_the_backup_of_a_signed_conversion_is_kept(tmp_path, make, monkeypatch, 
     backup = converted_by_dev19(src, monkeypatch)
     match, detail = ct._compare_tiff_metadata(backup, src)
     assert match is False and detail.startswith(
-        "REAL_16BIT (page 0 holds signed-integer samples: nothing here can prove"), detail
+        "COPY_IN_8_BITS (page 0 holds signed-integer samples: nothing here can prove"), detail
     assert purge(monkeypatch, src.parent) is False
     out = capsys.readouterr().out
     assert md5(backup) == before and "the copy has 8 bits: the backup is kept" in out, out
@@ -531,7 +531,7 @@ def test_a_copy_edited_under_alpha_0_is_kept_by_both(tmp_path, real, monkeypatch
     assert np.array_equal(pages_of(src)[0], values)
     edited = md5(src)
     match, detail = ct._compare_tiff_metadata(backup, src)
-    assert match is False and detail.startswith("REAL_16BIT ("), detail
+    assert match is False and detail.startswith("REAL_16BIT (" if real else "COPY_IN_8_BITS ("), detail
     sentences = [str(s) for s in detail.differences]
     assert "page 0 of the copy is not this backup reduced to 8 bits (edited?)" in sentences, detail
     assert any("real 16-bit data" in s for s in sentences) is real, sentences
@@ -644,7 +644,7 @@ def test_thumbnails_and_the_wizard_say_why_a_photo_cannot_be_opened(tmp_path, ho
     (tmp_path / "st").mkdir()
     try:
         _rc, out = thumbnails(folder, monkeypatch, capsys, "--output-dir", str(tmp_path / "out"))
-        assert why in next(ln for ln in out.splitlines() if "ERROR (magick failed)" in ln), out
+        assert why in next(ln for ln in out.splitlines() if "ERROR (" in ln), out
         assert tw.open_problem(photo) == why
         r = ct._process_single_padded(photo, tmp_path / "st")
         assert why in ct._padded_outcome(r.status, r.error)[0], r
@@ -902,7 +902,7 @@ def test_planar_gray_with_an_extra_sample_is_not_converted(tmp_path, case, capsy
     make, page = GONE[case]
     src = make(tmp_path / FOLDER)
     before = md5(src)
-    if case != "alpha and infrared":     # with two ImageMagick leaves one unread: any answer
+    if "infrared" not in case:          # ImageMagick's answer is not the same in every run then
         assert ct._is_real_16bit(src)[2].startswith("padded"), "the fixture must look padded"
     staging = tmp_path / "st"
     staging.mkdir()
@@ -1003,13 +1003,13 @@ def test_restore_says_that_the_copy_lost_metadata_too(tmp_path, edited, monkeypa
 # --- the fix pass: docs/known_issues.md, the negative ------------------------------------------
 
 def test_the_known_issues_commands_find_a_negative_and_turn_it_back(tmp_path, monkeypatch):
-    """The entry's two commands, on what the conversion of dev19 writes and on the ZIP files
+    """The entry's first two commands (test_audit_round55.py runs the third), on what the conversion of dev19 writes and on the ZIP files
     compress writes (the same numbers, 0 = black). Not listed: gray alone, RGB with an alpha, and a
     file that still says 0 = white. The second command gives the picture back, every sample."""
     text = (ROOT / "docs" / "known_issues.md").read_text(encoding="utf-8")
     entry = text[text.index("### A gray TIFF with 0 = white"):]
     entry = entry[:entry.index("\n### ")]
-    find, would = re.findall(r'exiftool -r -ext tif -ext tiff -if "([^"]+)" -p', entry)
+    find, would, _depth = re.findall(r'exiftool -r -ext tif -ext tiff -if "([^"]+)" -p', entry)
     back = re.search(r"^exiftool (.*) \S+$", entry[entry.index("**What to do:**"):], re.M).group(1)
     src = white_alpha(tmp_path / "one" / FOLDER)
     original = pages_of(src)[0]

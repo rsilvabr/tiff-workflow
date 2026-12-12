@@ -292,12 +292,13 @@ def _tiff_has_iptc_tag(tiff):
 
 
 class ZipStaged(NamedTuple):
-    """What _zip_staged did. Neither field set: the staged file may be registered for the move.
+    """What _zip_staged did. Neither `error` nor `skip` set: the staged file may be registered for the move.
     `error`: the ERROR result line -- the staged file is gone, and so is the copy in
     --output-dir. `skip`: why the ZIP step was not even tried; nothing was written, the EXIF
-    copy (and the copy in --output-dir) stays: OK+SKIP-ZIP."""
+    copy (and the copy in --output-dir) stays: OK+SKIP-ZIP. `note`: what the OK line adds."""
     error: str = ""
     skip: str = ""
+    note: str = ""
 
 
 def _zip_staged(run, name, tiff_target, facts, write_dst, timeout, load_factor, drop_copy, own):
@@ -310,13 +311,24 @@ def _zip_staged(run, name, tiff_target, facts, write_dst, timeout, load_factor, 
     # picks the -type that keeps it and is the reference for the layout gate after the write.
     src_pages = facts.pages
     if src_pages is None:
+        why = tw.because(tiff_target)
         drop_copy()
-        return ZipStaged(error=f"ERROR (sample layout unreadable) | {name}{tw.because(tiff_target)}")
+        return ZipStaged(error=f"ERROR (sample layout unreadable) | {name}{why}")
     if tw.layout_has_float(src_pages):
         # The EXIF is in; a ZIP through ImageMagick would round floating-point samples (audit
         # round 46, D-2): the ZIP step is skipped and the copy kept, as for the alpha below.
         return ZipStaged(skip=tw.FLOAT_NOT_REWRITTEN)
     type_args = tw.magick_keep_type_args(src_pages)
+    # A page ImageMagick would write as another picture, with the pixel gate below blind to it
+    # (audit round 55): the ZIP step is skipped and the EXIF copy kept, as for the alpha below.
+    try:
+        wrong = tw.written_wrong(tiff_target)
+    except tw.tiffraw.TiffRawError as e:
+        line = tw.pages_unreadable_line(tiff_target, name, e)
+        drop_copy()
+        return ZipStaged(error=line)
+    if wrong:
+        return ZipStaged(skip=wrong)
     if not tw.associated_alpha_rewritable(tiff_target, src_pages, timeout):
         # The EXIF is in; only the ZIP cannot be made without changing the alpha. Nothing is
         # wrong with the file: the ZIP step is skipped and the copy kept (audit round 34;
@@ -379,10 +391,43 @@ def _zip_staged(run, name, tiff_target, facts, write_dst, timeout, load_factor, 
         drop_staged()
         codes = " ".join(str(c) for c in done.lost)
         return ZipStaged(error=f"ERROR (private tags {codes} would be lost - original untouched) | {name}")
+    # The size and the metadata, read back by an independent reader as in compress (audit round 55,
+    # round 53's m1): until then nothing looked at them, and the ZIP takes the TIFF's place.
+    diff = tw.tiff_metadata_diff(tiff_target, write_dst)
+    note = ""
+    if diff:
+        unparsed = _unparsed_tag(tiff_target)
+        if unparsed and _same_page_sizes(tiff_target, write_dst):
+            note = f" [tags not checked: {unparsed}]"
+        else:
+            drop_staged()
+            return ZipStaged(error=f"ERROR (metadata not carried: {diff[0]} - original untouched) "
+                                   f"| {name}")
     if not tw.pixel_identical(tiff_target, write_dst, timeout, load_factor):
         drop_staged()
         return ZipStaged(error=f"ERROR (ZIP pixel verification failed - original untouched) | {name}")
-    return ZipStaged()
+    return ZipStaged(note=note)
+
+
+def _unparsed_tag(tiff):
+    """What tiffraw cannot parse of a TIFF that can be read -- a tag given twice, a type of Exif 3
+    -- or "". Such a file has always been compressed here, and its picture comes out right (audit
+    round 55): it still is, and the line says that its tags were not checked."""
+    try:
+        tw.tiffraw.read_structure(tiff)
+    except tw.tiffraw.TiffRawError as e:
+        return "" if tw.open_problem(tiff) else tw.one_line(str(e))[:120]
+    return ""
+
+
+def _same_page_sizes(a, b):
+    """The same number of pages, each of the same width and height, read without the tags that
+    cannot be parsed. False when a file cannot be read."""
+    try:
+        sizes = [tw.tiffraw.page_numbers(p, (256, 257)) for p in (a, b)]
+    except tw.tiffraw.TiffRawError:
+        return False
+    return bool(sizes[0]) and sizes[0] == sizes[1]
 
 
 def process_pair(run, p, write_dir, final_dir, load_factor):
@@ -604,8 +649,9 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
     # named "Error opening file [x]" made every TIFF an ERROR (audit round 36, F2-2-07).
     said = tw.without_paths(out, [p.jpeg, jpeg_tag_source, tiff_target])
     if not copied or re.search("Error opening file", said, re.I):
+        why = tw.write_problem(tiff_target)     # before the copy goes: then it is "not there"
         drop_copy()
-        return PairResult(f"ERROR (exiftool EXIF) | {name}{tw.because(tiff_target)}")
+        return PairResult(f"ERROR (exiftool EXIF) | {name}{f' | {why}' if why else ''}")
 
     if not opt["compress_zip"]:
         failed = land_copy()
@@ -631,9 +677,9 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
         facts = None
     comp = facts.compression if facts else ""
     if not comp:
+        why = tw.because(tiff_target)
         drop_copy()
-        return PairResult(f"ERROR (exiftool check) | {name} | cannot detect compression"
-                          f"{tw.because(tiff_target)}")
+        return PairResult(f"ERROR (exiftool check) | {name} | cannot detect compression{why}")
     if tw.is_compressed(comp, opt["skip_lzw_as_compressed"]):
         failed = land_copy()
         if failed:
@@ -678,7 +724,8 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
 
     drop_copy()
     head = "WARN (heuristic JPEG match)" if heur else "OK+ZIP"
-    return PairResult(f"{head} | {name} <= {jpeg_name}{heur_suffix}{raw_suffix}", staged=staging_name,
+    return PairResult(f"{head}{zipped.note} | {name} <= {jpeg_name}{heur_suffix}{raw_suffix}",
+                      staged=staging_name,
                       src_length=read_length, src_mtime_ns=read_mtime_ns, dst_seen=dst_seen,
                       dst_seen_as=dst_seen_as)
 

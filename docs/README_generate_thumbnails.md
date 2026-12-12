@@ -71,6 +71,11 @@ RENAME (thumbnail name already taken) | photo.tif -> photo_thumb_v2.jpg
 Re-running with the SAME options is a no-op: existing thumbnails are detected (with `--page all`,
 its `name_thumb-N` frames) and reported as `SKIP (exists)`.
 
+A few rare kinds of gray TIFF are read by ImageMagick as another picture: the alpha in place of the photo,
+or a negative. No thumbnail is made of such a page (since 3.4.0-dev21): `SKIP (no thumbnail: page 0 is
+gray ...)` with the reason, exit 0. The kinds are in
+[README_compress_tiff_zip.md](README_compress_tiff_zip.md).
+
 The check is by NAME, not by content: changing `--size` or `--quality` alone does not regenerate
 anything, because the thumbnail of that name already exists. Use `--remove` first when you want a
 different size. (`--page all` and `--page <n>` write different names, so switching between them does

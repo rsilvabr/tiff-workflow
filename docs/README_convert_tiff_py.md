@@ -173,7 +173,7 @@ by hand). Answer no to restore everything, as before.
 Restoring everything then asks **"Put the originals back over their compressed copies?"**
 (default no). No: a backup whose place holds a file stays in OLD_TIFFs (`SKIP (exists)`). Yes
 (since 3.4.0-dev10): each file in the place is first compared with its backup by the check
-Delete OLD_TIFFs uses (option 6), and one of three things happens:
+Delete OLD_TIFFs uses (option 6), and one of four things happens:
 
 - it is the backup's compressed copy -> `OVERWRITE`: the original takes its place;
 - it is a copy that lost metadata the backup holds and differs from it in nothing else (what
@@ -182,6 +182,9 @@ Delete OLD_TIFFs uses (option 6), and one of three things happens:
   the same way: Restore puts it back. An 8-bit copy of a backup with real 16-bit data is one too:
   `OVERWRITE (its copy had lost 16-bit data)`, or `(... 16-bit data and metadata)` when it lost
   both (since 3.4.0-dev20);
+- the backup is of a kind that ImageMagick writes wrong ([known_issues.md](known_issues.md), the first
+  entries) -> `KEPT (both files; WRONG_COPY (<why>))` (since 3.4.0-dev21): the copy can be a negative or hold
+  no picture. Open the two, and move the original back by hand where it is the right one;
 - anything else -- pixels that differ (retouched after it was compressed, or another photo),
   keywords, a rating or a caption a catalogue wrote into the copy, a value changed, a file that
   cannot be read or changed while it was compared -> `KEPT (differs from its backup: <reason>)`.
@@ -249,7 +252,11 @@ without the REDUCEDIMAGE marker counts as one too, by the rule `--generate-thumb
 the padded
 conversion's 8-bit copy of a 16-bit backup may differ only in the depth and the sample values, and
 lets the backup go only when every page of the backup itself is proven padded (since 3.4.0-dev20;
-else `REAL_16BIT`: the backup is the only full copy, keep it).
+else `REAL_16BIT`: the backup is the only full copy, keep it; `COPY_IN_8_BITS` when the copy was edited or
+something could not be checked: it is kept, compare the two).
+A backup of a kind that ImageMagick writes wrong is kept whatever its copy looks like (since 3.4.0-dev21:
+`WRONG_COPY (page 0 is gray ...)`), because no compare can see what the copy lost; only a copy with exactly
+the same bytes lets it go.
 Anything else keeps the backup: `MISMATCH` with the reason. A copy that lost metadata (what
 compress wrote before 3.4.0-dev2, the padded conversion before 3.4.0-dev5) never lets its backup
 go -- it is the only full copy of those tags; the run says so and points to
@@ -311,9 +318,8 @@ original sample by sample, on every page, and kept only when they are identical;
 real 16-bit data is skipped with a message naming the page, never rounded down. Since 3.4.0-dev20
 that includes the colour under fully transparent pixels and a preview page of 16 bits, and a file
 whose samples the comparison cannot judge (signed, premultiplied transparency, Lab or YCbCr at 16
-bits) is skipped before anything is written. So is a gray file with 0 = white and an alpha or another
-extra channel, or marked `PlanarConfiguration` 2, which ImageMagick writes as a negative, and a gray file with an extra channel stored one
-channel after the other, whose picture ImageMagick loses. Diagnose itself looks at the first page only, so it can list a
+bits) is skipped before anything is written. So is a file of a kind that ImageMagick writes wrong: the ones
+that compress refuses ([README_compress_tiff_zip.md](README_compress_tiff_zip.md)). Diagnose itself looks at the first page only, so it can list a
 file as padded that the conversion then refuses. What earlier versions changed:
 [known_issues.md](known_issues.md).
 Each converted file gets one new `xmpMM:History` entry (`Action=converted`,
