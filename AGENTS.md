@@ -414,7 +414,9 @@ starts it.
   photo from its twin's pixels, `OK`): for such a name it sends the plain path and `-delete`s the
   other pages, and refuses a file magick cannot open -- gone, not readable (Python's `open` is asked:
   `presence` says "file" for one whose permissions deny reading), or past 259 `tw.path_units` (UTF-16
-  units, what every Windows limit counts; `len()` gives 1 for an emoji or U+20BB7, which are 2: its
+  units, what every Windows limit counts, of the path as written AND cleaned; `tw.open_problem` is the one
+  place that says why, and every message about a file that did not read asks it -- never "corrupted"
+  for a file that does not open, round 54; `len()` gives 1 for an emoji or U+20BB7, which are 2: its
   checker's B1, a photo replaced by its twin) -- for there the name is a pattern again; no alias, no
   copy. The wizard's whole-file reads go the same way (`_magick_plain`). Only the FILE name counts (864 reads with globs in folder names, 0 wrong), and no output name globs.
   Never write `f"{...}[0]"` by hand (an AST test). The wizard routes such

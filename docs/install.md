@@ -98,5 +98,6 @@ python convert_tiff.py
 | PATH still not working | Terminal not restarted | Close and reopen the terminal completely |
 | `No module named 'tiff_workflow'` | `convert_tiff.py` was copied without the folder `tiff_workflow` | Keep the folder `tiff_workflow` next to `convert_tiff.py` (copy both) |
 | `attempted relative import with no known parent package` | A file of `tiff_workflow\` was started on its own | Start it through `convert_tiff.py`: `python convert_tiff.py compress ...` (also `copy-exif`, `thumbnails`) |
+| "ERROR (cannot be opened)" | the path has more than 259 characters, or the file may not be read (the line says which) | shorten the path, or look at the file's permissions; the photo itself is not at fault |
 | "ERROR (exiftool check) — cannot detect compression" | exiftool can't read the file | `exiftool -s -s -s -Compression photo.tif` — should output a name such as `Uncompressed`, `LZW`, `Deflate` or `Adobe Deflate` |
 | "ERROR (magick) — compression failed" | magick can't read the file | `magick identify -verbose photo.tif` — should display image info without errors |

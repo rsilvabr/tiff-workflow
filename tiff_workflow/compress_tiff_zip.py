@@ -1042,7 +1042,7 @@ def _compress_job(run, t, load, own):
         try:
             comp = tw.ifd0_compression(src)
         except tw.ToolError:
-            return res(f"ERROR (exiftool check) | {name} | cannot detect compression")
+            return res(f"ERROR (exiftool check) | {name} | cannot detect compression{tw.because(src)}")
     # The SKIP decision runs for pre-probed files too: the plan of modes 0/9 made the same one.
     skip_line, recompress = _compressed_skip(run, src, name, comp)
     if skip_line:
@@ -1077,7 +1077,7 @@ def _compress_job(run, t, load, own):
     if opt["safe_mode"] and not t.safe_checked:
         pc = tw.tiff_page_count(src, timeout)
         if not pc.ok:
-            return res(tw.page_count_error_line(pc, name))
+            return res(tw.page_count_error_line(pc, name, src))
         if pc.count > 1 and not tw.tiff_has_only_subfile_pages(
                 src, pc.count, tw.THUMBNAIL_PAGE_TYPES, timeout):
             return res(f"MULTI ({pc.count} pages - skipped) | {name}", multi=src)
@@ -1137,7 +1137,8 @@ def _compress_job(run, t, load, own):
     except tw.ToolError:
         facts = None
     if facts is None or facts.pages is None:
-        return refused(f"ERROR (sample layout unreadable) | {name}", "sample layout unreadable")
+        return refused(f"ERROR (sample layout unreadable) | {name}{tw.because(src)}",
+                       "sample layout unreadable")
     src_pages = facts.pages
     # Floating-point samples come back rounded through ImageMagick, and its compare calls the
     # result identical (audit round 46, D-2; owner's answer Q10): such a file is never
@@ -1628,7 +1629,7 @@ def _keep_original_job(run, f, final_dst, write_dst, pre_comp, comp_map):
         except tw.ToolError:
             comp = ""
     if not comp:
-        run.count(f"ERROR (exiftool check) | {f.name} | cannot detect compression")
+        run.count(f"ERROR (exiftool check) | {f.name} | cannot detect compression{tw.because(f.path)}")
         return None
     # the decision process_job makes for the other modes (_compressed_skip, one copy)
     skip_line, _recompress = _compressed_skip(run, f.path, f.name, comp)
@@ -1640,7 +1641,7 @@ def _keep_original_job(run, f, final_dst, write_dst, pre_comp, comp_map):
     if opt["safe_mode"]:
         pc = tw.tiff_page_count(f.path, opt["magick_timeout"])
         if not pc.ok:
-            run.count(tw.page_count_error_line(pc, f.name))
+            run.count(tw.page_count_error_line(pc, f.name, f.path))
             return None
         if pc.count > 1 and not tw.tiff_has_only_subfile_pages(
                 f.path, pc.count, tw.THUMBNAIL_PAGE_TYPES, opt["magick_timeout"]):

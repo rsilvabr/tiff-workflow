@@ -3751,6 +3751,16 @@ def _metadata_gate(old_path: Path, new_path: Path, pairs, thumb_page: bool) -> T
     return True, ", padded 16 -> 8-bit" if padded else ""
 
 
+def _which_cannot_be_opened(old_path: Path, new_path: Path) -> str:
+    """Which file of a purge pair cannot be opened, and why (tw.open_problem), for the verdict;
+    "" when both open."""
+    for label, path in (("the backup", old_path), ("the copy", new_path)):
+        why = tw.open_problem(path)
+        if why:
+            return f": {label} cannot be opened, {why}"
+    return ""
+
+
 @_scoped_magick_aliases
 def _compare_tiff_metadata(old_path: Path, new_path: Path) -> tuple[bool, str]:
     """The gate of Delete OLD_TIFFs (it authorises deleting the backup `old_path`) and of
@@ -3792,7 +3802,7 @@ def _compare_tiff_metadata(old_path: Path, new_path: Path) -> tuple[bool, str]:
     new_w, new_h = _tiff_dimensions(new_path)
 
     if old_w is None or new_w is None:
-        return False, "magick identify failed"
+        return False, "magick identify failed" + _which_cannot_be_opened(old_path, new_path)
 
     if old_w != new_w or old_h != new_h:
         return False, f"DIMENSION_MISMATCH {old_w}x{old_h} vs {new_w}x{new_h}"
@@ -3803,7 +3813,8 @@ def _compare_tiff_metadata(old_path: Path, new_path: Path) -> tuple[bool, str]:
     old_pages = _tiff_page_count(old_path)
     new_pages = _tiff_page_count(new_path)
     if old_pages is None or new_pages is None:
-        return False, "page count unreadable (cannot verify pages were preserved)"
+        return False, ("page count unreadable (cannot verify pages were preserved)"
+                       + _which_cannot_be_opened(old_path, new_path))
     # A differing page count is still a refusal by default -- it is decided below, together
     # with the one exception (a thumbnail page added or regenerated), so that the exception
     # cannot be reached without reading the page layout of BOTH files.
@@ -3931,7 +3942,8 @@ def _is_real_16bit(tiff_path: Path) -> tuple[bool, float, str]:
 
     depth, err_msg = get_depth(tiff_path)
     if depth is None:
-        return False, 0.0, f"magick identify failed: {err_msg}"
+        why = tw.open_problem(tiff_path)
+        return False, 0.0, f"cannot be opened: {why}" if why else f"magick identify failed: {err_msg}"
     if depth != 16:
         return False, 0.0, f"{depth}-bit (not 16-bit)"
 
@@ -4686,7 +4698,7 @@ def _process_single_padded(tiff_path, staging) -> PaddedResult:
     extras_ok = _tiff_extra_pages_are_thumbnails(tiff_path)
     if extras_ok is not True:
         status = "multi_page_refused" if extras_ok is False else "page_layout_unreadable"
-        return res(status)
+        return res(status, tw.open_problem(tiff_path) or None if extras_ok is None else None)
 
     # audit round 28: magick reduces an all-neutral RGB page to one gray channel (and writes
     # a neutral RGB+IR scan with half its samples), and the pixel gate below compares through
@@ -4694,7 +4706,7 @@ def _process_single_padded(tiff_path, staging) -> PaddedResult:
     # pin it with -type, and compare it again after the write.
     src_layout = _tiff_sample_layout(tiff_path)
     if src_layout is None:
-        return res("layout_unreadable")
+        return res("layout_unreadable", tw.open_problem(tiff_path) or None)
     # audit round 49 (rounds 45/46 notes): the backends' two source gates, here too -- a float
     # page (float16 reads as 16-bit to magick; its compare cannot prove float values) is never
     # rewritten, and a Deflate source that does not inflate is damaged, never "converted"
@@ -4987,7 +4999,7 @@ def _padded_outcome(status: str, error: Optional[str]) -> Optional[Tuple[str, st
                   "diagnosis only looked at page 0, so converting the whole file could "
                   "down-convert pages that were never checked"
                   if status == "multi_page_refused"
-                  else "page layout unreadable")
+                  else "page layout unreadable" + (f": {error}" if error else ""))
         return f"    SKIPPED: {reason} -- original preserved", "yellow"
     if status == "float_refused":
         return ("    SKIPPED: floating-point samples -- the pixel compare cannot prove them; "

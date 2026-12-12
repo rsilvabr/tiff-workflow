@@ -4506,10 +4506,12 @@ class TestThumbnails:
         tw.MagickResult(False, -1, []), tw.MagickResult(False, 0, []),
         tw.MagickResult(False, 0, ["64"]), tw.MagickResult(False, 0, ["64 x"]),
     ])
-    def test_remove_keeps_a_tiff_it_cannot_measure(self, monkeypatch, result):
+    def test_remove_keeps_a_tiff_it_cannot_measure(self, tmp_path, monkeypatch, result):
         """Fail closed: a timeout, a non-zero exit or output that is not two numbers."""
         monkeypatch.setattr(tw, "magick_probe", lambda args, timeout=30: result)
-        assert gt._own_thumbnail("a_thumb.TIFF", 4096) == (False, "size unreadable")
+        photo = tmp_path / "a_thumb.TIFF"      # it opens: the size alone is at fault (audit round 54)
+        photo.write_bytes(b"II")
+        assert gt._own_thumbnail(str(photo), 4096) == (False, "size unreadable")
 
     def test_remove_measures_the_other_formats_too(self, monkeypatch):
         """Audit round 41 (B-3): a hitchhiker_thumb.jpg of 3000x2000 was deleted unread -- this

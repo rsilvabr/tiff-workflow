@@ -1164,18 +1164,42 @@ _MAGICK_PATTERN_RE = re.compile(r"[\[\]{}*?]")
 MAGICK_MAX_PATH = 259
 
 
-def _magick_opens(path):
-    """Can ImageMagick open this file by its plain name? Asked of a name with pattern characters
-    only, right before magick starts: short enough, and opened here the way magick will (a file
-    whose permissions deny reading is "there" to os.stat, and magick, which cannot open it, opened
-    its twin; audit round 53, its checker's B1)."""
-    if presence(path) != "file" or path_units(full_path(path)) > MAGICK_MAX_PATH:
-        return False
+def open_problem(path):
+    """Why ImageMagick cannot open this file by its plain name, in words for the user, or "" when it
+    can. The one place that says it (audit round 54, round 53's r1: a photo refused for the length of
+    its path or its permissions was called "possibly corrupted", which is a reason to delete it).
+    The length is asked of the path as it is written too, not only of the cleaned one: `x\\..\\a[1].tif`
+    of 260 is too long for ImageMagick although the file it names is not (r2). And the file is opened
+    here the way ImageMagick will: one whose permissions deny reading is "there" to os.stat (audit
+    round 53, its checker's B1)."""
+    units = max(path_units(path), path_units(full_path(path)))
+    if units > MAGICK_MAX_PATH:
+        return f"its path is too long ({units} characters, Windows allows {MAGICK_MAX_PATH})"
+    there = presence(path)
+    if there == "absent":
+        return "it is not there any more"
+    if there == "other":
+        return "it is not a file"
     try:
         with open(path, "rb"):
-            return True
-    except OSError:
-        return False
+            return ""
+    except PermissionError:
+        return "you have no permission to read it, or another program holds it open"
+    except OSError as e:
+        return f"it cannot be opened ({e.strerror or e})"
+
+
+def because(path):
+    """` | <why>` for a result line about a file that could not be read, or "" when it opens: then
+    something in the file is at fault, and the line says only what failed."""
+    why = open_problem(path)
+    return f" | {why}" if why else ""
+
+
+def _magick_opens(path):
+    """Can ImageMagick open this file by its plain name? Asked of a name with pattern characters
+    only, right before magick starts."""
+    return not open_problem(path)
 
 
 class MagickInput(str):
@@ -1198,8 +1222,8 @@ class MagickInput(str):
         # cannot be read, or is too long for it, is a pattern again, and magick would open a file
         # that matches.
         if not _magick_opens(self.path):
-            text = (f"ImageMagick cannot open {self.path} by its name, and would open another "
-                    f"file that matches the [ ] or {{ }} in it: not read")
+            text = (f"not read, {open_problem(self.path) or 'it did not open'}: {self.path} "
+                    f"(ImageMagick would open another file that matches the [ ] or {{ }} in its name)")
             raise ToolError(text, text, -1)
         if self.page is None:
             return [self.path]
@@ -1258,6 +1282,7 @@ def magick_run(args):
     stderr, as text). Raises ToolError, with that text as its `output`, when magick exits
     non-zero or cannot be started (exit_code -1, the OSError text as output), or when an input
     has a name it would read as a pattern and cannot open (magick_input). A
+    file that cannot be opened is said first, with the reason (open_problem). A
     conversion that hangs hangs the run -- visible, interruptible and non-destructive,
     since nothing replaces an original before the gates have passed. Exit 0 is not proof
     of a file: the callers check that the output exists."""
@@ -1267,6 +1292,11 @@ def magick_run(args):
         raise ToolError(f"magick could not be started: {e}", str(e), -1) from e
     text = _text(out) + _text(err)
     if rc != 0:
+        for a in args:
+            why = open_problem(a.path) if isinstance(a, MagickInput) else ""
+            if why:
+                text = f"not read, {why}: {a.path}\n{text}"
+                break
         raise ToolError(f"magick exit {rc}", text, rc)
     return text
 
@@ -1497,8 +1527,12 @@ def tiff_page_count(path, timeout=30):
     return PageCount(True, int(val), "")
 
 
-def page_count_error_line(pc, name, what="identify output"):
-    """The ERROR result line for a page count that could not be read."""
+def page_count_error_line(pc, name, path, what="identify output"):
+    """The ERROR result line for a page count that could not be read. `path`: the file itself -- one
+    that cannot be opened is said as that, never "possibly corrupted" (audit round 54)."""
+    why = open_problem(path)
+    if why:
+        return f"ERROR (cannot be opened) | {name} | {why}"
     if pc.error == "timeout":
         return f"ERROR (magick timeout) | {name} | possibly corrupted"
     if pc.error.startswith("parse:"):

@@ -48,6 +48,22 @@ itself; the pair it saw is a 16-bit backup of mode 0/9 in `OLD_TIFFs\` whose cop
   backup reduced to 8 bits was edited (`_SampleDoubt`): both kept.
 - **Files:** `tiff_workflow/wizard.py`.
 
+### MEDIUM - a good photo was called "possibly corrupted" (round 53's r1)
+**Issue:** `page_count_error_line` says `possibly corrupted` whenever ImageMagick gives no page count. Since
+round 53 a photo refused for the length of its path or its permissions takes that way too, and the
+sentence is a reason to delete it. The other messages of such a file named the step that failed
+(`cannot detect compression`, `magick identify failed`, `page layout unreadable`, `size unreadable`), or
+ImageMagick's `No such file or directory` for a file that is there.
+- **Fix:** `tw.open_problem(path)`, the one place that says why a file cannot be opened: path too long, no
+  permission or held by another program, gone, not a file. Every message above asks it. A file that opens and
+  has no page count is still `possibly corrupted`.
+
+### LOW - the length of the path as it is written (round 53's r2)
+**Issue:** `_magick_opens` measured the cleaned path; ImageMagick measures what it is given.
+`x\..\a[1].tif` of 260 units passed and was read as `a1.tif`. No command writes such a path.
+- **Fix:** `open_problem` counts both.
+- **Files:** `tiff_workflow/common.py`, the three backends, `tiff_workflow/wizard.py`.
+
 ## v3.4.0-dev19 - Audit round 53: the wrong photo read, and the leftovers of rounds 41 to 52
 
 The last of the rounds planned in `261211_Fable_plan_audit-fixes.md` before the padded ones: round

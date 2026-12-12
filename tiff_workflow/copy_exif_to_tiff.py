@@ -311,7 +311,7 @@ def _zip_staged(run, name, tiff_target, facts, write_dst, timeout, load_factor, 
     src_pages = facts.pages
     if src_pages is None:
         drop_copy()
-        return ZipStaged(error=f"ERROR (sample layout unreadable) | {name}")
+        return ZipStaged(error=f"ERROR (sample layout unreadable) | {name}{tw.because(tiff_target)}")
     if tw.layout_has_float(src_pages):
         # The EXIF is in; a ZIP through ImageMagick would round floating-point samples (audit
         # round 46, D-2): the ZIP step is skipped and the copy kept, as for the alpha below.
@@ -451,7 +451,8 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
             out = tw.exiftool(["-q", "-q", "-G1", "-s", "-ExifIFD:all", tiff])
         except tw.ToolError:
             # Fail-closed: an unreadable TIFF must not be overwritten by the copy below
-            return PairResult(f"ERROR (exiftool EXIF check) | {name} | cannot inspect TIFF, not overwriting")
+            return PairResult(f"ERROR (exiftool EXIF check) | {name} | cannot inspect TIFF, not overwriting"
+                              f"{tw.because(tiff)}")
         if any(ln.strip() for ln in out.split("\n")):
             return PairResult(f"SKIP (already has EXIF) | {name}")
 
@@ -471,7 +472,7 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
     if opt["safe_mode"]:
         pc = tw.tiff_page_count(tiff, timeout)
         if not pc.ok:
-            return PairResult(tw.page_count_error_line(pc, name, "output"))
+            return PairResult(tw.page_count_error_line(pc, name, tiff, "output"))
         if pc.count > 1:
             # REDUCEDIMAGE/REDUCED only, like compress_tiff_zip.py: MASK and PAGE are real
             # pages here (scanner RGB+IR files).
@@ -604,7 +605,7 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
     said = tw.without_paths(out, [p.jpeg, jpeg_tag_source, tiff_target])
     if not copied or re.search("Error opening file", said, re.I):
         drop_copy()
-        return PairResult(f"ERROR (exiftool EXIF) | {name}")
+        return PairResult(f"ERROR (exiftool EXIF) | {name}{tw.because(tiff_target)}")
 
     if not opt["compress_zip"]:
         failed = land_copy()
@@ -631,7 +632,8 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
     comp = facts.compression if facts else ""
     if not comp:
         drop_copy()
-        return PairResult(f"ERROR (exiftool check) | {name} | cannot detect compression")
+        return PairResult(f"ERROR (exiftool check) | {name} | cannot detect compression"
+                          f"{tw.because(tiff_target)}")
     if tw.is_compressed(comp, opt["skip_lzw_as_compressed"]):
         failed = land_copy()
         if failed:

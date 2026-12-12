@@ -402,8 +402,11 @@ def _own_thumbnail(path, size):
                and all(len(p) == 2 and p[0].isdigit() and p[1].isdigit() for p in pages))
     if read_ok:
         w, h = max(((int(p[0]), int(p[1])) for p in pages), key=max)
-    if not read_ok or max(w, h) > size:
-        return False, f"{w}x{h} is larger than --size {size}" if read_ok else "size unreadable"
+    if not read_ok:
+        why = tw.open_problem(path)
+        return False, f"size unreadable: {why}" if why else "size unreadable"
+    if max(w, h) > size:
+        return False, f"{w}x{h} is larger than --size {size}"
     return True, ""
 
 

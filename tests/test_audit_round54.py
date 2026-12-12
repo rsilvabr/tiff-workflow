@@ -38,7 +38,9 @@ for p in (ROOT, TESTS):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
-from backends import allow_read, backend_cmd, deny_open  # noqa: E402,F401
+from backends import COMPRESS, COPY_EXIF  # noqa: E402
+from test_audit_round53 import (held, make_jpeg, run_backend, thumbnails, units,  # noqa: E402
+                                unreadable)
 
 from tiff_workflow import common as tw  # noqa: E402
 from tiff_workflow import wizard as ct  # noqa: E402
@@ -567,3 +569,110 @@ def test_the_known_issues_filter_finds_what_earlier_versions_converted(tmp_path,
                        timeout=120)
     listed = sorted(r.stdout.decode("utf-8").splitlines())
     assert listed == sorted(n for n, want in made.items() if want), (listed, r.stderr)
+
+
+# --- r1: a photo that cannot be opened is not "possibly corrupted"; r2: the path as written ------
+
+windows_only = pytest.mark.skipif(sys.platform != "win32", reason="Windows' limits and ACLs")
+TOO_LONG = "its path is too long (260 characters, Windows allows 259)"
+DENIED = "you have no permission to read it, or another program holds it open"
+#: what stops the photo, and whether its name has [ ] (then the twin beside it is what ImageMagick
+#: would open)
+STOPPED = [("emoji", "[1].tif", TOO_LONG), ("emoji", "b.tif", TOO_LONG),
+           ("denied", "[1].tif", DENIED), ("denied", "b.tif", DENIED)]
+
+
+def stopped(tmp_path, how, end, **kw):
+    return unreadable(tmp_path, how, end, "1.tif", **kw)
+
+
+@windows_only
+@pytest.mark.parametrize("how,end,why", STOPPED)
+@pytest.mark.parametrize("command", ["compress", "copy-exif"])
+def test_a_photo_that_cannot_be_opened_is_not_called_corrupted(tmp_path, command, how, end, why):
+    """dev19: `ERROR (magick page count failed) | <photo> | possibly corrupted`, a reason to delete
+    a good photo; compress, denied: `cannot detect compression` and nothing else."""
+    folder, name, _twin, want, _other, give_back = stopped(tmp_path, how, end)
+    script, args = (COMPRESS, ["--mode", "2", "--output-dir", tmp_path / "out 夏"])
+    if command == "copy-exif":
+        script, args = COPY_EXIF, []
+        jpg = make_jpeg(tmp_path / "one.jpg", tmp_path / "plain")
+        os.replace(jpg, tw.long_path(str(folder / (Path(name).stem + ".jpg"))))
+    try:
+        rc, out = run_backend("parallel", script, ["--input-dir", folder, *args], tmp_path)
+    finally:
+        give_back()
+    (line,) = [ln for ln in out.splitlines() if "ERROR (" in ln and name in ln]
+    assert rc == 1 and line.endswith(why) and "corrupt" not in out, out
+    assert np.array_equal(held(folder / name), want)
+
+
+@windows_only
+@pytest.mark.parametrize("how,end,why", STOPPED)
+def test_thumbnails_and_the_wizard_say_why_a_photo_cannot_be_opened(tmp_path, how, end, why,
+                                                                    monkeypatch, capsys):
+    folder, name, _twin, _want, _other, give_back = stopped(tmp_path, how, end)
+    photo = folder / name
+    good = write(tmp_path / "good", (stretched(eight(3)), RGB), name="b.tif")
+    (tmp_path / "st").mkdir()
+    try:
+        _rc, out = thumbnails(folder, monkeypatch, capsys, "--output-dir", str(tmp_path / "out"))
+        assert why in next(ln for ln in out.splitlines() if "ERROR (magick failed)" in ln), out
+        assert tw.open_problem(photo) == why
+        r = ct._process_single_padded(photo, tmp_path / "st")
+        assert why in ct._padded_outcome(r.status, r.error)[0], r
+        assert ct._compare_tiff_metadata(photo, good)[1].endswith(f"the backup cannot be opened, {why}")
+        assert ct._compare_tiff_metadata(good, photo)[1].endswith(f"the copy cannot be opened, {why}")
+        if how == "denied":     # a long path with [ ] in it is read through the wizard's alias
+            real, _rmse, detail = ct._is_real_16bit(photo)
+            assert not real and detail == f"cannot be opened: {why}"
+            assert ct._diagnose_status(real, detail) == "error"
+    finally:
+        give_back()
+
+
+@windows_only
+def test_remove_says_why_it_keeps_a_photo_it_cannot_open(tmp_path, monkeypatch, capsys):
+    folder, name, _twin, _want, _other, give_back = stopped(tmp_path, "denied", "b_thumb.tif")
+    try:
+        _rc, out = thumbnails(folder, monkeypatch, capsys, "--remove")
+    finally:
+        give_back()
+    assert f"size unreadable: {DENIED} - kept) | {name}" in out, out
+
+
+def test_a_file_that_opens_and_is_no_tiff_is_still_called_corrupted(tmp_path):
+    """The control: the sentence stays where it is true."""
+    folder = tmp_path / FOLDER
+    folder.mkdir()
+    (folder / NAME).write_bytes(b"II*\0junk" * 40)
+    pc = tw.tiff_page_count(str(folder / NAME))
+    line = tw.page_count_error_line(pc, NAME, str(folder / NAME))
+    assert line == f"ERROR (magick page count failed) | {NAME} | possibly corrupted"
+    (folder / NAME).unlink()
+    assert tw.page_count_error_line(pc, NAME, str(folder / NAME)).endswith("it is not there any more")
+
+
+@windows_only
+def test_the_path_as_it_is_written_is_measured_too(tmp_path):
+    """r2: `...\\x\\..\\a [1] 50%off.tif` of 260 to 262 units names a file whose cleaned path is short:
+    dev19 let ImageMagick try, and it opened the twin."""
+    src = write(tmp_path / FOLDER, (stretched(eight(3)), RGB), (eight(3, 12, 16).astype(np.uint8),
+                                                               PREVIEW))
+    assert tw.tiff_page_count(str(src)).count == 2 and tw.tiff_page_count(
+        str(src.parent / TWIN)).count == 1
+    for length in (259, 260, 261, 262):
+        fill = length - units(src.parent) - units(NAME) - len("\\\\..\\")
+        parts = []
+        while fill > 100:
+            parts, fill = [*parts, "x" * 50, ".."], fill - 54
+        written = os.path.join(str(src.parent), *parts, "x" * fill, "..", NAME)
+        assert units(written) == length and os.path.abspath(written) == str(src)
+        pc = tw.tiff_page_count(written)
+        if length == 259:
+            assert (pc.ok, pc.count) == (True, 2), pc
+            continue
+        assert not pc.ok, f"{length} units: {pc.count} page(s), the twin's"
+        with pytest.raises(tw.ToolError, match="too long"):
+            tw.magick_run([tw.magick_input(written, 0), "info:"])
+        assert ct._tiff_page_count(Path(written)) is None
