@@ -450,6 +450,6 @@ def test_the_lists():
     assert "ExifIFD:ExifVersion" in tw.WRITER_INVENTED_TAGS
     assert "-ExifVersion#" in tw._FACT_TAGS     # tiff_facts reads it: `present` says what to keep
     assert not set(tw.IPTC_RECORD_VERSION_TAGS) & set(tw.WRITER_INVENTED_TAGS)
-    assert tw.invented_tag_deletions(frozenset(), 1)[-1] == "-ExifIFD:ExifVersion="
-    assert tw.invented_tag_deletions(frozenset({"ExifIFD:ExifVersion"}), 1)[-1] != \
-        "-ExifIFD:ExifVersion="
+    assert "-ExifIFD:ExifVersion=" in tw.invented_tag_deletions(frozenset(), 1)
+    assert "-ExifIFD:ExifVersion=" not in \
+        tw.invented_tag_deletions(frozenset({"ExifIFD:ExifVersion"}), 1)

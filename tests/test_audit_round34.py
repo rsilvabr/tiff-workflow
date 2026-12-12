@@ -411,7 +411,7 @@ class TestSweepLeftovers:
         other = _photo(folder, f"{OTHER_ID}_0123456789ab_other.tif", b"OTHER")
         scan = _photo(folder, "0123abcd_0123456789ab_scan.tif", b"A PHOTO")
         swept = tw.sweep_leftovers([(str(photo), str(photo))], RUN_ID, False)
-        assert swept == tw.Swept([], [])
+        assert swept == tw.Swept([], [], [])
         assert other.read_bytes() == b"OTHER" and scan.read_bytes() == b"A PHOTO"
 
     def test_a_photo_named_with_digits_next_to_its_target_is_never_touched(self, tmp_path,

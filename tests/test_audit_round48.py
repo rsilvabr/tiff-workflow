@@ -289,7 +289,7 @@ def test_delete_old_tiffs_keeps_a_backup_whose_blocks_iptc_was_overwritten(tmp_p
 #: The EXIF tags the writers invent (tw.WRITER_INVENTED_TAGS) as v3.3.0 added them to a master
 #: that had none: ColorSpace 65535, ComponentsConfiguration, ExifVersion.
 INVENTED = [(0xA001, 3, 1, struct.pack("<H", 65535)), (0x9101, 7, 4, bytes([1, 2, 3, 0])),
-            (36864, 7, 4, b"0221")]
+            (36864, 7, 4, b"0232")]          # exiftool's value (round 53: any other is an edit)
 #: An EXIF tag of the photo's own: BodySerialNumber.
 SERIAL = (0xA431, 2, 9, b"SN-12345\0")
 

@@ -19,6 +19,21 @@ Development version, not published (tag only). Audit round 53: no backend reads 
 - **Mode 8 compresses such a photo too without thumbnails**: the check read the twin, so a healthy copy was refused (`pixel check failed`)
 - The metadata check of every rewrite compares the width and height of each page: ImageMagick calls a picture and a cut of it identical
 - `thumbnails --remove` judges a file by its largest page: a TIFF named `*_thumb.tif` with a small first page and a photo behind it is kept
+- **A read-only `.tiff` gives a read-only `.tif` in mode 8**, as modes 0 and 9 already did
+- **Mode 8 with `--delete-source` names the `.tiff` files it does not delete** because their `.tif` was there before the run: `NOTE: N .tiff source(s) not deleted ...`. Until now every later run said `SKIP (exists)` and nothing else
+- `--delete-source` with another mode than 8 is said to be ignored: `DeleteSource: ignored (mode 8 only)` and a WARN. It never deleted anything there, but the log said `DeleteSource: ON`
+- **A dry run says the SKIP of a floating-point TIFF** (it said `DRY (Uncompressed -> ZIP)`), and names the staging folder, not the output folder, when that is the one that cannot be made
+- `RESTORE FAILED` says why when something else is already in the photo's place
+- **A copy no longer gains a GPS or Interoperability version tag** the photo did not have; Delete OLD_TIFFs kept the backup of each such copy
+- **Delete OLD_TIFFs keeps the backup of a copy whose ColorSpace, ComponentsConfiguration or ExifVersion somebody added by hand**: any value was taken for one that earlier versions wrote
+- The metadata check refuses a file when exiftool answers without one tag for it: an empty answer for the original read as "nothing to lose"
+- A two-page TIFF whose pages hold their IPTC in a Photoshop block no longer gets the IPTC a second time on its second page
+- Restore OLD_TIFFs no longer calls a copy "also edited" when its tags could not be read, and says when it reads a photo's name (`IMG_20190815_143000.tif`) as a dated backup of another one
+- `tools/move_old_backups.py` sees a `--dest` inside its `--source` also when one is written with `\\?\`, and says what would go wrong in each case
+- The wizard's menu and questions say the same of mode 8: each TIFF is replaced in place by its compressed copy, with no backup. The menu said "next to each file"
+- The command lines the wizard shows have the quotes a path with spaces needs: they can be pasted at a `cmd` prompt
+
+For the release notes: a manifest preset whose CSV has a mode 2 row without a Destination (or with its Source as Destination) stops running since 3.4.0-dev17; the message names the row.
 
 ---
 

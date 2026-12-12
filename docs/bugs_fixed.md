@@ -62,6 +62,47 @@ passed all the same.
 **Fix:** by the largest page. A TIFF named `*_thumb.tif` with a small first page is kept when a larger
 one follows. **Files:** `tiff_workflow/generate_thumbnails.py`.
 
+### LOW - the metadata gates: an empty reading, a hand-made ColorSpace, two added version tags
+**Issue:** four leftovers of rounds 47 to 49. (a) An exiftool answer with no tag for a file (`[{}]`)
+was read as a file without tags: empty for the SOURCE, the gate found nothing lost. (b) Delete
+OLD_TIFFs ignored an added `ColorSpace`, `ComponentsConfiguration` or `ExifVersion` whatever it
+held, so a ColorSpace set by hand let the backup go. (c) exiftool gives a GPS or Interoperability
+directory it rebuilds a version tag (`GPSVersionID` 2.3.0.0, `InteropVersion` 0100); the copy had a
+tag its source did not, and Delete OLD_TIFFs kept the backup for ever. (d) The 33723 ImageMagick makes
+from the IPTC of a Photoshop block was deleted on page 0 only (round 47); on a later page it stayed.
+- **Fix:** (a) `metadata_readings` raises on an answer without a key besides `SourceFile`, and every gate
+  refuses. (b) only the values the writers give are ignored (`WRITER_INVENTED_VALUES`,
+  `invented_value`). (c) `DIRECTORY_VERSION_TAGS`, deleted in the copy where the source lacks them;
+  the purge does not ignore them, so the backups of copies made before stay. (d)
+  `photoshop_iptc_copy_deletion` does it for every page whose block came through.
+- **Left:** a Photoshop block on a later page ONLY, none on page 0: its IPTC is still written to page 0
+  and that page's block changed. No real file like that is known.
+- **Files:** `tiff_workflow/common.py`, `tiff_workflow/wizard.py`.
+
+### LOW - mode 8 and `--delete-source`: what was not said (B-9), and the read-only attribute (Q20)
+**Issue:** the log said `DeleteSource: ON` in modes that ignore it. A `.tiff` whose `.tif` was there
+before the run (an earlier run could not delete it, or it is another photo) was `SKIP (exists)` at
+every run, for ever, with no word that it stays. `RESTORE FAILED` ended in the path alone where a
+folder had the photo's name. And a read-only `.tiff` gave a writable `.tif` in mode 8.
+- **Fix:** `ignored (mode 8 only)` and a WARN; one NOTE that names them (nothing is deleted: no check
+  proves that the `.tif` is their copy); the reason; the attribute, as in modes 0/9.
+- **Files:** `tiff_workflow/compress_tiff_zip.py`.
+
+### LOW - messages (F-7, F-8, rounds 41 to 52)
+- The menu described modes 0 and 8 as "next to each file" and mode 4 as "parent folders renamed"; mode
+  8's three questions said three different things. One sentence now (`_MODE_8_DOES`).
+- The command lines on the screen had no quotes: a path with a space could not be pasted
+  (`_shown_command`; what runs is the list, as before).
+- A dry run says the SKIP of a float TIFF (round 46) and names the staging folder (round 52's n2).
+- Restore: "also edited" of a copy whose tags could not be read (round 44's n2); a photo of its own whose
+  name looks like a dated backup (its m2); a verdict could not be copied (its n1).
+- `tools/move_old_backups.py`: `\\?\E:\lib` against `E:\lib` read as another drive (round 41's m2), and
+  one sentence for three cases (its m4).
+- The clean-up keeps the `_exiftool_tmp` of a copy it keeps; one list was shared by every `Swept`
+  (round 49's m6, m5). The NOTE of an alias folder names what is in it (round 52's n5).
+- **Files:** `tiff_workflow/wizard.py`, `tiff_workflow/compress_tiff_zip.py`, `tiff_workflow/common.py`,
+  `tools/move_old_backups.py`.
+
 ## v3.4.0-dev18 - Audit round 52: the wizard's aliases, relative folders, exclude folders
 
 The twelfth round of the fixes for the audit of 2026-12-10, from the plan
@@ -639,8 +680,8 @@ backup as `IDENTICAL`.
 - **Fix:** a file with a page of SampleFormat 3 is never rewritten (`tw.layout_has_float`, read
   from the layout the worker already has, before anything is written): `SKIP (not rewritten -
   floating-point samples: ImageMagick would round them)`, exit 0, in every mode (also with
-  `--generate-thumbnail` and `--skip-compressed-with-thumb`; `--recompress-zip` never took a float
-  file, round 37). copy-exif `--compress-zip` copies the EXIF and says `OK+SKIP-ZIP
+  `--generate-thumbnail` and `--skip-compressed-with-thumb`; `--recompress-zip` takes no file
+  whose page 0 is float, round 37; one with a later float page gets the same SKIP). copy-exif `--compress-zip` copies the EXIF and says `OK+SKIP-ZIP
   (floating-point samples: ...)`. Delete OLD_TIFFs and Restore refuse a pair with a float page
   (`tw.tiff_has_float_page`, tiffraw; exiftool's layout when tiffraw cannot read it):
   `FLOAT_SAMPLES (the pixel compare cannot prove floating-point values: the backup is kept)`.
@@ -896,7 +937,7 @@ mode 8 left `_cs8_<id>\` with staged copies, mode 9 temp siblings and `_exiftool
 did not). The wizard also stopped printing at that moment, so nothing said what was left.
 - **Fix:** on the first Ctrl+C the wizard says `Stopping: the backend is putting things back -
   Ctrl+C again to stop it now`, keeps printing the backend's lines and waits for it to end; a
-  second Ctrl+C, or `BACKEND_STOP_GRACE_S` (60, a setting at the top of `wizard.py`) passing,
+  second Ctrl+C, or `BACKEND_STOP_GRACE_S` (60, a constant at the top of `wizard.py`) passing,
   stops it and what it started by force. The timeout and the unexpected-error branches still
   stop it at once. The return value stays -1 and "Interrupted by user." is still said: the
   two-step workflows gate on it.

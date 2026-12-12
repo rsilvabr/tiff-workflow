@@ -315,7 +315,9 @@ def test_move_tool_refuses_a_dest_that_is_the_source(tmp_path, how):
     try:
         rc, out = move_tool(root, dest)
         assert rc == 2, out
-        assert "ERROR: --dest" in out and "would be compared with themselves" in out, out
+        why = {"inside": "would find its own copies as backups",     # each case its own reason
+               "contains": "would share one tree"}.get(how, "would be compared with themselves")
+        assert "ERROR: --dest" in out and why in out, out
         assert tree(tmp_path) == before, out
         assert backup.is_file()
         if how == "inside":

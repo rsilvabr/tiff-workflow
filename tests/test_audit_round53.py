@@ -12,7 +12,9 @@ bug: a '%' in the path is doubled for ImageMagick, and the pattern then matches 
 """
 
 import ast
+import copy
 import os
+import pickle
 import shutil
 import subprocess
 import sys
@@ -28,9 +30,14 @@ for p in (ROOT, TESTS):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
+from test_audit_round41 import exif, library, move_tool  # noqa: E402
+from test_audit_round44 import keyword_pair, restore  # noqa: E402
 from test_audit_round45 import compress, need_tools  # noqa: E402
+from test_audit_round46 import FLOAT_SKIP, float_tiff, tifs_under  # noqa: E402
+from test_audit_round47 import IRB_TAG, make_tif, no_iptc_tag_anywhere, page_tags  # noqa: E402
 
 from tiff_workflow import common as tw  # noqa: E402
+from tiff_workflow import wizard as ct  # noqa: E402
 
 #: A roll's folder: no '%' (see above), and the same with one.
 ROLL = "190815_伊豆沼_夏 [FINAL]"
@@ -332,3 +339,322 @@ def test_no_backend_names_a_page_by_hand():
                         and "magick_path_spec" in ast.dump(node)):
                     hits.append(f"{name}.{fn.name}")
     assert hits == ["common.magick_input"], hits
+
+
+
+
+# --- Part B, 1: behaviour and gates ---------------------------------------------------------------
+
+@need_tools
+@pytest.mark.parametrize("extra", [[], ["--generate-thumbnail"]], ids=["plain", "thumb"])
+@pytest.mark.parametrize("mode", [0, 1, 8, 9])
+def test_a_dry_run_says_the_skip_of_a_float_tiff(tmp_path, monkeypatch, capsys, mode, extra):
+    """Round 46's checker: the dry run said `DRY (Uncompressed -> ZIP)`, the real run SKIP."""
+    folder = tmp_path / ROLL_PCT
+    src = float_tiff(folder)
+    for dry in (["--dry-run"], []):
+        rc, out = compress(folder, monkeypatch, capsys, mode, *extra, *dry)
+        assert rc == 0 and FLOAT_SKIP in out and "DRY (" not in out, out
+    assert tifs_under(folder) == [src.name]
+
+
+@need_tools
+@pytest.mark.parametrize("dtype, byteorder", [("float16", "<"), ("float32", ">")])
+@pytest.mark.parametrize("mode", [3, 4, 5, 6, 7])
+def test_a_float_tiff_is_never_rewritten_in_modes_3_to_7(tmp_path, monkeypatch, capsys, mode, dtype,
+                                                         byteorder):
+    """A control (round 46's m4): round 46's own tests ran modes 0, 1, 2, 8 and 9."""
+    folder = tmp_path / ROLL_PCT / ("_EXPORT/TIFF" if mode in (6, 7) else "a_TIFF")
+    src = float_tiff(folder, dtype, byteorder)
+    before = src.read_bytes()
+    rc, out = compress(tmp_path / ROLL_PCT, monkeypatch, capsys, mode)
+    assert rc == 0 and FLOAT_SKIP in out, out
+    assert src.read_bytes() == before and len(tifs_under(tmp_path / ROLL_PCT)) == 1
+
+
+@need_tools
+def test_recompress_zip_reaches_the_skip_of_a_later_float_page(tmp_path, monkeypatch, capsys):
+    """A control (round 46's m3): the comment said --recompress-zip never gets there; it does when
+    page 0 holds integers and a later page floats."""
+    folder = tmp_path / ROLL_PCT
+    src = float_tiff(folder, compression="zlib", page1_float_only=True)
+    before = src.read_bytes()
+    rc, out = compress(folder, monkeypatch, capsys, 8, "--recompress-zip", "--no-safe-mode")
+    assert rc == 0 and FLOAT_SKIP in out, out
+    assert src.read_bytes() == before
+
+
+def gps_tif(folder: Path, versions: bool) -> Path:
+    """A TIFF with a GPS and an Interoperability directory, with or without their version tags."""
+    src = make_tif(folder)
+    exif(src, "-q", "-overwrite_original", "-GPSLatitude=35.5", "-GPSLatitudeRef=N",
+         "-InteropIndex=R98")
+    if not versions:
+        exif(src, "-q", "-overwrite_original", "-GPSVersionID=", "-InteropVersion=")
+    have = {"GPS:GPSVersionID", "InteropIFD:InteropVersion"}
+    read = tw.metadata_readings([src])[0]
+    assert (have <= set(read)) == versions and "GPS:GPSLatitude" in read, sorted(read)
+    return src
+
+
+@need_tools
+@pytest.mark.parametrize("versions", [False, True], ids=["without", "with"])
+def test_no_version_tag_is_added_to_a_gps_or_interop_directory(tmp_path, monkeypatch, capsys,
+                                                               versions):
+    """Round 48's m3: exiftool added 2.3.0.0 and 0100, and Delete OLD_TIFFs then kept the backup of
+    a healthy copy (`GPS:GPSVersionID added`). "with": a control."""
+    folder = tmp_path / ROLL_PCT
+    src = gps_tif(folder, versions)
+    rc, out = compress(folder, monkeypatch, capsys, 9)
+    assert rc == 0 and "OK (Uncompressed -> ZIP)" in out, out
+    read = tw.metadata_readings([src])[0]
+    for key in ("GPS:GPSVersionID", "InteropIFD:InteropVersion"):
+        assert (key in read) == versions, key
+    assert read["GPS:GPSLatitude"] == 35.5 and "InteropIFD:InteropIndex" in read
+    ok, detail = ct._compare_tiff_metadata(folder / "OLD_TIFFs" / src.name, src)
+    assert ok and detail.startswith("IDENTICAL"), detail
+
+
+@need_tools
+def test_a_color_space_set_by_hand_is_an_edit(tmp_path, monkeypatch, capsys):
+    """Round 48's m4: the purge ignored an added ColorSpace whatever it held; only the values the
+    writers invent are ignored."""
+    folder = tmp_path / ROLL_PCT
+    src = make_tif(folder)
+    rc, out = compress(folder, monkeypatch, capsys, 9)
+    assert rc == 0, out
+    backup = folder / "OLD_TIFFs" / src.name
+    exif(src, "-q", "-overwrite_original", "-ExifIFD:ColorSpace#=65535")
+    ok, detail = ct._compare_tiff_metadata(backup, src)
+    assert ok, f"what v3.3.0 added is still ignored: {detail}"
+    exif(src, "-q", "-overwrite_original", "-ExifIFD:ColorSpace#=1")
+    ok, detail = ct._compare_tiff_metadata(backup, src)
+    assert not ok and "ExifIFD:ColorSpace added" in str(detail), detail
+
+
+def test_the_values_the_writers_invent():
+    v = tw.invented_value
+    assert v("ExifIFD:ColorSpace", 65535) and v("ExifIFD:ComponentsConfiguration", "1 2 3 0")
+    assert v("ExifIFD:ExifVersion", "0232") and v("ExifIFD:ExifVersion", "0230")
+    assert not v("ExifIFD:ColorSpace", 1) and not v("ExifIFD:ExifVersion", "0221")
+    assert not v("GPS:GPSVersionID", "2 3 0 0"), "the purge does not ignore the directory versions"
+    assert set(tw.WRITER_INVENTED_VALUES) <= set(tw.WRITER_INVENTED_TAGS)
+
+
+@need_tools
+@pytest.mark.parametrize("answer", ['[{"SourceFile": "x"}]', "[{}]", "[[]]"])
+def test_an_empty_reading_of_the_source_is_no_pass(tmp_path, monkeypatch, capsys, answer):
+    """Round 48's m5, round 49's m7: an answer without one tag for the SOURCE read as "nothing to
+    lose", and the gate said no difference."""
+    folder = tmp_path / ROLL_PCT
+    a, b = make_tif(folder, "a (1).tif"), make_tif(folder, "b (2).tif")
+    assert tw.tiff_metadata_diff(str(a), str(b)) == []
+    real = tw.exiftool
+    monkeypatch.setattr(tw, "exiftool", lambda args, **kw: answer if args[-1] == str(a)
+                        and "-struct" in args else real(args, **kw))
+    diff = tw.tiff_metadata_diff(str(a), str(b))
+    assert len(diff) == 1 and diff[0].startswith("the metadata cannot be read"), diff
+    assert not isinstance(diff[0], tw.Lost)
+
+
+@need_tools
+@pytest.mark.parametrize("pages, extra", [(1, ["--no-safe-mode"]), (2, ["--no-safe-mode"]),
+                                          (1, ["--no-safe-mode", "--generate-thumbnail"])],
+                         ids=["1-plain", "2-plain", "1-thumb"])
+@pytest.mark.parametrize("byteorder", ["<", ">"], ids=["II", "MM"])
+def test_iptc_of_a_photoshop_block_is_not_written_twice_on_any_page(tmp_path, monkeypatch, capsys,
+                                                                    pages, byteorder, extra):
+    """Round 47's m6: ImageMagick's IPTC tag stayed on page 1. One page, big-endian, a thumbnail:
+    controls (its m7)."""
+    folder = tmp_path / ROLL_PCT
+    src = make_tif(folder, tags0=[IRB_TAG], tags1=[IRB_TAG] if pages == 2 else None,
+                   byteorder=byteorder)
+    rc, out = compress(folder, monkeypatch, capsys, 9, *extra)
+    assert rc == 0 and "OK (Uncompressed -> ZIP)" in out, out
+    assert no_iptc_tag_anywhere(src)
+    for i in range(pages):
+        assert page_tags(src, i)[34377].value == IRB_TAG[3], f"page {i}"
+    if "--generate-thumbnail" not in extra:     # this picture is smaller than its thumbnail
+        ok, detail = ct._compare_tiff_metadata(folder / "OLD_TIFFs" / src.name, src)
+        assert ok, detail
+
+
+# --- Part B, 1: rounds 41 to 45 and 49 ------------------------------------------------------------
+
+@pytest.mark.parametrize("how, why", [("same", "would be compared with themselves"),
+                                      ("inside", "would find its own copies as backups"),
+                                      ("contains", "would share one tree")])
+def test_the_move_tool_sees_an_overlap_behind_the_long_path_prefix(tmp_path, how, why):
+    """Round 41's m2: `--dest \\\\?\\E:\\lib` against `E:\\lib` read as another drive. m4: the sentence
+    said "compared with themselves and deleted" of all three."""
+    root, backup, _place = library(tmp_path)
+    dest = {"same": root, "inside": root / "BCK", "contains": tmp_path}[how]
+    for shown in (str(dest), "\\\\?\\" + str(dest)):
+        rc, out = move_tool(root, shown)
+        assert rc == 2 and why in out, out
+        assert backup.is_file() and not (root / "BCK").exists()
+
+
+def test_a_verdict_can_be_copied_and_pickled():
+    """Round 44's n1: `_Mismatch.__new__() missing 1 required positional argument`."""
+    m = ct._metadata_refusal([tw.Lost("tag 1 lost"), "a -> b"])
+    for again in (pickle.loads(pickle.dumps(m)), copy.copy(m), copy.deepcopy(m)):
+        assert again == m and again.differences == m.differences and ct._lost_something(again)
+
+
+@need_tools
+def test_restore_does_not_call_an_unreadable_copy_edited(tmp_path, monkeypatch, capsys):
+    """Round 44's n2: "but was also edited (the metadata cannot be read ...)"."""
+    folder, _backup, copied = keyword_pair(tmp_path)
+    before = copied.read_bytes()
+
+    def cannot(*a, **k):
+        raise tw.ToolError("exiftool broke")
+    monkeypatch.setattr(ct, "_copy_additions", cannot)
+    _ok, out, _asked = restore(monkeypatch, capsys, folder, True)
+    assert "its copy lost metadata (" in out and "but the rest could not be checked" in out, out
+    assert "edited" not in out.split("KEPT", 1)[1].split("\n", 1)[0] and copied.read_bytes() == before
+
+
+@need_tools
+@pytest.mark.parametrize("overwrite", [False, True])
+def test_restore_says_when_it_reads_a_name_as_a_timestamped_backup(tmp_path, monkeypatch, capsys,
+                                                                   overwrite):
+    """Round 44's m2: `IMG_20190815_143000.tif` alone in OLD_TIFFs, another photo `IMG.tif` in the
+    folder: the line named the pair and not why."""
+    folder = tmp_path / ROLL_PCT
+    make_tif(folder / "OLD_TIFFs", "IMG_20190815_143000.tif")
+    photo(folder / "IMG.tif", 5)
+    _ok, out, _asked = restore(monkeypatch, capsys, folder, overwrite)
+    assert "IMG_20190815_143000.tif: its name is read as a timestamped backup of IMG.tif" in out, out
+    assert (folder / "OLD_TIFFs" / "IMG_20190815_143000.tif").is_file()
+
+
+def test_swept_shares_no_list():
+    """Round 49's m5: one list was the default of every Swept."""
+    assert tw.Swept._field_defaults == {"leftovers": 0}
+
+
+def test_the_clean_up_keeps_what_exiftool_left_beside_a_kept_copy(tmp_path):
+    """Round 49's m6: the copy is kept when its photo vanished; its `_exiftool_tmp` went."""
+    d = tmp_path / ROLL_PCT
+    d.mkdir()
+    kept, other = (d / f"0a1b2c3d_{c * 12}_写真 (1).tif" for c in "ab")
+    for p in (kept, other):
+        p.write_bytes(b"x")
+        Path(str(p) + "_exiftool_tmp").write_bytes(b"y")
+    tw.cleanup_run_files([str(d)], "0a1b2c3d", [str(kept)])
+    assert sorted(p.name for p in d.iterdir()) == [kept.name, kept.name + "_exiftool_tmp"]
+
+
+# --- Part B, 1: B-9, Q20, n2 ----------------------------------------------------------------------
+
+@need_tools
+@pytest.mark.parametrize("mode", [3, 9])
+def test_delete_source_outside_mode_8_is_said_to_be_ignored(tmp_path, monkeypatch, capsys, mode):
+    """B-9 (1): the header said `DeleteSource: ON` and nothing else did."""
+    folder = tmp_path / ROLL_PCT
+    photo(folder / "a (1).tiff", 1)
+    rc, out = compress(folder, monkeypatch, capsys, mode, "--delete-source")
+    assert rc == 0 and "DeleteSource: ignored (mode 8 only)" in out, out
+    assert f"--delete-source is ignored: only mode 8 deletes a source, and this is mode {mode}" in out
+
+
+def test_restore_failed_says_why(tmp_path, monkeypatch, capsys):
+    """B-9 (2): with a FOLDER of the photo's name in its place the line ended in the path alone."""
+    folder = tmp_path / ROLL_PCT
+    photo(folder / "OLD_TIFFs" / "a (1).tif", 1)
+    (folder / "a (1).tif").mkdir()
+    rc, out = compress(folder, monkeypatch, capsys, 9, "--restore-stranded")
+    assert rc == 1, out
+    assert f"a (1).tif: something is already at {folder / 'a (1).tif'}" in out, out
+
+
+@need_tools
+@pytest.mark.parametrize("other", [True, False], ids=["both listed", "dry run"])
+def test_a_tiff_left_beside_an_earlier_tif_is_said(tmp_path, monkeypatch, capsys, other):
+    """B-9 (3): after a delete that failed every later run said `SKIP (exists)`, exit 0, for ever."""
+    folder = tmp_path / ROLL_PCT
+    photo(folder / "a (1).tiff", 1)
+    photo(folder / "a (1).tif", 2)
+    photo(folder / "b.tiff", 3)
+    rc, out = compress(folder, monkeypatch, capsys, 8, "--delete-source",
+                       *([] if other else ["--dry-run"]))
+    assert rc == 0 and "SKIP (exists) | a (1).tiff" in out, out
+    assert out.count("NOTE: 1 .tiff source(s) not deleted: the .tif of that name was there before "
+                     "this run") == 1 and "a (1).tiff. Compare" in out, out
+    assert (folder / "a (1).tiff").is_file() and (folder / "b.tiff").is_file() != other
+    rc, out = compress(folder, monkeypatch, capsys, 8)
+    assert "not deleted" not in out, "without --delete-source there is nothing to say"
+
+
+@need_tools
+@pytest.mark.parametrize("extra", [["--delete-source"], []], ids=["delete", "keep"])
+def test_a_read_only_tiff_gives_a_read_only_tif_in_mode_8(tmp_path, monkeypatch, capsys, extra):
+    """Q20 (decision 6): modes 0/9 did, mode 8 gave a writable .tif. `b.tiff`: a control."""
+    folder = tmp_path / ROLL_PCT
+    want = photo(folder / "a (1).tiff", 1)
+    photo(folder / "b.tiff", 2)
+    os.chmod(folder / "a (1).tiff", 0o444)
+    try:
+        rc, out = compress(folder, monkeypatch, capsys, 8, *extra)
+        assert rc == 0 and out.count("OK (Uncompressed -> ZIP)") == 2, out
+        assert (folder / "a (1).tiff").exists() != bool(extra)
+        assert tw.is_read_only(str(folder / "a (1).tif")) is True
+        assert tw.is_read_only(str(folder / "b.tif")) is False
+        assert np.array_equal(pixels(folder / "a (1).tif"), want)
+    finally:
+        for p in folder.iterdir():
+            os.chmod(p, 0o666)
+
+
+@need_tools
+@pytest.mark.parametrize("mode", [1, 8, 9])
+def test_a_dry_run_names_the_staging_folder_as_the_real_run_does(tmp_path, monkeypatch, capsys,
+                                                                 mode):
+    """Round 52's n2: the dry run said "cannot create the output folder"."""
+    folder = tmp_path / ROLL_PCT
+    photo(folder / "a (1).tif", 1)
+    blocked = tmp_path / "a file 夏"
+    blocked.write_bytes(b"x")
+    for dry in (["--dry-run"], []):
+        rc, out = compress(folder, monkeypatch, capsys, mode, "--staging-dir", str(blocked / "in"),
+                           *dry)
+        assert rc == 1 and "ERROR (cannot create the staging folder) | a (1).tif | " in out, out
+
+
+# --- Part B, 2: messages --------------------------------------------------------------------------
+
+def test_the_menu_says_what_modes_0_4_and_8_do():
+    """F-7: "next to each file", "Parent folders renamed", "ZIP next to TIFF"."""
+    for m in (0, 8):
+        assert "replaced in place by its compressed copy" in ct.MODE_DESCS[m]
+        assert "next to" not in ct.MODE_DESCS[m]
+    assert "renamed" not in ct.MODE_DESCS[4] and "NO backup" in ct.MODE_DESCS[8]
+    assert "replaced in place by its compressed copy, with no backup" in ct._MODE_8_DOES
+    assert "replaced in place by its compressed copy, with no backup" in ct._UNATTENDED_QUESTION
+
+
+def test_a_command_line_is_shown_with_its_quotes(capsys, monkeypatch):
+    """F-8: a path with a space was shown bare and could not be pasted. What RUNS is the list."""
+    monkeypatch.setattr(ct, "RICH_AVAILABLE", False)
+    roll = "E:" + os.sep + "写真" + os.sep + ROLL_PCT + os.sep        # a final backslash
+    cmd = ["py.exe", "convert_tiff.py", "compress", "--input-dir", roll, "--mode", "1"]
+    given = list(cmd)
+    ct._echo_command(cmd)
+    line = next(ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("Running: "))
+    assert cmd == given and line == "Running: " + subprocess.list2cmdline(cmd)
+    assert f'"{roll}{os.sep}"' in line
+
+
+def test_the_note_of_an_alias_folder_names_what_is_in_it(tmp_path):
+    """Round 52's n5."""
+    folder = tmp_path / f"magick_alias_{ROLL_PCT}"
+    folder.mkdir()
+    for n in ("a.tif", "b.txt", "c.txt", "d.txt"):
+        (folder / n).write_bytes(b"x")
+    note = tw.alias_kept_note(str(folder))
+    assert "a.tif, b.txt, c.txt (+1 more)" in note and ".alias is a photo" not in note
+    (folder / f"0123_写真.tif{tw.MAGICK_ALIAS_LINK}").write_bytes(b"x")
+    assert "that ends in .alias is a photo with no other name left" in tw.alias_kept_note(str(folder))
+    assert tw.alias_kept_note(str(tmp_path / "gone")).startswith("NOTE: ")

@@ -48,7 +48,7 @@ numbered row: `#`, the option, its value, and where the value comes from (`last 
 |---|---|
 | a number | edits that row (a wrong value is said and not kept; a number out of range is clamped and the clamp is said) |
 | `a` | all options: the Advanced options below |
-| `c` | shows the command line(s) the run would start (both steps of Fuji: Copy + Compress) |
+| `c` | shows the command line(s) the run would start (both steps of Fuji: Copy + Compress), with the quotes they need at a `cmd` prompt |
 | `d` | runs it as a dry run and comes back to the screen with every answer kept |
 | `s` | saves the current answers as a preset (menu 5), without running |
 | `r` | runs it |
@@ -58,8 +58,9 @@ numbered row: `#`, the option, its value, and where the value comes from (`last 
 
 Answered with just `r`, a task runs exactly what the question-by-question wizard of v3.2 ran
 when every question was answered with Enter (a test holds that command line for every task and
-mode). **Mode 8** is never a row: `r` asks `Mode 8 will DELETE source TIFFs after compression.
-Are you sure? [y/N]` (No comes back to the screen), and its `--delete-source` is tied to that
+mode). **Mode 8** is never a row: `r` asks `Mode 8 will DELETE source TIFFs: each TIFF is
+replaced in place by its compressed copy, with no backup, and each .tiff is deleted once its .tif is
+written. Are you sure? [y/N]` (No comes back to the screen), and its `--delete-source` is tied to that
 answer; `d` deletes nothing.
 
 ### Compress TIFFs (option 1)
@@ -131,7 +132,7 @@ When enabled, creates a multi-page TIFF:
 - Page 0: Original image (ZIP/Deflate compressed)
 - Page 1: Thumbnail (sRGB, ICC stripped, aspect ratio preserved)
 
-Mode 8 asks its confirmation at `r`, since it deletes source TIFFs after compression.
+Mode 8 asks its confirmation at `r`: it replaces each TIFF in place with no backup.
 
 ### Fuji: Copy EXIF (option 2)
 
@@ -227,7 +228,9 @@ are deleted; anything else stays, and so does a link that became the only name o
 photo was deleted, or moved to another drive, while a killed wizard's link to it was still there).
 The run then says `NOTE: <folder> is a folder for the wizard's temporary files ...: kept`: move what
 you want to keep to a folder of yours, and delete that one. (Such a photo is called
-`<32 letters and digits>_<its name>.alias`: give it its `.tif` back.) A drive that cannot hold a hard link (FAT, exFAT, some network shares) is said once
+`<32 letters and digits>_<its name>.alias`: give it its `.tif` back.) Close a wizard of a version before
+3.4.0-dev15 before you start a newer one: the newer run can take the old wizard's links for
+leftovers, and the old one then refuses the photos it was checking. A drive that cannot hold a hard link (FAT, exFAT, some network shares) is said once
 (`NOTE: no hard link can be made on ...`): there each photo is copied to `%TEMP%` to be read and the
 copy deleted right after, as every version before did for every other drive.
 
@@ -399,6 +402,9 @@ F:\2025\Tokyo\TIFF,F:\2025\Tokyo\ZIP_flat,2
   junction, a `subst` letter) refuses the whole manifest, with the row's number (`Manifest row 2
   (...)`: the first row after the header is row 1, as in jxl-photo): it would recompress every
   TIFF of that folder in place with no backup. Give the row another Destination, or mode 9.
+  jxl-photo accepts such a row in a TIFF -> JXL manifest, so a CSV shared by the two can run there
+  and be refused here. The messages printed right before a run count `entry N` instead: the rows
+  that were loaded, without the `#` ones.
   Until 3.4.0-dev17 it ran after a "Note". A row without a Mode cell that the run's default makes
   mode 2 is refused the same way before anything runs; a manifest preset reads the CSV again, so
   it is refused too.
@@ -779,9 +785,10 @@ The wizard runs each backend as a subprocess -- the same Python, `convert_tiff.p
   says `Stopping: the backend is putting things back - Ctrl+C again to stop it now`, keeps
   printing what the backend says and waits for it to end. A second Ctrl+C stops it (and the
   ImageMagick / ExifTool it started) at once; so do `BACKEND_STOP_GRACE_S` seconds (60, a
-  setting at the top of `tiff_workflow/wizard.py`) without an end. Until then the backend was
+  constant at the top of `tiff_workflow/wizard.py`, not in the settings menu) without an end. Until then the backend was
   stopped at once and its clean-up never ran. Either way the step counts as interrupted: the
-  next step of a two-step workflow does not start
+  next step of a two-step workflow does not start. Use Ctrl+C, not Ctrl+Break: Ctrl+Break ends the
+  wizard and the backend at once, without the clean-up
 
 ---
 

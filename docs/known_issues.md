@@ -5,7 +5,7 @@ a file or printed something wrong. For each one: which versions wrote such files
 and what to do. Everything else that was fixed is in [bugs_fixed.md](bugs_fixed.md).
 
 Most of them are tags and metadata that a compressed file lost or gained next to its original.
-Four lost a photo (the first four below). Two changed pixel values: a signed, 32-bit integer or 16-bit float TIFF rewritten in another
+Five lost a photo (the first five below). Two changed pixel values: a signed, 32-bit integer or 16-bit float TIFF rewritten in another
 sample format, and a 32- or 64-bit float TIFF rewritten with its samples rounded.
 
 ## Find the files a version wrote
@@ -13,7 +13,8 @@ sample format, and a 32- or 64-bit float TIFF rewritten with its samples rounded
 Every TIFF `compress` rewrites records the version that rewrote it in its XMP history
 (`xmpMM:History`, the *SoftwareAgent* field: `tiff-workflow 3.3.0 (https://...)`), since v2.8.0
 (the wizard's padded conversion since v2.7). To list the files a range of versions rewrote, with
-[ExifTool](https://exiftool.org/) (in `cmd`, from any folder):
+[ExifTool](https://exiftool.org/) (in `cmd`, from any folder; for a folder whose own path has
+Japanese or other letters your Windows does not write, see below):
 
 ```
 exiftool -r -ext tif -ext tiff -if "$HistorySoftwareAgent =~ /tiff-workflow ([0-2]\.|3\.[0-3]\.|3\.4\.0-dev1 )/" -p "$Directory/$FileName" "D:\Photos"
@@ -22,6 +23,16 @@ exiftool -r -ext tif -ext tiff -if "$HistorySoftwareAgent =~ /tiff-workflow ([0-
 The part between the slashes is a regular expression on the version: `([0-2]\.|3\.[0-3]\.|3\.4\.0-dev1 )`
 is every version before 3.4.0-dev2. The originals in `OLD_TIFFs\` carry no entry of the toolkit
 and are not listed.
+
+**A folder whose path has Japanese letters** (or any your Windows does not write in its own
+language): exiftool answers `No matching files`, which reads like "nothing is wrong". Every
+exiftool command of this page has that limit. Name the folder above it, or go into it and give a
+point instead:
+
+```
+cd /d "D:\Photos\190815_伊豆沼"
+exiftool -r -ext tif -ext tiff -if "..." -p "$Directory/$FileName" .
+```
 
 Not found this way: a file rewritten before v2.8.0, and the ZIP that `copy-exif --compress-zip`
 writes (it adds no history entry).
@@ -90,6 +101,29 @@ A `Target` that is the folder `OLD_TIFFs` is in is the case: the photos Delete O
 not the photos), and bring the missing photos back from your backup drive, or from the archive of
 `move_old_backups.py`. Since 3.4.0-dev17 the photo is KEPT, with the reason.
 
+### compress `--overwrite` replaced another photo of the same run, through a linked output folder -- before 3.4.0-dev17
+
+**What:** `compress --overwrite` in a copy mode, where the folder the copies go to is a LINK (a
+junction, a `subst` letter) to another folder of the same run: `--mode 2 --input-dir "A;B"
+--output-dir` a junction to `B`, or mode 1 where `A\ZIP` is a junction to `B`. A photo of `A`
+was written over the photo of the same name in `B`, `OK`, exit 0, and that one is in no file.
+Measured on v3.3.0. Named without a link, the same folder was refused. The wizard never passes
+`--overwrite`: only a command somebody typed or put in a `.bat` can have done it.
+**Which files:** only a run with `--overwrite` in modes 1 to 7. In PowerShell, from the folder that
+holds `Logs`:
+
+```
+Select-String -Path "Logs\compress_tiff_zip\*.log" -Pattern "Mode: [1-7] .*Overwrite: True" -Encoding UTF8 | Format-List Filename, Line
+```
+
+Tested on logs v3.3.0 wrote: the run that replaced a photo (listed) and a run without
+`--overwrite` (not listed). Nothing listed: none of the runs logged there did this (look in each
+folder you started `compress` from). For a run that is listed, look whether its output folder
+(`OutputDir:` in the line, or the `ZIP` folders) is a link to a folder of photos: in PowerShell, `Get-ChildItem "D:\Photos" -Recurse -Directory | Where-Object LinkType | Format-List
+FullName, Target`.
+**What to do:** export or scan the photo again, or take it from a backup. Since 3.4.0-dev17 the run
+refuses it: `ERROR (would replace another source file of this run - refused)`.
+
 ### copy-exif `--overwrite` replaced another photo of the same run -- before 3.4.0-dev17
 
 **What:** `copy-exif --overwrite` with several input folders (or `--auto-find`) and an
@@ -105,7 +139,8 @@ that holds `Logs`, the runs whose output folder was also an input folder:
 Get-ChildItem "Logs\Copy-S5Pro-Exif\*.log" | Where-Object { $t = [IO.File]::ReadAllText($_.FullName); $o = [regex]::Match($t, 'OutputDir: (.+?) \| Staging').Groups[1].Value; $t -match ('(?mi)(Root|Group): ' + [regex]::Escape($o) + '( \(\d+ file|\r?$)') } | Select-Object -ExpandProperty FullName
 ```
 
-In such a log, a TIFF name with `OK` (or `OK+ZIP`) under two folders was replaced; `SKIP (exists in
+In such a log, a TIFF name with `OK` (or `OK+ZIP`) under two folders was replaced, and so was one
+with `OK` under one folder and `MISS` (no JPEG or RAF) under the output folder; `SKIP (exists in
 OutputDir)` under the first one is a run without `--overwrite`, which replaced nothing. Tested on
 logs v3.3.0 wrote, with input folders and with `--auto-find`. An output folder named another way
 (a junction, a `subst` letter) is not found.
@@ -213,7 +248,7 @@ A copy that lost the tag has no trace of it; mode 8 replaced the original, so on
 
 ### IPTC written twice, a page position rounded, an ExifVersion added -- before 3.4.0-dev13
 
-**What:** three things a rewrite added or changed that the source did not have. None touches the
+**What:** things a rewrite added or changed that the source did not have. None touches the
 picture, and none lost data.
 - **The IPTC written a second time.** A TIFF whose IPTC lives only in its Photoshop block (Sony's
   Edit / Exposure X exports; exiftool calls that IPTC `IPTC2`) came out with the same IPTC in a
@@ -227,6 +262,10 @@ picture, and none lost data.
   v3.3.0 kept the position).
 - **An ExifVersion added.** Where a file's EXIF had no version (Photoshop CS6, Windows Photos,
   SilverFast r9), the copy says `0232`. Every version.
+- **A GPS or Interoperability version tag added** (`GPSVersionID` 2.3.0.0, `InteropVersion` 0100)
+  where the photo had that directory without one, and, in a TIFF with two pages, the second copy of
+  the IPTC above on page 2. Every version before 3.4.0-dev19. Delete OLD_TIFFs keeps the backup of a
+  copy that gained such a version tag.
 
 Not changed in 3.4.0-dev13: a big-endian SilverFast scan whose IPTC ImageMagick cannot carry
 gains `ApplicationRecordVersion` (exiftool writes it back even when the same command deletes
@@ -333,7 +372,10 @@ way.
 **Which files:** a rewritten file holds no trace of it: its strips are valid, the wrong pixels are
 in it as data (a band of noise or a shifted stripe across the picture). The candidates are the
 files `--recompress-zip` rewrote: `-if "$HistoryParameters =~ /recompressed/"` in the command of
-the entry above, with the same version range.
+the entry above, with the same version range. A damaged file that did not get smaller was kept as
+it was, and remembered: `--recompress-zip` then skips it without reading it, also in a newer
+version. To have every one read and reported once, delete `.tiff_workflow_no_gain.json` in your
+user folder, or run once with the variable `TIFFWORKFLOW_NO_GAIN` set to a space.
 **What to do:** look at a candidate only if the picture shows a band that is not in the photo;
 the original is in `OLD_TIFFs\` (modes 0/9) unless Delete OLD_TIFFs ran, or on another copy.
 Since 3.4.0-dev11 every strip of a Deflate source is checked before it is rewritten: `ERROR

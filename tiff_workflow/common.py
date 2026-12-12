@@ -1817,11 +1817,19 @@ def photoshop_iptc_copy_deletion(src, dst, carried):
     source never had: magick's copy of the IPTC in the source's Photoshop block, which
     carried_groups found equal to it (audit round 47, C-2(a)). Deleted in the copy's own command
     -- by its tag, never `-IPTC:all=`, which deletes the IPTC inside the Photoshop block as well.
-    `src`, `dst`: tiffraw structures."""
-    if ("IPTC" in carried and dst.pages and 33723 in dst.pages[0].tags
-            and not any(33723 in p.tags for p in src.pages)):
-        return ["-IFD0:IPTC-NAA="]
-    return []
+    The same on each later page whose block came through and whose IPTC tag is its copy (audit
+    round 53, round 47's m6). `src`, `dst`: tiffraw structures."""
+    if "IPTC" not in carried or any(33723 in p.tags for p in src.pages):
+        return []
+    out = []
+    for i, (sp, dp) in enumerate(zip(src.pages, dst.pages)):
+        if 33723 not in dp.tags:
+            continue
+        block = sp.tags[34377].value if 34377 in sp.tags else None
+        if i == 0 or (block is not None and 34377 in dp.tags and dp.tags[34377].value == block
+                      and _is_photoshop_iptc_copy(dp.tags[33723].value, block)):
+            out.append(f"-IFD{i}:IPTC-NAA=")
+    return out
 
 
 #: The tags the writers ADD to a file that did not have them (audit round 36, F2-1-06,
@@ -1840,16 +1848,32 @@ def photoshop_iptc_copy_deletion(src, dst, carried):
 WRITER_INVENTED_TAGS = ("IFDn:WhitePoint", "IFDn:PrimaryChromaticities", "ExifIFD:ColorSpace",
                         "ExifIFD:ComponentsConfiguration", "IFD0:YCbCrPositioning",
                         "ExifIFD:ExifVersion")
+#: What exiftool writes in the ones the purge reads (audit round 53, round 48's m4): a copy that
+#: gained one of these tags with ANOTHER value (ColorSpace 1, set by hand) has been edited.
+WRITER_INVENTED_VALUES = {"ExifIFD:ColorSpace": ("65535",),
+                          "ExifIFD:ComponentsConfiguration": ("1 2 3 0",),
+                          "ExifIFD:ExifVersion": ("0230", "0231", "0232")}
+#: The version tag exiftool adds to a GPS or Interoperability directory it rebuilds and that had
+#: none (2.3.0.0, 0100). Deleted from the copy like the tags above (audit round 53, round 48's m3:
+#: Delete OLD_TIFFs kept the backup of every such healthy copy), but NOT ignored by the purge.
+DIRECTORY_VERSION_TAGS = ("GPS:GPSVersionID", "InteropIFD:InteropVersion")
+
+
+def invented_value(key, value):
+    """Whether `key` of a reading is a WRITER_INVENTED_TAGS one holding a value the writers give
+    it (WRITER_INVENTED_VALUES)."""
+    return str(value) in WRITER_INVENTED_VALUES.get(key, ())
 
 
 def invented_tag_deletions(present, pages):
-    """The deletions (`-GROUP:Tag=`) of the WRITER_INVENTED_TAGS the source does not have.
+    """The deletions (`-GROUP:Tag=`) of the WRITER_INVENTED_TAGS and the DIRECTORY_VERSION_TAGS
+    the source does not have.
     `present`: the "Group:Tag" names the source has (tiff_facts); None = the source could not
     be read: nothing is deleted. `pages`: the written file's page count."""
     if present is None:
         return []
     out = []
-    for name in WRITER_INVENTED_TAGS:
+    for name in WRITER_INVENTED_TAGS + DIRECTORY_VERSION_TAGS:
         group, tag = name.split(":")
         groups = [f"IFD{i}" for i in range(max(pages, 1))] if group == "IFDn" else [group]
         out += [f"-{g}:{tag}=" for g in groups if f"{g}:{tag}" not in present]
@@ -2135,8 +2159,10 @@ def is_iptc_record_version(key):
 
 def metadata_readings(paths, timeout=None):
     """METADATA_READING of `paths`, ONE exiftool process per file: one dict per file, keyed as
-    _diff_keys names them. Raises ToolError (exiftool failed) or ValueError (not one answer, or
-    no JSON): the caller refuses -- a gate never passes on a reading it does not have.
+    _diff_keys names them. Raises ToolError (exiftool failed) or ValueError (not one answer, no
+    JSON, or an answer that names no tag of the file -- exiftool always gives its name and size;
+    audit round 53, round 48's m5): the caller refuses -- a gate never passes on a reading it does
+    not have, and an empty one for the SOURCE read as "nothing to lose".
 
     One process per file (audit round 49, round 48's m1): exiftool 13.59 with `-u`, given two
     files in one process -- one command or two joined by `-execute` alike -- answered for a
@@ -2148,6 +2174,8 @@ def metadata_readings(paths, timeout=None):
         if not isinstance(data, list) or len(data) != 1:
             raise ValueError(f"{len(data) if isinstance(data, list) else 'no'} answers for "
                              f"{path}")
+        if not isinstance(data[0], dict) or not set(data[0]) - {"SourceFile"}:
+            raise ValueError(f"an empty answer for {path}")
         readings.append(_diff_keys(data[0]))
     return readings
 
@@ -2684,9 +2712,10 @@ def tiff_sample_layout(path):
 #: what tiff_facts and tiff_sample_layout read: the layout tags as numbers (`#`), the
 #: compression as the text the SKIP lines print, the size of page 0 (--zip-predictor's probe),
 #: the IPTC times (the metadata copy leaves them as they are, audit round 32).
-#: The WRITER_INVENTED_TAGS too, by name on every IFD (audit round 36): the copy deletes the
-#: ones the source does not have.
-_INVENTED_NAMES = tuple(dict.fromkeys(n.split(":")[1] for n in WRITER_INVENTED_TAGS))
+#: The WRITER_INVENTED_TAGS and DIRECTORY_VERSION_TAGS too, by name on every IFD (audit round
+#: 36): the copy deletes the ones the source does not have.
+_INVENTED_NAMES = tuple(dict.fromkeys(n.split(":")[1]
+                                      for n in WRITER_INVENTED_TAGS + DIRECTORY_VERSION_TAGS))
 _FACT_TAGS = (["-IFD0:Compression", "-SamplesPerPixel#", "-PhotometricInterpretation#",
                "-ExtraSamples#", "-BitsPerSample#", "-SampleFormat#", "-SubfileType#",
                "-IFD0:ImageWidth#",
@@ -2716,7 +2745,7 @@ class TiffFacts(NamedTuple):
     width: int = 0          # page 0's size in pixels; 0 when it was not read
     height: int = 0
     iptc_times: tuple = ()  # ((tag, value), ...): parse_iptc_times
-    present: Optional[frozenset] = None  # the "Group:Tag" WRITER_INVENTED_TAGS names it has
+    present: Optional[frozenset] = None  # the "Group:Tag" names of _INVENTED_NAMES it has
 
 
 def tiff_facts(path, timeout=None):
@@ -3765,9 +3794,12 @@ def land_staged_file(stage_path, dest_path, run_id, *, replace, verify=None, rec
 def cleanup_run_files(dirs, run_id, keep=()):
     """Remove from `dirs` the staged files THIS run created (names starting with its id).
     Another run sharing the folder keeps its own. `keep`: paths that stay -- a compressed copy
-    whose original vanished, named in its ERROR line (owner's decision 42)."""
+    whose original vanished, named in its ERROR line (owner's decision 42) -- each with the
+    `_exiftool_tmp` beside it (audit round 53, round 49's m6: a killed exiftool's, and the copy may
+    be the photo's only one)."""
     prefix = run_id + "_"
-    kept = {os.path.normcase(os.path.abspath(p)) for p in keep}
+    kept = {os.path.normcase(os.path.abspath(p + end)) for p in map(str, keep)
+            for end in ("", "_exiftool_tmp")}
     for d in dirs:
         try:
             names = os.listdir(d)
@@ -3869,7 +3901,7 @@ class Swept(NamedTuple):
     run set aside are in the folders swept (audit round 49, B-4)."""
     removed: list
     kept: list
-    set_aside: list = []
+    set_aside: list
     leftovers: int = 0
 
 
@@ -4274,10 +4306,20 @@ def sweep_alias_folders(folders=None):
 
 
 def alias_kept_note(folder):
-    """The line for an alias folder that still holds something (audit round 52, B1)."""
-    return (f"NOTE: {folder} is a folder for the wizard's temporary files, and something in it is "
-            f"not one of them, or is the only name a photo has left: kept. Move what you want to "
-            f"keep to a folder of yours.")
+    """The line for an alias folder that still holds something (audit round 52, B1), with the
+    first three names in it (audit round 53, round 52's n5)."""
+    try:
+        names = sorted(os.listdir(folder), key=str.lower)
+    except OSError:
+        names = []
+    what = ", ".join(names[:3]) + (f" (+{len(names) - 3} more)" if len(names) > 3 else "")
+    text = (f"NOTE: {folder} is a folder for the wizard's temporary files, and something in it was "
+            f"kept{': ' + what if what else ''}. Move what is yours to a folder of yours.")
+    if any(n.lower().endswith(MAGICK_ALIAS_LINK) for n in names):
+        text += (f" A file that ends in {MAGICK_ALIAS_LINK} is a photo with no other name left, or "
+                 f"one a program still has open: if the next run leaves it there too, it is the "
+                 f"photo -- rename it back to .tif.")
+    return text
 
 
 def report_temp_sweep(log, dry_run=False, inputs=()):

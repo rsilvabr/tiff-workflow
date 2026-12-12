@@ -71,15 +71,15 @@ The defaults below are the `PARAMS` table at the top of `tiff_workflow/compress_
 | `--workers` | int | `8` | Files processed at once (1-64) |
 | `--cap-workers` | int | `0` | Clamp parallel workers to this value (0 = no cap). Independent of safe mode |
 | `--worker-memory-fraction` | double | `0.8` | Cap parallel workers so their ImageMagick processes fit in this share of the memory still free (0 = no cap) |
-| `--dry-run` | switch | off | Show what would be compressed, don't write anything. An output folder, `OLD_TIFFs` or staging folder that cannot be made because a file has its name is the real run's ERROR here too, exit 1; so is, with `--overwrite`, an output whose name a folder has or that another program holds open (since 3.4.0-dev18) |
-| `--safe-mode` / `--no-safe-mode` | yes/no | on | Skip multi-page TIFFs (scanner IR, Photoshop layers). Does NOT cap workers |
+| `--dry-run` | switch | off | Show what would be compressed, don't write anything. A floating-point TIFF is the real run's SKIP here too (since 3.4.0-dev19). An output folder, `OLD_TIFFs` or staging folder that cannot be made because a file has its name is the real run's ERROR here too, exit 1; so is, with `--overwrite`, an output whose name a folder has or that another program holds open (since 3.4.0-dev18) |
+| `--safe-mode` / `--no-safe-mode` | yes/no | on | Skip multi-page TIFFs (scanner IR or preview pages, a second photo). Photoshop's layers are not pages: see [Safe mode](#safe-mode---safe-mode-default-on). Does NOT cap workers |
 | `--skip-lzw-as-compressed` / `--no-skip-lzw-as-compressed` | yes/no | off | Treat LZW as already compressed (skip re-compression) |
 | `--recompress-zip` | switch | off | Also rewrite TIFFs that are already ZIP **without a predictor** (Capture One's exports), keeping a file only when it comes out smaller. See [Recompressing ZIP TIFFs](#recompressing-zip-tiffs-without-a-predictor---recompress-zip) |
 | `--recompress-min-saving` | number | `1` | `--recompress-zip` keeps a rewritten file only when it is at least this many percent smaller (0-50). Settings file: `recompress_min_saving` |
 | `--zip-level` | int | `7` | Deflate level 1-9 of the written TIFF: lower writes faster and a little larger, the pixels are the same. `7` is what ImageMagick writes when it is not told (byte for byte); measured on a 45 MP 16-bit export, level 3 took 25 % less time for 0.01 % more bytes. Settings file: `zip_level` |
 | `--zip-predictor` | `on` / `auto` | `on` | `on` = always the ZIP predictor (as every version before); `auto` = a sample of each file decides with or without it, whichever is smaller -- the file is still written once. See [Choosing the predictor](#choosing-the-predictor---zip-predictor-auto). Settings file: `zip_predictor` |
 | `--overwrite` | switch | off | Overwrite existing ZIP files |
-| `--delete-source` | switch | off | Delete source TIFF after successful compression (mode 8 only) |
+| `--delete-source` | switch | off | Delete each `.tiff` source once its `.tif` is written and checked (mode 8 only; with another mode the run says it is ignored). A `.tiff` whose `.tif` was there before the run is not deleted, and a NOTE names it (since 3.4.0-dev19) |
 | `--force-parallel` | switch | off | Does nothing: parallel is the default. Still accepted, for old command lines and presets |
 | `--force-sequential` | switch | off | One file at a time |
 | `--staging-dir` | string | `""` | SSD staging folder for faster I/O. Files moved to final destination after each group |
@@ -139,8 +139,8 @@ thumbnail: marked REDUCEDIMAGE and smaller than page 0 on both sides (Capture On
 camera's unmarked thumbnail (smaller than page 0, not a mask, at most 512 px on its long side:
 Fuji Hyper Utility's 160x120, NX Studio's), and in both cases holding nothing of its own -- a page
 with an ICC profile or a scanner's private tag (SilverFast's film name) is not a thumbnail. Any
-other extra page (a second photo, the page of a document, a scanner's IR or preview, Photoshop
-layers) refuses the file, also in a dry run:
+other extra page (a second photo, the page of a document, a scanner's IR or preview) refuses the
+file, also in a dry run:
 
 ```
 ERROR (--generate-thumbnail refused) | scan.tif | would drop page 1 (1438x1043, tags 34675): not a thumbnail
@@ -199,7 +199,7 @@ OK (Uncompressed -> ZIP) | photo.tiff [renamed to photo_v2.tif to avoid collisio
 ```
 
 Mode 2 uses `--duplicate-action` instead (`Skip`, `Numbered` (default), `Overwrite`), which also covers names that already exist on disk.
-So a repeat of mode 2 into the same folder with `Numbered` adds another set (`photo_v2.tif`); `Skip` leaves the earlier copies as they are, and `--overwrite` replaces them.
+So a repeat of mode 2 into the same folder with `Numbered` adds another set (`photo_v2.tif`); `Skip` leaves the earlier copies as they are, and `--overwrite` replaces them -- but not a name that two photos of the same run want: the second one gets `_v2`, and another one on each repeat.
 
 ### Mode 2: the output folder and the input folder (since 3.4.0-dev17)
 
@@ -245,7 +245,7 @@ So a repeat of mode 2 into the same folder with `Numbered` adds another set (`ph
 
 ## Safe mode (`--safe-mode`, default: on)
 
-Multi-page TIFFs (scanner Infrared files, Photoshop layer stacks) have proprietary IFD structures that can be corrupted by re-compression. Safe mode detects these via `magick identify` with a `--magick-timeout` second timeout (default 30) and skips them.
+Safe mode leaves TIFFs alone that hold more than one real page: a scanner's infrared or preview page, a second photo, a document. It detects these via `magick identify` with a `--magick-timeout` second timeout (default 30) and skips them.
 
 In modes 0 and 9 this check runs **before** the original is moved to `OLD_TIFFs/`, so a skipped multi-page TIFF stays exactly where it was:
 
@@ -258,7 +258,9 @@ A TIFF with extra pages is treated as "single-page with thumbnail(s)" when every
 - tagged `REDUCEDIMAGE` / `REDUCED`, **or**
 - **strictly smaller than the main image** -- a thumbnail is a thumbnail even when the tag lies. ImageMagick rewrites multi-page files and stamps `PAGE` on every page, so a previously recompressed Capture One file (small thumbnail marked `PAGE`) would otherwise be skipped as genuinely multi-page.
 
-If any extra page is full-size without a whitelisted tag (scanner IR, Photoshop layer, real second photo), safe mode marks the file as multi-page and skips it. This is **fail-closed** behavior: when in doubt, the file is not touched.
+If any extra page is full-size without a whitelisted tag (scanner IR, a real second photo), safe mode marks the file as multi-page and skips it. This is **fail-closed** behavior: when in doubt, the file is not touched.
+
+**Photoshop's layers are not pages.** Photoshop keeps them in one private tag (37724) of a one-page TIFF, so safe mode does not skip such a file. The tag is carried byte for byte up to 64 MiB. A larger one cannot be carried: mode 8 says `SKIP (private tags 37724 would be lost - original untouched)`, and the other modes write the copy without the layers, `WARN (ZIP ok) [private tags lost: 37724]`. In modes 0/9 the original with its layers is then in `OLD_TIFFs/`, and Delete OLD_TIFFs keeps it. Measured with a made-up tag of 65 MB; no layered file of Photoshop's own was tested. Keep layered files out of the run (`--exclude-folders`) if the copy has to hold them.
 
 > **Note:** `copy_exif_to_tiff.py` applies the same rule under its own `--safe-mode`: only `REDUCEDIMAGE`/`REDUCED` (plus the size rule) make an extra page a thumbnail. A `MASK` or `PAGE` page is a real page there too (scanner RGB+IR files).
 
@@ -291,8 +293,8 @@ compressed with mode 0/9 walked into the backups: the real file was skipped as a
 which left the *backup* to claim the output name and produced a folder of `_v2` copies of backups.
 One exclusion list now covers every mode.
 
-Staged and temporary files left behind by an interrupted run are skipped the same way, and both
-counts are logged.
+Files named as a run's staged or temporary files (an interrupted run leaves them) are skipped the
+same way, and both counts are logged.
 
 Since v3.3 (audit round 34) the next run over the same files also REMOVES what a killed run left
 next to them -- the temp sibling `<name>.<8 hex>_<12 hex>.tif` (also a temp sibling of a temp
@@ -434,7 +436,8 @@ write failed). The same holds in modes 0/9 and in the copy modes.
 
 A **read-only** original keeps the attribute after its compressed copy takes its place (mode 8,
 modes 0/9, mode 2/5 in place), as it keeps its date; and `IMG.TIF` stays `IMG.TIF` (a `.tiff`
-written as `.tif` in mode 8 still changes its extension). When the original's read-only
+written as `.tif` in mode 8 still changes its extension, and since 3.4.0-dev19 that `.tif` is
+read-only when the `.tiff` was). When the original's read-only
 attribute cannot be read right before the swap, the swap goes on and the line says
 `[read-only not checked]`: the new file is not read-only (owner's decision, 3.4.0-dev4).
 
@@ -745,17 +748,21 @@ it, in the same exiftool command as the History entry:
   (`tiff_workflow/tiffraw.py`): a new directory is written at the end of the new file, never
   into an original.
 - **Nothing is invented**: the sRGB primaries and white point ImageMagick writes on every RGB
-  page, and the EXIF `ColorSpace`/`ComponentsConfiguration` exiftool adds, are removed when the
-  original did not have them; when it had them they stay with its values.
+  page, the EXIF `ColorSpace`/`ComponentsConfiguration`/`ExifVersion` exiftool adds, and (since
+  3.4.0-dev19) the version tag it adds to a GPS or Interoperability directory are removed when the
+  original did not have them; when it had them they stay with its values. Not removed, because
+  they are the TIFF defaults and say nothing new: `Orientation` 1, `ResolutionUnit` 2 and
+  `ExtraSamples` 0 (a scanner's infrared channel), which ImageMagick writes where the original had
+  no such tag, next to its own `FillOrder` and `PageNumber`.
 
 Then the new file is **compared with its original, tag by tag, in every mode**, before the pixel
 checks and long before an original moves (`tw.tiff_metadata_diff`, read independently of the
 tools that wrote the file): every tag of every page with the same value -- what a rewrite may
 change is one list (`REWRITE_MAY_CHANGE`: how the pixels are stored, FillOrder, PageNumber, and
 resolution/orientation on a thumbnail page; X/YPosition since 3.4.0-dev13 come back as they
-were) -- and every value exiftool reads but the page tags (compared above), the ICC profiles
-(compared byte for byte) and what it says about the file itself: XMP, the IPTC of every block
-(also the IPTC inside a Photoshop block, since 3.4.0-dev14), EXIF, GPS, Interoperability,
+were; width and height are compared too, since 3.4.0-dev19) -- and every value exiftool reads
+but the page tags (compared above), the ICC profiles (compared byte for byte, page by page) and
+what it says about the file itself: XMP, the IPTC of every block (also the IPTC inside a Photoshop block, since 3.4.0-dev14), EXIF, GPS, Interoperability,
 Photoshop, PrintIM (since 3.4.0-dev14), maker notes, and any other group. A difference is
 `ERROR (metadata not carried: <what> - output dropped, original untouched)`: the original stays
 where it is, and modes 0/9 archive nothing.

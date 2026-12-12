@@ -116,9 +116,10 @@ starts it.
   compress goes to a temp sibling with the run's id or to a staged file, chosen in ONE
   place, `_write_route` (in place / over an earlier output / onto an empty place / staged),
   and lands by a rename. No run writes, or removes, a file under a final name it did not
-  land; `own` holds only this run's files. An output folder (`ZIP\`, `OLD_TIFFs\`, a staging
-  folder) is made when a file is about to be written or land in it, never by the plan
-  (A-5), and one that cannot be made is that file's `ERROR (tw.CANNOT_CREATE_FOLDER)`, never
+  land; `own` holds only this run's files. An output folder (`ZIP\`, `OLD_TIFFs\`) is made when a
+  file is about to be written or land in it, never by the plan (A-5; a `--staging-dir` is made by
+  the plan, when the first file that goes through it is planned, never in a dry run), and one that
+  cannot be made is that file's `ERROR (tw.CANNOT_CREATE_FOLDER)`, never
   a FATAL (A-3; `tw.make_output_folder`).
 - **The exit code is `main()`'s return value.** `sys.exit` appears once per
   backend, at the entry point; a run function never falls off its end or
@@ -259,9 +260,9 @@ starts it.
   its own. What the copy ADDS (ICC, SubfileType, and any value of a compared group, the same
   reading -- `tw.diff_compared`; round 48) is checked too (`_copy_additions`), all but an IPTC
   record version it gained in the IPTC of any block (`tw.is_iptc_record_version` reads
-  `tw.IPTC_RECORD_VERSION_TAGS`, the one list; rounds 41, 48) and an EXIF tag the writers invent
-  (`tw.WRITER_INVENTED_TAGS`: versions before 3.4.0-dev2 added them, and every purge before
-  round 48 released such a pair).
+  `tw.IPTC_RECORD_VERSION_TAGS`, the one list; rounds 41, 48) and an EXIF tag the writers invent, with
+  the value they give it (`tw.invented_value`, round 53: any other value is an edit; versions before
+  3.4.0-dev2 added them, and every purge before round 48 released such a pair).
   Strict (owner's decision 4 of 07/12/2026): a copy an earlier version wrote that lost a tag
   keeps its backup, and the purge says "keep the backup (docs/known_issues.md)"; a copy that only
   differs gets its own message (`_DIFFERS`). A list that only got shorter (one of two keywords)
@@ -344,7 +345,8 @@ starts it.
   `crs:HealVersion`). The History entry is `+=` when the XMP is left out (`=` would replace the
   source's entries with this one) and `=` when it is copied (jxl-photo #531). The tags the
   writers invent, `WRITER_INVENTED_TAGS` (sRGB primaries and white point on every page, ExifIFD
-  ColorSpace/ComponentsConfiguration/ExifVersion, YCbCrPositioning), are deleted in the same
+  ColorSpace/ComponentsConfiguration/ExifVersion, YCbCrPositioning), and the version tag it adds to
+  a GPS or Interoperability directory (`DIRECTORY_VERSION_TAGS`, round 53), are deleted in the same
   command where the SOURCE lacks them (`tiff_facts().present`). magick ROUNDS a page's
   XPosition/YPosition to whole pixels (round 47): where the source has them, magick's are deleted
   in the same command (`position_deletions`) and `carry_missing_tags` puts the source's bytes back.

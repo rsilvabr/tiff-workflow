@@ -201,6 +201,8 @@ class Run:
         # (owner's decision 42): named in their ERROR line, never removed by this run's
         # clean-up (cleanup_after_stop, cleanup_run_files).
         self.kept_copies = set()
+        # mode 8: the names of the .tiff sources _note_tiff_left kept
+        self.tiffs_left = []
         # what the sweep set aside next to the photos (B-4): a photo's ERROR line names it
         self.swept = tw.Swept([], [], [])
         # mode 8: {folder lower: [folder, files, bytes]} of the staging folders an earlier
@@ -468,7 +470,7 @@ def report_stranded(run, input_roots):
                 # os.rename never overwrites on Windows: a file that appeared after the
                 # check above stays.
                 if os.path.exists(tw.long_path(s["target"])):
-                    raise FileExistsError(s["target"])
+                    raise FileExistsError(f"something is already at {s['target']}")
                 os.rename(tw.long_path(s["backup"]), tw.long_path(s["target"]))
                 run.restored += 1
                 log(f"  RESTORED (stranded original) | {s['target']}", "WARN")
@@ -950,18 +952,21 @@ def _land_own_output(route, dst_seen_as, name):
 
 def _folder_refusal(run, t, name):
     """The ERROR line when the folder a file needs cannot be made, or None. Asked without making
-    anything (tw.output_folder_problem): OLD_TIFFs for modes 0/9, where the output lands, the
-    --staging-dir."""
+    anything (tw.output_folder_problem), in the real run's order and words: the
+    --staging-dir (audit round 53, round 52's n2), OLD_TIFFs for modes 0/9, where the output
+    lands."""
+    problem = tw.output_folder_problem(run.staging)
+    if problem:
+        return f"ERROR (cannot create the staging folder) | {name} | {problem}"
     keep_dir = (tw.join_path(os.path.dirname(t.src), "OLD_TIFFs") if run.opt["mode"] in (0, 9)
                 else None)      # t.keep_dir is not set in a dry run
     problem = tw.output_folder_problem(keep_dir)
     if problem:
         return (f"ERROR (keep original) | {name} | could not create OLD_TIFFs ({problem}) - "
                 f"original untouched")
-    for folder in (os.path.dirname(t.final_dst), run.staging):
-        problem = tw.output_folder_problem(folder)
-        if problem:
-            return f"ERROR ({tw.CANNOT_CREATE_FOLDER}) | {name} | {problem}"
+    problem = tw.output_folder_problem(os.path.dirname(t.final_dst))
+    if problem:
+        return f"ERROR ({tw.CANNOT_CREATE_FOLDER}) | {name} | {problem}"
     return None
 
 
@@ -1090,6 +1095,10 @@ def _compress_job(run, t, load, own):
             thumb_note = " [thumb replaced]"
 
     if opt["dry_run"]:
+        # the SKIP the real run takes from the layout (audit round 53); a file tiffraw cannot read
+        # stays a DRY
+        if tw.tiff_has_float_page(src):
+            return res(f"SKIP (not rewritten - {tw.FLOAT_NOT_REWRITTEN}) | {name}")
         # what the real run would find only when it writes or lands (audit round 52, round 51's n5)
         problem = _folder_refusal(run, t, name)
         if problem:
@@ -1132,8 +1141,8 @@ def _compress_job(run, t, load, own):
     # Floating-point samples come back rounded through ImageMagick, and its compare calls the
     # result identical (audit round 46, D-2; owner's answer Q10): such a file is never
     # rewritten, in any mode -- decided from the layout just read, before anything is written.
-    # (--recompress-zip never gets here with one: tw.recompress_candidate takes SampleFormat 1
-    # only, since round 37.)
+    # (--recompress-zip gets here with one only for a later page: tw.recompress_candidate reads
+    # page 0's SampleFormat. audit round 53, round 46's m3)
     if tw.layout_has_float(src_pages):
         return res(f"SKIP (not rewritten - {tw.FLOAT_NOT_REWRITTEN}) | {name}")
     layout_pages = [src_pages[0]] if generate_thumb else list(src_pages)
@@ -1556,6 +1565,25 @@ def _flat_destination(run, plan, f, final_dst, used_names):
     return final_dst
 
 
+def _note_tiff_left(run, src):
+    """A mode 8 run with --delete-source SKIPs a .tiff whose .tif was there before it (another
+    run wrote it and could not delete the source, or it is another photo): nothing proves the .tif
+    is its copy, so it stays, and the run says so (_report_tiffs_left; audit round 53, B-9)."""
+    if (run.opt["mode"] == 8 and run.opt["delete_source"]
+            and os.path.splitext(src)[1].lower() == ".tiff"):
+        run.tiffs_left.append(os.path.basename(src))
+
+
+def _report_tiffs_left(run):
+    """The NOTE of the .tiff sources _note_tiff_left kept: one line, the first three names."""
+    names = run.tiffs_left
+    if names:
+        more = f" (+{len(names) - 3} more)" if len(names) > 3 else ""
+        run.log(f"NOTE: {len(names)} .tiff source(s) not deleted: the .tif of that name was there "
+                f"before this run, and nothing shows it is their copy: {', '.join(names[:3])}{more}. "
+                f"Compare the two and delete the one you do not want.", "WARN")
+
+
 def _claimed_destination(run, plan, f, final_dst, claimed):
     """Modes other than 2: where `f` goes once a destination another source already
     claimed is renamed (the note for its result line goes into the plan); None when the
@@ -1570,6 +1598,7 @@ def _claimed_destination(run, plan, f, final_dst, claimed):
     if not overwrite and first and not tw.same_path(first, f.path) \
             and tw.same_path(first, final_dst):
         run.count(f"SKIP (exists) | {f.name}")
+        _note_tiff_left(run, f.path)
         return None
     if first and not tw.same_path(first, f.path):
         stem, ext = os.path.splitext(os.path.basename(final_dst))
@@ -1968,8 +1997,9 @@ def _move_staged(run, group_tasks, group_dir, outcome):
                                                     r.src_mtime_ns if r else None)
                     return None if seen["state"] == "same" else "the source is not the file that was read"
             # Mode 8 and a run that deletes prove the bytes of a copy from another volume
-            # (owner's decision 9); a read-only original keeps the attribute (decision 6).
-            was_read_only = replaces and tw.is_read_only(t.src)
+            # (owner's decision 9); a read-only original keeps the attribute (decision 6) -- in
+            # mode 8 the .tif of a read-only .tiff too (owner's answer Q20, audit round 53).
+            was_read_only = (replaces or opt["mode"] == 8) and tw.is_read_only(t.src)
             verify = True if (replaces or opt["mode"] == 8 or opt["delete_source"]) else None
             # The output folder is made when the first file lands in it (audit round 50: A-5;
             # one that cannot be made is this file's ERROR, A-3).
@@ -2097,6 +2127,8 @@ def _delete_sources(run, outcome):
     if mode == 8 and not dry:
         deleted = 0
         for t, r in results:
+            if r.result.startswith("SKIP (exists)"):
+                _note_tiff_left(run, t.src)
             # nothing to delete when it is gone; one that cannot be read is said below, by
             # tw.source_state (audit round 38: os.path.exists skipped it without a word)
             if not r.can_delete or tw.presence(t.src) == "absent":
@@ -2291,7 +2323,7 @@ def _collect_files(run, mode, input_roots):
     if backups > 0:
         log(f"Skipped {backups} file(s) in {'/'.join(SKIPPED_BACKUP_NAMES)} (this toolkit's own backups)")
     if leftovers > 0:
-        log(f"Skipped {leftovers} staged/temp file(s) left by an interrupted run", "WARN")
+        log(f"Skipped {leftovers} staged/temp file(s): they are named as a run's staged or temp file", "WARN")
 
     # Sorted by full path: the _v2 renames of the plan must not depend on the listing order.
     return sorted(all_files, key=lambda f: f.path.lower())
@@ -2367,10 +2399,15 @@ def run_modes(run, bound):
     if mode == 8 and not opt["delete_source"]:
         log("NOTE: mode 8 replaces each original in place (verified pixel-identical first). "
             "--delete-source additionally removes a .tiff source whose output is written as .tif.", "WARN")
+    delete_text = "ON" if opt["delete_source"] else "OFF"
+    if opt["delete_source"] and mode != 8:
+        delete_text = "ignored (mode 8 only)"
+        log(f"--delete-source is ignored: only mode 8 deletes a source, and this is mode {mode}. "
+            f"Every original stays.", "WARN")
     log(f"Mode: {mode} | Workers: {opt['workers']} | "
         f"OutputDir: {opt['output_dir'] or '(in-place/flat)'} | Staging: {run.staging or 'disabled'} | "
         f"DryRun: {dry} | SafeMode: {opt['safe_mode']} | SkipLzw: {opt['skip_lzw_as_compressed']} | "
-        f"Overwrite: {overwrite} | DeleteSource: {'ON' if opt['delete_source'] else 'OFF'}")
+        f"Overwrite: {overwrite} | DeleteSource: {delete_text}")
     if opt["recompress_zip"]:
         memory = run.no_gain.path if run.no_gain is not None else "off"
         log(f"RecompressZip: ON (ZIP without a predictor; kept when at least "
@@ -2429,6 +2466,7 @@ def run_modes(run, bound):
             "WARN" if run.err > 0 else "INFO")
         if run.no_gain is not None:
             run.no_gain.save()
+        _report_tiffs_left(run)
         run.summary()
         log(f"Log: {log.path}")
         _remove_default_staging(run)
@@ -2464,6 +2502,7 @@ def run_modes(run, bound):
 
     if run.no_gain is not None:
         run.no_gain.save()
+    _report_tiffs_left(run)
     run.summary()
     log(f"Log: {log.path}")
     _remove_default_staging(run)

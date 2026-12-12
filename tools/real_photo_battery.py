@@ -1311,7 +1311,7 @@ def main():
         ap.error("pass --fixtures <folder> or set TW_FIXTURES "
                  "(see the module docstring for the layout)")
 
-    lanes = [s.strip() for s in args.lanes.split(",") if s.strip()]
+    lanes = list(dict.fromkeys(s.strip() for s in args.lanes.split(",") if s.strip()))
     if not lanes:
         ap.error("no lanes selected (--lanes)")
     for sh in lanes:

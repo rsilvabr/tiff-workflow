@@ -140,7 +140,7 @@ Start workflow **[1] Compress TIFFs**, pick a mode and a folder, and answer yes 
 
 One line each; the detail is behind each link.
 
-- **Safe Mode** (default: ON) skips multi-page TIFFs (scanner IR files, Photoshop layers). A page counts as a thumbnail only when it is marked as one or is strictly smaller than the main image. [More](docs/README_compress_tiff_zip.md#safemode-default-on)
+- **Safe Mode** (default: ON) skips multi-page TIFFs (scanner IR or preview pages, a second photo). A page counts as a thumbnail only when it is marked as one or is strictly smaller than the main image. [More](docs/README_compress_tiff_zip.md#safe-mode---safe-mode-default-on)
 - **Where the originals go:** modes 0 and 9 keep each original in `OLD_TIFFs/`, moved there only after its compressed copy is ready; wizard options 5 and 6 restore or delete those folders, no mode ever takes `OLD_TIFFs/` as input, and after an interrupted run every later run lists originals left there with nothing in their place (`--restore-stranded` puts them back). [More](docs/README_compress_tiff_zip.md#old_tiffs-protection-all-modes)
 - **Embedded thumbnails** (`--generate-thumbnail`) are colour-managed and never drop pages: a file whose extra pages are real is refused, not rebuilt. A library that is already Deflate needs `--skip-compressed-with-thumb`. [More](docs/README_compress_tiff_zip.md#thumbnail-generation-v12)
 - **Folder exclusion** (`--exclude-folders "_EXPORT;temp"`) skips whole folder trees by name, in every mode, and only below the folder you point at; `--include-folders TIFF16` does the opposite and takes only the folders of that name. [More](docs/README_compress_tiff_zip.md#behavior)
@@ -192,7 +192,7 @@ I am sharing these scripts because getting all of this to work correctly was une
 - Lossless TIFF recompression with better Deflate parameters
 - Copying EXIF/XMP/IPTC metadata from JPEG to TIFF (Fuji S3/S5 Pro workflow)
 - Pixel-perfect verification using RMSE (comparing pixel data, not just metadata)
-- Multi-page TIFF detection to protect scanner IR and Photoshop layer files
+- Multi-page TIFF detection to protect scanner IR pages and other real pages
 - Staging safety — preventing file loss during interrupted operations
 - Safe undo of OLD_TIFFs folders
 

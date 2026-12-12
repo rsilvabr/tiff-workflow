@@ -126,7 +126,8 @@ alone. `--dry-run` skips the cap entirely (nothing runs).
    with `--overwrite`. Now, with and without `--overwrite` and `--compress-zip`, the TIFF is left
    as it is and the line is `ERROR (the output is this file by another path - refused) | <name> |
    <path>` (exit 1); when the system cannot tell, `ERROR (cannot tell whether the output is this
-   file by another path - refused)`.
+   file by another path - refused)`. A file of that name in the output folder that is a HARD LINK of
+   the TIFF is the TIFF too, and is refused the same way.
    An `--output-dir` that is one of the input folders, with `--overwrite` (since 3.4.0-dev17): a
    TIFF whose name is taken there by another photo of the run is `ERROR (would replace another
    source file of this run - refused) | <name> | <path>` (exit 1), as in compress; until then that

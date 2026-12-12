@@ -341,7 +341,7 @@ def test_a_bigtiff_source_goes_on_as_before(tmp_path, monkeypatch, capsys):
     folder = tmp_path / ROUTES["pct"]
     deflate_tiff(folder, damaged=False, bigtiff=True)
     rc, out = compress(folder, monkeypatch, capsys, 8, "--recompress-zip")
-    assert "source damaged" not in out, out
+    assert rc == 0 and "OK (" in out and "source damaged" not in out, out
 
 
 @need_tools

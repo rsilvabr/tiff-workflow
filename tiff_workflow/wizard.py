@@ -1748,17 +1748,22 @@ MODE_NAMES = {
 }
 
 MODE_DESCS = {
-    0: "Non-recursive. TIFFs stay in original folders, compressed TIFF next to each file. Originals moved to OLD_TIFFs/.",
+    0: "Non-recursive. Each TIFF is replaced in place by its compressed copy. Originals moved to OLD_TIFFs/.",
     1: "Non-recursive. Each folder gets a 'ZIP' subfolder with compressed files.",
     2: "Recursive. All TIFFs merged into a single output folder.",
     3: "Recursive. Each subfolder gets its own 'ZIP' subfolder.",
-    4: "Recursive. Parent folders renamed: foldername_TIFF -> foldername_ZIP.",
+    4: "Recursive. Compressed files go to a new folder next to the original one: foldername_TIFF -> foldername_ZIP.",
     5: "Recursive. ZIP folder created alongside the top-level source folder.",
     6: "Recursive. Only TIFFs inside folders named _EXPORT (Lightroom, Capture One, etc.).",
     7: "Recursive. Only TIFFs inside _EXPORT/TIFF subfolder structure.",
-    8: "Recursive. ZIP next to TIFF in same folder. Deletes originals after confirmation.",
+    8: "Recursive. Each TIFF is replaced in place by its compressed copy (checked first), with NO backup. A .tiff is deleted once its .tif is written. Asks before it runs.",
     9: "Recursive. Compressed TIFF in place. Originals moved to OLD_TIFFs/ subfolder.",
 }
+
+
+#: What mode 8 does, in its questions (audit round 53, F-7: they and the menu said three things).
+_MODE_8_DOES = ("each TIFF is replaced in place by its compressed copy, with no backup, and each .tiff "
+                "is deleted once its .tif is written.")
 
 
 def step_mode(cfg: "ConfigManager") -> Optional[int]:
@@ -3062,7 +3067,10 @@ def run_undo_old_tiffs(cfg: "ConfigManager") -> bool:
                 lost = [s for s in detail.differences if _is_loss(s)]
                 edits = [s for s in detail.differences if not _is_loss(s)]
                 more = f"; +{len(edits) - 1} more" if len(edits) > 1 else ""
-                why = (f"its copy lost metadata ({lost[0]}) but was also edited "
+                # an unreadable half is no edit (audit round 53, round 44's n2)
+                unread = edits[0].startswith(_UNREADABLE)
+                also = "the rest could not be checked" if unread else "was also edited"
+                why = (f"its copy lost metadata ({lost[0]}) but {also} "
                        f"({edits[0]}{more}): compare the two")
                 _say(f"  KEPT ({why}): {dest.name}", "yellow")
             else:
@@ -3105,6 +3113,10 @@ def run_undo_old_tiffs(cfg: "ConfigManager") -> bool:
                 _say(f"  FAILED: {f.name} -- cannot read {dest.name} in the parent folder: "
                      f"left in {old_path.name}", "red")
             elif dest_there != "absent":
+                if dest.name.lower() != f.name.lower():
+                    # a photo of its own can have such a name (audit round 53, round 44's m2)
+                    _say(f"  {f.name}: its name is read as a timestamped backup of {dest.name}. If "
+                         f"it is a photo of its own, move it back by hand.", "yellow")
                 if not overwrite:
                     skipped += 1
                     _say(f"  SKIP (exists): {f.name}", "yellow")
@@ -3388,12 +3400,19 @@ class _Mismatch(str):
         self.differences = tuple(differences)
         return self
 
+    def __getnewargs__(self):       # copy and pickle rebuild it from both (round 44's n1)
+        return (str(self), self.differences)
+
+
+#: How a sentence of the metadata gate that says a READER failed starts.
+_UNREADABLE = ("the tags cannot be read", "the metadata cannot be read")
+
 
 def _metadata_refusal(diff: List[str]) -> str:
     """The verdict of a metadata gate that found `diff`: METADATA_UNREADABLE when a reader
     could not read, else METADATA_MISMATCH (<first difference>; +N more), a loss first -- a
     _Mismatch, which carries the list."""
-    if diff[0].startswith(("the tags cannot be read", "the metadata cannot be read")):
+    if diff[0].startswith(_UNREADABLE):
         return f"METADATA_UNREADABLE ({diff[0]}) -- refusing purge"
     diff = sorted(diff, key=lambda s: not _is_loss(s))
     more = f"; +{len(diff) - 1} more" if len(diff) > 1 else ""
@@ -3427,8 +3446,9 @@ def _copy_additions(old_path: Path, new_path: Path, pairs, timeout) -> List[str]
     (tw.is_iptc_record_version: exiftool adds them when it rewrites a block, as v3.3.0 did --
     the IIM's version, no data of the photo; audit round 41), nor an IPTC dataset the backup
     holds with the same value in another IPTC block (_iptc_from_photoshop_block; round 47), nor
-    an EXIF tag the writers invent (tw.WRITER_INVENTED_TAGS: ColorSpace, ComponentsConfiguration,
-    ExifVersion -- every version before 3.4.0-dev2 added the first two, before dev13 the third;
+    an EXIF tag the writers invent, with the value they give it (tw.invented_value: ColorSpace,
+    ComponentsConfiguration, ExifVersion; another value is an edit, audit round 53 -- every version
+    before 3.4.0-dev2 added the first two, before dev13 the third;
     docs/known_issues.md. Measured in round 48 on 125 pairs v3.3.0 wrote: reading EXIF additions
     kept 59 backups for these alone, which every earlier purge released; the rewrite deletes them
     since, and any other EXIF addition is seen).
@@ -3447,7 +3467,7 @@ def _copy_additions(old_path: Path, new_path: Path, pairs, timeout) -> List[str]
     for key, value in new_keys.items():
         if (tw.diff_compared(key) and not tw.is_iptc_record_version(key)
                 and key not in old_keys and value not in ("", [], {})
-                and key not in tw.WRITER_INVENTED_TAGS
+                and not tw.invented_value(key, value)
                 and not _iptc_from_photoshop_block(key, value, old_keys)):
             out.append(f"{key} added")
     return out
@@ -5911,8 +5931,8 @@ def _manifest_ready(entries: List[Tuple], workflow: Dict, unattended: bool, dry_
             # reaches this call, because there is nobody to confirm. Fail closed
             # if a future caller ever gets here unattended.
             return False
-        if not _ask_yes_no("Manifest contains mode-8 entries: source TIFFs will be DELETED after "
-                           "compression. Are you sure?", False, "red"):
+        if not _ask_yes_no("Manifest contains mode-8 entries, which DELETE source TIFFs: "
+                           + _MODE_8_DOES + " Are you sure?", False, "red"):
             _say("Cancelled.", "dim")
             return False
 
@@ -6090,7 +6110,13 @@ def run_manifest_workflow(cfg) -> bool:
 
 def _echo_command(cmd, lead: str = "\n") -> None:
     """The line shown before a backend starts: the command line it gets."""
-    _say(f"{lead}Running: {' '.join(str(a) for a in cmd)}\n", "dim")
+    _say(f"{lead}Running: {_shown_command(cmd)}\n", "dim")
+
+
+def _shown_command(cmd) -> str:
+    """A command line for the SCREEN, with the quotes a path with spaces needs (audit round 53,
+    F-8), so it can be pasted at a cmd prompt. What runs and what a preset stores is the list."""
+    return subprocess.list2cmdline([str(a) for a in cmd])
 
 
 def _run_exif_then_compress(cmd_copy: List[str], cmd_compress: List[str]):
@@ -6480,7 +6506,7 @@ def _review_screen(cfg: "ConfigManager", workflow: Dict, folder: Path, header: L
             continue
         if choice == "c":
             for cmd in commands(False):
-                _say(" ".join(cmd), "dim")
+                _say(_shown_command(cmd), "dim")
             continue
         if choice in ("d", "r") or keys[choice] == "save as preset":
             # once more before commands() (audit round 51, F-1): the pair the run would get
@@ -6594,8 +6620,8 @@ def run_free_compress(cfg: "ConfigManager") -> bool:
                          "dim")
                 return True
             # r. Mode 8's question: --delete-source is tied to it, never a row.
-            if mode == 8 and not _ask_yes_no("Mode 8 will DELETE source TIFFs after compression. "
-                                             "Are you sure?", False, "red"):
+            if mode == 8 and not _ask_yes_no("Mode 8 will DELETE source TIFFs: " + _MODE_8_DOES
+                                             + " Are you sure?", False, "red"):
                 _say("Not run.", "dim")
                 continue
             workflow["delete_source"] = mode == 8
@@ -6850,8 +6876,8 @@ def _run_manifest_journal(cfg, entry: Dict, title: str, unattended: bool, dry_ru
 #: The key of a preset saved with the owner's explicit yes to running mode 8 unattended
 #: (v3.3, owner's decision 27/11/2026). Only the JSON value true counts.
 UNATTENDED_REPLACE_KEY = "unattended_replace"
-_UNATTENDED_QUESTION = ("Allow this preset to run unattended (--run-preset)? It replaces each "
-                        "TIFF in place, with no backup.")
+_UNATTENDED_QUESTION = ("Allow this preset to run unattended (--run-preset)? Each TIFF is replaced "
+                        "in place by its compressed copy, with no backup.")
 
 
 def _unattended_replace_allowed(entry: Dict, steps: List[JournalStep]) -> bool:
@@ -7011,7 +7037,7 @@ def _run_command_journal(entry: Dict, title: str, unattended: bool, dry_run: boo
     _say(f"  {entry.get('label') or ''}")
     _say(["  ", (f"saved {entry.get('time')}", "dim")])
     for c in run_cmds:
-        _say(f"\n{' '.join(c)}", "dim")
+        _say(f"\n{_shown_command(c)}", "dim")
     if dry_run:
         _say("Note: --dry-run requested -- this is a simulation.", "yellow")
     else:

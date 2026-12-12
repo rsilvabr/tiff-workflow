@@ -19,6 +19,8 @@ junctions and `subst` letters) is refused with exit 2 before anything is touched
 every delete the destination is compared with the source as a FILE (os.path.samefile: a share
 onto the same disk, a hard link): a backup is never "already on the backup" as itself. A
 read-only backup is moved too, and its copy on the backup drive keeps the attribute.
+--dest must be a drive of this computer: on a network one, also by its mapped letter, every file
+is FAILED and stays where it was (round 41's m3).
 
 A backup whose ORIGINAL PLACE IS EMPTY is never moved (audit round 25): it is not a spare
 copy but the only one. compress_tiff_zip modes 0/9 move every original of a folder to
@@ -153,13 +155,28 @@ def place_is_empty(backup: Path) -> bool:
     return not any(os.path.isfile(_long(c)) for c in counterparts(backup))
 
 
+def _plain(path: str) -> str:
+    """`path` without the `\\\\?\\` prefix: with it, the comparison below took the same drive for
+    another one (audit round 53, round 41's m2)."""
+    if path[:8].upper() == "\\\\?\\UNC\\":
+        return "\\\\" + path[8:]
+    return path[4:] if path.startswith("\\\\?\\") else path
+
+
+#: What each overlap of --dest and --source would do (round 41's m4: the first text was said of all).
+_OVERLAP_WHY = {
+    "is": "the backups would be compared with themselves and deleted",
+    "is inside": "the next run would find its own copies as backups",
+    "contains": "the copies and the photos would share one tree",
+}
+
+
 def _dest_overlaps_source(source: Path, dest: Path):
     """How --dest overlaps --source, read through junctions, links and `subst` letters
     (os.path.realpath): "is", "is inside", "contains" -- or None when they are apart (audit
     round 41, B-1). A share mapped onto the same disk is not seen here: the per-file
     os.path.samefile before every delete is what catches it."""
-    s = os.path.normcase(os.path.realpath(str(source)))
-    d = os.path.normcase(os.path.realpath(str(dest)))
+    s, d = (os.path.normcase(_plain(os.path.realpath(_plain(str(p))))) for p in (source, dest))
     try:
         common = os.path.commonpath([s, d])
     except ValueError:          # another drive
@@ -247,8 +264,8 @@ def main(argv=None) -> int:
     if overlap:
         # audit round 41 (B-1): every backup was "already on the backup (identical)" -- it was
         # itself -- and removed, exit 0.
-        print(f"ERROR: --dest {dest} {overlap} --source {source}: the backups would be "
-              f"compared with themselves and deleted. Give a folder on the backup drive.")
+        print(f"ERROR: --dest {dest} {overlap} --source {source}: {_OVERLAP_WHY[overlap]}. "
+              f"Give a folder on the backup drive.")
         return 2
     roots = []
     for r in (x for x in a.roots.split(";") if x):
