@@ -71,7 +71,13 @@ folder is (default `<input>\ZIP_flat`) and how to handle duplicate filenames (`N
 (default), `Skip`, `Overwrite`). The input folder itself is refused (`Mode 2 cannot write into
 its own input folder ... not changed`): that would recompress every TIFF in place with no
 backup. For in place, use mode 9 (the originals kept in `OLD_TIFFs`). Until v3.2 the wizard
-allowed it after a confirmation.
+allowed it after a confirmation. The check is the backend's own (the system is asked, so a
+junction or a `subst` letter of the input folder is the input folder) and runs again whenever the
+screen is drawn: an output folder you set for one folder and kept after `b` is checked against the
+new folder, and goes back to its default with a sentence (`... : the output folder is
+<folder>\ZIP_flat again.`); `d`, `s` and `r` check the pair once more (`... : not run.`). Since
+3.4.0-dev17. A preset saved earlier runs as it was saved. The default `<input>\ZIP_flat` lies inside
+the input folder: the backend does not read it back as input (since 3.4.0-dev17).
 
 **Workers** are clamped to 1-64, the range the backends accept.
 
@@ -353,6 +359,13 @@ F:\2025\Tokyo\TIFF,F:\2025\Tokyo\ZIP_flat,2
   by Excel in ANSI is refused, not guessed (paths drive a tool that can delete
   sources in mode 8).
 - Rows starting with `#` are skipped. An empty `Destination` falls back to `Source`.
+- A **mode 2** row whose `Destination` is empty or is its `Source` (also by another path: a
+  junction, a `subst` letter) refuses the whole manifest, with the row's number (`Manifest row 2
+  (...)`: the first row after the header is row 1, as in jxl-photo): it would recompress every
+  TIFF of that folder in place with no backup. Give the row another Destination, or mode 9.
+  Until 3.4.0-dev17 it ran after a "Note". A row without a Mode cell that the run's default makes
+  mode 2 is refused the same way before anything runs; a manifest preset reads the CSV again, so
+  it is refused too.
 - An empty `Mode` cell inherits a default mode asked once per run.
 - `Mode` accepts Excel floats (`7.0` → 7) but refuses fractions, text, and values
   outside 0-9 — any invalid row refuses the whole manifest.

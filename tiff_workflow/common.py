@@ -3258,6 +3258,48 @@ def presence(path):
     return "file" if S_ISREG(st.st_mode) else "other"
 
 
+def disk_id(path):
+    """(volume, file index) of what `path` names as the SYSTEM sees it -- through a junction, a
+    symbolic link, a `subst` letter, a mapped drive and its UNC name, an 8.3 name, a hard link
+    (audit round 51, A-6: same_path compares TEXT). None when nothing is there. Raises OSError
+    when it cannot be read, and when the volume gives no file index (0: Python's stat falls back
+    to the folder listing for a file it cannot open, and two files would then look alike)."""
+    try:
+        st = os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except ValueError:              # an embedded NUL: no file can have that name
+        return None
+    except OSError as e:
+        if getattr(e, "winerror", None) == 123:     # ERROR_INVALID_NAME: no file can either
+            return None
+        raise
+    if not st.st_ino:
+        raise OSError(f"the volume gives no file index: {path}")
+    return (st.st_dev, st.st_ino)
+
+
+def same_file(a, b):
+    """Are `a` and `b` the same file or folder as the system sees it? "same", "different" or
+    "unknown" (cannot tell: a read failed) -- and "unknown" refuses wherever the answer lets a
+    file be written (audit round 51, A-6 and F-1/F-3: the backend and the wizard ask THIS
+    function, so one never refuses what the other treats as the same folder). The text compare
+    first (same_path on the absolute paths: no disk read); then, when both exist, the volume and
+    the file index (disk_id). Something that is not there is not the other one."""
+    if same_path(full_path(a), full_path(b)):
+        return "same"
+    try:
+        ida = disk_id(a)
+        if ida is None:
+            return "different"
+        idb = disk_id(b)
+    except OSError:
+        return "unknown"
+    if idb is None:
+        return "different"
+    return "same" if ida == idb else "different"
+
+
 def move_file_replacing(src, dst):
     """Rename `src` onto `dst`, replacing `dst` in ONE step: there is never a moment with
     nothing at `dst` (MoveFileEx REPLACE_EXISTING; a delete followed by a rename left the

@@ -125,7 +125,11 @@ starts it.
   returns nothing (`tests/test_backend_invariants.py`). The wizard
   relies on "any error -> a non-zero exit" (1; 2 for a line that cannot run).
 - **Paths are compared with `same_path` / `.lower()`, never `==`.** Windows
-  names files without case, and the PowerShell scripts compared that way.
+  names files without case, and the PowerShell scripts compared that way. That is TEXT: where
+  "another file" lets something be written or replaced, ask the system too, `tw.same_file`
+  ("same" / "different" / "unknown" -- the volume and file index, through junctions, `subst`,
+  UNC names, 8.3 names; "unknown" refuses). The backend and the wizard ask the same function
+  (audit round 51: mode 2 into the input folder by another path replaced the photo).
 - **The backends use the standard library only**, and run on Python 3.9.
 - **The irreversible step comes last** (jxl-photo's rule; rounds 25-26). An original
   leaves its place only after its replacement is written, checked and sitting next to it

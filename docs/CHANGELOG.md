@@ -10,6 +10,22 @@ the [GitHub Releases page](https://github.com/rsilvabr/tiff-workflow/releases).
 
 ---
 
+## v3.4.0-dev17
+
+Development version, not published (tag only). Audit round 51: mode 2 -- the output is, or is inside, the input.
+
+- **The input folder named another way is refused as mode 2's output** (a junction, a `subst` letter, a mapped drive and its UNC name, an 8.3 name): each photo got a `_v2` copy next to it, and with `--overwrite` the photo itself was replaced as an "earlier output", without the pixel gate and with a new date. Now `ERROR (the output is this file by another path - refused)`, exit 1, the photo as it is -- in every copy mode (1-7), with and without `--overwrite`. The backend and the wizard ask the system the same question (`tw.same_file`); a read that fails refuses
+- **Mode 2 does not read its own output folder back**: with the wizard's default `<input>\ZIP_flat`, a repeat read the earlier copies as input, and with `--overwrite` refused every photo as "would replace another source file of this run". A run now says `Left out N file(s) in the output folder ...`. (`Numbered` still adds a `_v2` set on a repeat into the same folder, inside or outside the input: that is its documented rule for a name already on disk)
+- **The wizard no longer starts mode 2 into its own input folder**: an output folder set for one folder and kept after `b` is checked against the new folder (it goes back to `<folder>\ZIP_flat`, said), and `d`, `s` and `r` check the pair once more
+- **A manifest row with mode 2 and an empty Destination (or Destination = Source) refuses the manifest**, with the row's number -- it ran in place with no backup after a "Note"; a manifest preset reads the CSV again and is refused too. A compress preset saved earlier runs as it was saved, with the backend's WARN
+
+For the release notes ("changed behaviour"):
+- A manifest line `"<folder>",,2` (mode 2, empty Destination) is refused; give it a Destination or use mode 9
+- Mode 2 with its output folder inside the input folder no longer compresses TIFFs that are inside that output folder
+- Mode 2 into the input folder by another path (junction, `subst`, UNC) is an ERROR, where it made `_v2` copies or, with `--overwrite`, replaced the photo
+
+---
+
 ## v3.4.0-dev16
 
 Development version, not published (tag only). Audit round 50: the copy modes write through a temp sibling.

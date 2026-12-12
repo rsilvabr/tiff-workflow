@@ -12,6 +12,64 @@ This document tracks critical and significant bug fixes applied to the TIFF Work
 > that way now. Rounds 8-14 shipped after v2.2 and make up **v2.3**. Rounds 15-16 make up **v2.4**,
 > rounds 17-22 **v2.5**.
 
+## v3.4.0-dev17 - Audit round 51: mode 2 -- the output is, or is inside, the input
+
+The eleventh round of the fixes for the audit of 2026-12-10, from the plan
+`261211_Fable_plan_audit-fixes.md`, round 51 (A-6, F-1, F-3, F-6; owner's answers Q15, Q16, Q18
+with their defaults). Every new test that is not a guard fails on dev16
+(`tests/test_audit_round51.py`).
+
+### MEDIUM - the input folder by another path was "another folder" (A-6)
+**Issue:** `same_path` compares lower-cased TEXT. Mode 2 with `--output-dir` naming the input
+folder through a junction, a `subst` letter, a mapped drive and its UNC name or an 8.3 name: each
+photo's output resolved onto the photo itself, and nothing saw it. Without `--overwrite` every run
+added `X_v2.tif` next to it; with it the photo was replaced through the "over an earlier output"
+route -- no `zip_integrity`, no pixel gate, no `source_state`, its date the run's. The refusal
+"would replace another source file of this run" compared text too.
+- **Fix:** one helper, `tw.same_file(a, b)` -> "same" / "different" / "unknown": the text compare
+  of the absolute paths first, then, where both exist, the volume and the file index
+  (`tw.disk_id`, `os.stat` through links; a volume that gives no index is "unknown"). The plan of
+  every copy mode (1-7) asks it of a destination that is there: `ERROR (the output is this file by
+  another path - refused)`, or `ERROR (cannot tell whether ...)`, with and without `--overwrite`
+  (owner's answer Q18: refused, never re-routed). The worker asks again at its look, before the
+  route. "would replace another source file of this run" also compares the destination's disk id
+  with the run's sources (`_other_source_by_id`, read once, only when a destination is there).
+  The WARN "Mode 2 writes into the input folder itself" sees the root by another path too.
+- **Files:** `tiff_workflow/common.py`, `tiff_workflow/compress_tiff_zip.py`,
+  `tests/test_audit_round51.py`.
+
+### MEDIUM - mode 2 read its own output folder back (F-6)
+**Issue:** the wizard's default output is `<input>\ZIP_flat`, inside the input. Every repeat
+listed the earlier copies there as sources: skipped as already ZIP, but with `--overwrite` each of
+them was "another source file of this run", and the repeat refused every photo (exit 1).
+- **Fix:** (owner's answer Q15: the backend only; the wizard's default and the v3.2.1 golden stay)
+  `_flat_output_below`: an `--output-dir` below an input root, by its segments, or -- named
+  another way -- by `tw.same_file`'s ids, asked once per folder of the tree (only on the root's
+  volume), is left out of the discovery with one line, `Left out N file(s) in the output folder
+  ...`; a folder that cannot be compared is left out too, with a WARN. The output being the root
+  ITSELF keeps its WARN and its in-place route.
+- **Not changed:** the auditor's "every repeat adds a `_vN` set" is `--duplicate-action Numbered`'s
+  documented rule for a name already on disk, the same with an output folder outside the input
+  (measured on dev16 and dev17); changing it is the owner's decision.
+- **Files:** `tiff_workflow/compress_tiff_zip.py`, `tests/test_audit_round51.py`.
+
+### MEDIUM - the wizard ran mode 2 into its own input folder (F-1, F-3)
+**Issue:** the review screen refused "output = input" only when the row was edited: an output set
+to B for folder A, kept after `b` and folder B, ran `--input-dir B --output-dir B` -- every TIFF of
+B recompressed in place with no backup, the thing the screen says it refuses. A manifest row
+`"<Lib>",,2` became Destination = Source and ran the same way after a "Note".
+- **Fix:** one check, `_mode2_pair_refusal(input, output)` (asking `tw.same_file`, so the wizard
+  never refuses what the backend treats as another folder, nor the reverse): the row's editor;
+  `_review_init`, which runs at each drawing (an edited output that is now the input goes back to
+  its default, said); `d`, `s` and `r` once more (`_review_refusal`, "cannot tell" refuses); the
+  manifest loader (the row's number, as jxl-photo numbers rows); `_manifest_ready` (a row without a
+  Mode cell that the run's mode makes mode 2). The "Note" is gone. A compress preset saved earlier
+  runs as it was saved (owner's answer Q16; the backend's in-place route has every gate and
+  WARNs); a manifest preset reads the CSV through the loader and is refused.
+- **Files:** `tiff_workflow/wizard.py`, `tests/test_audit_round51.py`.
+
+---
+
 ## v3.4.0-dev16 - Audit round 50: the copy modes write through a temp sibling
 
 The tenth round of the fixes for the audit of 2026-12-10, from the plan

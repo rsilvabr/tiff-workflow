@@ -5300,7 +5300,8 @@ def load_manifest_entries(manifest_path) -> Optional[List[Tuple[str, str, Option
                 rows = list(reader)
             else:
                 rows = [first_row] + list(reader)
-        for row in rows:
+        # numbered as jxl-photo's loader numbers them: the first row after the header is row 1
+        for row_n, row in enumerate(rows, 1):
             if row and len(row) >= 1:
                 source = row[0].strip()
                 is_comment = not source or source.startswith('#')
@@ -5353,6 +5354,20 @@ def load_manifest_entries(manifest_path) -> Optional[List[Tuple[str, str, Option
                         f"Path traversal in manifest entry: {source} -> {dest}\n"
                         f"Use absolute paths (or paths without '..') and run it again.")
                     return None
+                # Mode 2 into its own Source (audit round 51, F-3; owner's answer Q16): an empty
+                # Destination became the Source, and the run recompressed every TIFF of the root
+                # in place with no backup after a "Note" -- the thing the review screen refuses.
+                # The same check as the screen's; a row without a Mode cell that the run's mode
+                # makes mode 2 is refused by _manifest_ready.
+                if entry_mode == 2:
+                    why = _mode2_pair_refusal(source, dest)
+                    if why:
+                        cell = ("its Destination is empty (= the Source)"
+                                if len(row) < 2 or not row[1].strip() else f"Destination {dest}")
+                        _error(f"Manifest row {row_n} ({source}): {why.rstrip('.')} -- {cell}. "
+                               f"Give the row another Destination, or mode 9 for in place (the "
+                               f"originals kept in OLD_TIFFs).")
+                        return None
                 entries.append((source, dest, entry_mode))
 
     if not entries:
@@ -5567,8 +5582,8 @@ def build_manifest_entry_cmd(source: str, dest_path: str, mode: int,
 
 
 def _manifest_ready(entries: List[Tuple], workflow: Dict, unattended: bool, dry_run: bool) -> bool:
-    """The checks before a manifest runs: notes on Destinations a mode ignores and on a mode 2
-    that flattens into its own Source; refusals for Source folders that overlap (asked, never
+    """The checks before a manifest runs: a note on Destinations a mode ignores; refusals for a
+    mode 2 whose Destination is its Source (round 51), Source folders that overlap (asked, never
     unattended), outputs that collide, a Source that is missing, and mode 8 without its
     confirmation. False = do not run (said why)."""
     # The Destination column is only honored by mode 2 -- every other mode
@@ -5581,12 +5596,19 @@ def _manifest_ready(entries: List[Tuple], workflow: Dict, unattended: bool, dry_
         for _s, d, m in ignored_dests[:5]:
             print(f"  mode {m}: {d} (ignored)")
 
-    # Mode 2 with Destination == Source flattens every TIFF into the input
-    # root, mixing outputs with sources (same caveat as the wizard's mode 2).
-    root_mix = [s for s, d, m in entries if m == 2 and Path(d) == Path(s)]
+    # Mode 2 with Destination == Source recompressed every TIFF of the root in place with no
+    # backup after a "Note" (audit round 51, F-3): refused, as the review screen and the loader
+    # refuse it -- here also for a row without a Mode cell that the run's mode made mode 2.
+    root_mix = [(i, s, why) for i, (s, d, m) in enumerate(entries, 1)
+                if m == 2 and (why := _mode2_pair_refusal(s, d))]
     if root_mix:
-        _warn(f"Note: {len(root_mix)} mode-2 entry(ies) have Destination == Source: "
-              f"all TIFFs land flattened in the input folder itself.")
+        _error(f"{len(root_mix)} mode-2 manifest entry(ies) cannot run: give them another "
+               f"Destination, or mode 9 for in place (the originals kept in OLD_TIFFs).")
+        for i, s, why in root_mix[:10]:
+            print(f"  entry {i}: {s} -- {why}")
+        if len(root_mix) > 10:
+            print(f"  ... and {len(root_mix) - 10} more")
+        return False
 
     # Overlapping source trees: one entry's Source inside another's means the
     # same files are processed twice by SEPARATE child processes.
@@ -5870,6 +5892,41 @@ def _flat_mode(workflow: Dict) -> bool:
     return workflow.get("mode") == 2
 
 
+#: Why mode 2 into its own input folder is refused (v3.3's review screen).
+_MODE2_ONTO_INPUT = ("Mode 2 cannot write into its own input folder (every TIFF recompressed in "
+                     "place, with no backup)")
+_MODE2_IN_PLACE_HINT = "For in place, use mode 9 (the originals kept in OLD_TIFFs)."
+
+
+def _mode2_pair_refusal(input_dir, output_dir) -> Optional[str]:
+    """Why mode 2 cannot run with this (input folder, output folder) pair, or None (audit round
+    51, F-1/F-3; owner's answer Q16). ONE check, asked by the review screen's editor, by
+    `_review_init` (a value kept after `b` is checked against the NEW folder), once more at
+    `r`/`d`/`s`, and by the manifest (its loader and `_manifest_ready`). The comparison is
+    tw.same_file, the backend's own: a junction, a `subst` letter or a UNC name of the input is
+    the input, and "cannot tell" refuses. A saved preset runs as it is (its command line is a
+    contract; the backend's in-place route has every gate, and says so with a WARN)."""
+    out = str(output_dir or "").strip()
+    if not out:
+        return "Mode 2 needs an output folder."
+    verdict = tw.same_file(out, str(input_dir))
+    if verdict == "same":
+        return _MODE2_ONTO_INPUT
+    if verdict == "unknown":
+        return (f"Cannot tell whether the output folder {out} is the input folder {input_dir} "
+                f"(a read failed): mode 2 refuses it")
+    return None
+
+
+def _mode2_refusal_sentence(why: str, outcome: str) -> str:
+    """The refusal as the screen says it: the reason, what happened, and mode 9's hint where the
+    reason is the input folder."""
+    text = f"{why.rstrip('.')}: {outcome}."
+    if why == _MODE2_ONTO_INPUT:
+        text += " " + _MODE2_IN_PLACE_HINT
+    return text
+
+
 #: The rows, in the order the question-by-question flow asked them.
 _REVIEW_ROWS: Tuple[ReviewRow, ...] = (
     ReviewRow("output_dir", "Output folder (mode 2 merges all TIFFs here)", "flat_output",
@@ -5997,6 +6054,24 @@ def _review_init(cfg: "ConfigManager", workflow: Dict, folder: Path, edited: set
         # not edited: the default as it is NOW (b to another folder moves mode 2's ZIP_flat
         # with it; a dry run makes the remembered answers "last run")
         workflow[row.key] = defaults[row.key][0]
+    # Mode 2's output folder kept after `b` is checked against the NEW folder (audit round 51,
+    # F-1): set to B for folder A, then `b` and folder B, ran --input-dir B --output-dir B -- in
+    # place, no backup, the thing the editor refuses. The row takes its default again, said.
+    if task == "compress" and "output_dir" in edited and _flat_mode(workflow):
+        why = _mode2_pair_refusal(folder, workflow.get("output_dir"))
+        if why:
+            edited.discard("output_dir")
+            workflow["output_dir"] = defaults["output_dir"][0]
+            _say(_mode2_refusal_sentence(
+                why, f"the output folder is {workflow['output_dir']} again"), "yellow")
+
+
+def _review_refusal(workflow: Dict, folder: Path) -> Optional[str]:
+    """Why the answers on the screen cannot run (or be saved), or None: mode 2's (input, output)
+    pair (audit round 51, F-1)."""
+    if _review_task(workflow) == "compress" and _flat_mode(workflow):
+        return _mode2_pair_refusal(folder, workflow.get("output_dir"))
+    return None
 
 
 def _review_value(workflow: Dict, row: ReviewRow, defaults) -> Tuple[object, str]:
@@ -6065,16 +6140,11 @@ def _review_edit(cfg: "ConfigManager", workflow: Dict, row: ReviewRow, value) ->
             _error(f"Output path contains ';' which is not supported: {text}")
             return False
         if ed == "flat_output":
-            folder = Path(workflow.get("input_dir", ""))
-            if text and tw.same_path(str(Path(text).resolve()), str(folder.resolve())):
-                # v3.3 (review): mode 2 into its own input folder would recompress every TIFF
-                # in place with no backup. The screen does not offer it -- not changed, said.
-                _say("Mode 2 cannot write into its own input folder (every TIFF recompressed "
-                     "in place, with no backup): not changed. For in place, use mode 9 (the "
-                     "originals kept in OLD_TIFFs).", "yellow")
-                return False
-            if not text:
-                _say("Mode 2 needs an output folder.", "yellow")
+            # v3.3 (review): mode 2 into its own input folder would recompress every TIFF in
+            # place with no backup. The screen does not offer it -- not changed, said.
+            why = _mode2_pair_refusal(workflow.get("input_dir", ""), text)
+            if why:
+                _say(_mode2_refusal_sentence(why, "not changed"), "yellow")
                 return False
         workflow[row.key] = text
         return True
@@ -6162,6 +6232,13 @@ def _review_screen(cfg: "ConfigManager", workflow: Dict, folder: Path, header: L
             for cmd in commands(False):
                 _say(" ".join(cmd), "dim")
             continue
+        if choice in ("d", "r") or keys[choice] == "save as preset":
+            # once more before commands() (audit round 51, F-1): the pair the run would get
+            why = _review_refusal(workflow, folder)
+            if why:
+                outcome = {"d": "not run", "r": "not run"}.get(choice, "not saved")
+                _say(_mode2_refusal_sentence(why, outcome), "red")
+                continue
         if choice == "d":
             run_dry()
             continue

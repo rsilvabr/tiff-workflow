@@ -199,6 +199,42 @@ OK (Uncompressed -> ZIP) | photo.tiff [renamed to photo_v2.tif to avoid collisio
 ```
 
 Mode 2 uses `--duplicate-action` instead (`Skip`, `Numbered` (default), `Overwrite`), which also covers names that already exist on disk.
+So a repeat of mode 2 into the same folder with `Numbered` adds another set (`photo_v2.tif`); `Skip` leaves the earlier copies as they are, and `--overwrite` replaces them.
+
+### Mode 2: the output folder and the input folder (since 3.4.0-dev17)
+
+- **An output folder inside the input is not read.** The wizard's default is `<input>\ZIP_flat`:
+  until 3.4.0-dev17 every repeat read the earlier copies there back as input, and with
+  `--overwrite` each of them was "another source file of this run", so the repeat refused every
+  photo. Now a run says, before the work:
+
+  ```
+  Left out 2 file(s) in the output folder D:\Photos\roll\ZIP_flat: it lies inside the input folder D:\Photos\roll, and mode 2 does not read its own output
+  ```
+
+  A TIFF you put into that folder yourself is therefore not compressed by a mode 2 run over its
+  parent; run it on that folder. The folder is recognised by its name below the input folder, and
+  also when `--output-dir` names it another way (a junction, a `subst` letter): the system is asked
+  whether a folder of the tree is that folder. A folder the system cannot compare is left out too,
+  with a WARN.
+- **`--output-dir` = the input folder itself** still runs, as before: the TIFFs of that folder are
+  recompressed in place (temp sibling, every gate, the date kept; no `OLD_TIFFs`), the TIFFs of
+  its subfolders are copied into it, and a WARN says so. For in place with a backup, use mode 9.
+- **The input folder by another path is refused.** `--output-dir` naming the input folder through a
+  junction, a `subst` letter, a mapped drive and its UNC name, or an 8.3 name was "another folder"
+  to the text compare: each photo got a `_v2` copy next to it, and with `--overwrite` the photo
+  itself was replaced as if it were an earlier output (no pixel gate, its date changed). Now the
+  system is asked whether the output is the source file (the volume and the file index), with
+  and without `--overwrite`:
+
+  ```
+  ERROR (the output is this file by another path - refused) | X.tif | E:\alias to the roll\X.tif
+  ```
+
+  A read that fails gives `ERROR (cannot tell whether the output is this file by another path -
+  refused)`. The same question guards `would replace another source file of this run`: a
+  subfolder's `X.tif` whose output, by another path, is the root's `X.tif` is refused with
+  `--overwrite`. Every copy mode (1-7) asks it, not only mode 2.
 
 ---
 

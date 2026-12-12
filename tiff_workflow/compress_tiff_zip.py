@@ -136,6 +136,12 @@ _OVERLAY_PATH_NAMES = ("zip_suffix", "zip_subfolder_name", "export_marker", "exp
 MAX_PATH_CHARS = 259     # Windows refuses longer paths and magick.exe is not long-path aware
 TEMP_SIBLING_CHARS = 26  # ".<8 hex>_<12 hex>.tif"
 
+# A copy mode's output that is its own source by another path -- a junction, a `subst` letter,
+# a mapped drive, an 8.3 name, a hard link (audit round 51, A-6; owner's answer Q18: refused,
+# never re-routed to the in-place swap): tw.same_file says "same", or cannot tell.
+OUTPUT_IS_SOURCE = "the output is this file by another path - refused"
+OUTPUT_MAYBE_SOURCE = "cannot tell whether the output is this file by another path - refused"
+
 # --recompress-zip remembers the files whose rewrite was not kept (the predictor makes some
 # images larger: +39 % on one Capture One export), so a later run skips them without reading
 # them again. One file per user, in the profile; TIFFWORKFLOW_NO_GAIN names another file, and
@@ -1024,6 +1030,13 @@ def _compress_job(run, t, load, own):
         there = tw.presence(final_dst)
         if there == "unknown":
             return res(f"ERROR ({tw.UNREADABLE_DESTINATION}) | {name} | {final_dst}")
+        if there != "absent":
+            # the source itself by another path (audit round 51, A-6): never replaced as an
+            # "earlier output", whatever --overwrite says -- the plan asked too
+            verdict = tw.same_file(final_dst, src)
+            if verdict != "different":
+                why = OUTPUT_IS_SOURCE if verdict == "same" else OUTPUT_MAYBE_SOURCE
+                return res(f"ERROR ({why}) | {name} | {final_dst}")
         if there != "absent" and t.planned_free:
             # The PLAN looked and saw the name free (modes 0/9, mode 2's numbering, a collision
             # rename): another run or program took it since. The P-2 ERROR, never a SKIP with
@@ -1630,18 +1643,58 @@ def _warn_flat_output_in_the_input(run, files):
     opt = run.opt
     roots = {(f.input_root or f.dir).lower() for f in files}
     copies = {}
+    is_root = {}           # out_dir -> is it an input root, by its name or by the system (A-6)
+    apart = {}             # (out_dir, folder) -> is the folder another one than out_dir
     for f in files:
         dst = resolve_output(f, 2, f.input_root or f.dir, opt)
         if not dst:
             continue
         out_dir = os.path.dirname(dst)
-        if out_dir.lower() in roots and not tw.same_path(out_dir, f.dir):
+        key = out_dir.lower()
+        if key not in is_root:
+            is_root[key] = key in roots or any(tw.same_file(out_dir, r) == "same" for r in roots)
+        if not is_root[key] or tw.same_path(out_dir, f.dir):
+            continue
+        pair = (key, f.dir.lower())
+        if pair not in apart:
+            apart[pair] = key in roots or tw.same_file(out_dir, f.dir) != "same"
+        if apart[pair]:
             copies[out_dir] = copies.get(out_dir, 0) + 1
     for out_dir, n in copies.items():
         run.log(f"Mode 2 writes into the input folder itself: {n} file(s) from its subfolders will be "
                 f"COPIED into {out_dir} (the originals stay where they are, uncompressed, and "
                 f"another run adds another set of copies). Pass --output-dir to keep the output apart.",
                 "WARN")
+
+
+def _other_source_by_id(cache, files, final_dst):
+    """Is the file at `final_dst` -- named by a path no source of this run has -- one of the
+    run's sources all the same, by another path (audit round 51, A-6)? "same", "different" or
+    "unknown". Nothing there is "different" (and a destination that cannot be read is the
+    worker's UNREADABLE_DESTINATION). The sources' disk ids are read once, the first time a
+    destination is there; one that cannot be read makes every answer "unknown" but "same"."""
+    if tw.presence(final_dst) not in ("file", "other"):
+        return "different"
+    try:
+        dst_id = tw.disk_id(final_dst)
+    except OSError:
+        return "unknown"
+    if dst_id is None:
+        return "different"
+    if not cache:
+        ids, unread = set(), False
+        for f in files:
+            try:
+                fid = tw.disk_id(f.path)
+            except OSError:
+                unread = True
+                continue
+            if fid is not None:
+                ids.add(fid)
+        cache["ids"], cache["unread"] = ids, unread
+    if dst_id in cache["ids"]:
+        return "same"
+    return "unknown" if cache["unread"] else "different"
 
 
 def _plan_jobs(run, files, comp_map):
@@ -1657,6 +1710,7 @@ def _plan_jobs(run, files, comp_map):
     used_names = {}        # mode 2: names given out per output folder
     claimed = {}           # other modes: destination -> the source that claimed it
     sources = {f.path.lower() for f in files} if 1 <= mode <= 7 else set()
+    source_ids = {}        # _other_source_by_id's: the sources' disk ids, read once when asked
     if mode == 2:
         _warn_flat_output_in_the_input(run, files)
     for f in files:
@@ -1682,6 +1736,18 @@ def _plan_jobs(run, files, comp_map):
                        "check --zip-suffix / --zip-subfolder-name / --export-zip-subfolder / --export-tiff-subfolder")
                 run.count(f"ERROR (mode {mode} would write over its own source - refused; {why}) | {f.name}")
                 continue
+        # The same source by ANOTHER path (A-6): --output-dir the input folder through a junction,
+        # `subst` or a UNC name. Text says "another file"; with --overwrite the source was
+        # replaced as an "earlier output" -- no pixel gate, no source_state, a new date -- and
+        # without it every run added a `_vN` copy next to it. Asked of the system only where
+        # something is there.
+        if 1 <= mode <= 7 and not tw.same_path(final_dst, f.path) \
+                and tw.presence(final_dst) in ("file", "other"):
+            verdict = tw.same_file(final_dst, f.path)
+            if verdict != "different":
+                why = OUTPUT_IS_SOURCE if verdict == "same" else OUTPUT_MAYBE_SOURCE
+                run.count(f"ERROR ({why}) | {f.name} | {final_dst}")
+                continue
 
         # An over-long output path used to fail deep inside the worker with a bare "No such
         # file or directory". Refused here, before anything is written. Every write lands
@@ -1705,6 +1771,15 @@ def _plan_jobs(run, files, comp_map):
         # --duplicate-action gives another name.) A file whose destination is ITSELF is the
         # in-place write, allowed. Modes 0/8/9 write in place and are not copy modes.
         replaces_another = final_dst.lower() in sources and not tw.same_path(final_dst, f.path)
+        if 1 <= mode <= 7 and opt["overwrite"] and not replaces_another \
+                and not tw.same_path(final_dst, f.path):
+            # ... and ANOTHER source by another path (A-6): the system's answer, asked only of a
+            # destination that is there; "cannot tell" refuses too.
+            other = _other_source_by_id(source_ids, files, final_dst)
+            if other == "unknown":
+                run.count(f"ERROR ({OUTPUT_MAYBE_SOURCE}) | {f.name} | {final_dst}")
+                continue
+            replaces_another = other == "same"
         if 1 <= mode <= 7 and opt["overwrite"] and replaces_another:
             hint = "; pass --output-dir" if mode == 2 else ""
             run.count(f"ERROR (mode {mode} would replace another source file of this run - refused"
@@ -2100,6 +2175,56 @@ def _input_roots(run):
     return input_roots, missing_roots
 
 
+def _flat_output_below(run, mode, root):
+    """Mode 2 with an --output-dir INSIDE the input folder `root` (audit round 51, F-6; owner's
+    answer Q15: the backend's fix): the wizard's default `<folder>\\ZIP_flat` was read back as
+    input on every repeat, and Numbered gave every photo another `_vN` copy, exit 0. None when
+    nothing is left out; else a function of a file's folder: "in" (the output folder or below
+    it: left out), "unknown" (the system could not compare it: left out too) or None.
+
+    Inside by the folder segments (the text), or -- the output named by another path, a junction
+    or a `subst` letter -- by tw.same_file's question, asked of each folder of the tree once. The
+    output being the root ITSELF keeps what it did (the WARN of _warn_flat_output_in_the_input:
+    the in-place route, every gate)."""
+    out = run.opt["output_dir"]
+    if mode != 2 or not out:
+        return None
+    out = tw.full_path(out)
+    relation = tw.same_file(out, root)
+    if relation == "same":
+        return None
+    if relation == "unknown":
+        return lambda d: "unknown"
+    if tw.segments_below(out, root) is not None:
+        # below the root by its name: list_files follows no link, so nothing else of the tree
+        # can be that folder
+        return lambda d: "in" if tw.segments_below(d, out) is not None else None
+    try:
+        out_id = tw.disk_id(out)
+        root_id = tw.disk_id(root)
+    except OSError:
+        return lambda d: "unknown"
+    if out_id is None or root_id is None or out_id[0] != root_id[0]:
+        return None             # not there yet, or on another volume: no folder of the tree is it
+    verdicts = {root.lower(): None}
+
+    def where(d):
+        key = d.lower()
+        if key in verdicts:
+            return verdicts[key]
+        parent = os.path.dirname(d)
+        v = where(parent) if parent and not tw.same_path(parent, d) and \
+            tw.segments_below(parent, root) is not None else None
+        if v is None:
+            try:
+                v = "in" if tw.disk_id(d) == out_id else None
+            except OSError:
+                v = "unknown"
+        verdicts[key] = v
+        return v
+    return where
+
+
 def _collect_files(run, mode, input_roots):
     """The TIFFs of every input folder that `mode` works on, each with the root it was
     found under, sorted by path. Logs what was left out and why."""
@@ -2108,13 +2233,21 @@ def _collect_files(run, mode, input_roots):
     seen_files = set()
     excluded = backups = leftovers = outside = 0
     unreadable = []
+    in_output = {}
     for root in input_roots:
         dir_files = discover(run, mode, root, unreadable)
+        in_flat_output = _flat_output_below(run, mode, root)
         for f in dir_files:
             # overlapping roots ("dir;dir\sub") list the same file twice
             if f.path.lower() in seen_files:
                 continue
             seen_files.add(f.path.lower())
+            # mode 2's own output folder inside the input (F-6): never input
+            where = in_flat_output(f.dir) if in_flat_output is not None else None
+            if where is not None:
+                key = (root, where)
+                in_output[key] = in_output.get(key, 0) + 1
+                continue
             # this toolkit's own backups, in EVERY mode, relative to THIS root
             if tw.path_excluded(f.dir, root, SKIPPED_BACKUP_NAMES):
                 backups += 1
@@ -2136,6 +2269,14 @@ def _collect_files(run, mode, input_roots):
             log(f"  Found {len(dir_files)} TIFF(s) in: {root}")
     for d in unreadable:
         log(f"cannot read folder (skipped): {d}", "WARN")
+    for (root, where), n in in_output.items():
+        out = tw.full_path(run.opt["output_dir"])
+        if where == "in":
+            log(f"Left out {n} file(s) in the output folder {out}: it lies inside the input "
+                f"folder {root}, and mode 2 does not read its own output")
+        else:
+            log(f"Left out {n} file(s) in folder(s) of {root} that cannot be compared with the "
+                f"output folder {out} (a read failed): it may be one of them", "WARN")
     _report_earlier_staging(run)
     if run.exclude_names:
         log(f"Excluded {excluded} file(s) under: {'; '.join(run.exclude_names)}")

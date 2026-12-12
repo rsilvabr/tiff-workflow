@@ -46,6 +46,14 @@ F:\2025\Kyoto\TIFF,F:\2025\Kyoto\TIFF,0
 - Escrito com **UTF-8 BOM** (`utf-8-sig`) para o Excel detectar a codificação.
 - Linhas começando com `#` são comentários (puladas).
 - `Destination` vazio → cai para o valor de `Source` (nunca `""`, que vira `.`).
+- **Modo 2 com `Destination` vazio ou = `Source`** (também por outro caminho: junction, `subst`;
+  `tw.same_file`, a mesma pergunta da tela de revisão e do backend) → o loader recusa o manifesto
+  inteiro, com o número da linha (`Manifest row N`, contada como no jxl-photo: a primeira linha
+  depois do cabeçalho é a 1). Recomprimiria cada TIFF da pasta no lugar, sem backup (rodada 51,
+  F-3; até a 3.4.0-dev17 só uma "Note"). Uma linha sem Mode que o modo padrão do run torna modo 2
+  é recusada por `_manifest_ready` antes de qualquer execução. Diferença do jxl-photo: lá a mesma
+  recusa é um gate depois do loader (`_gate_manifest_mode2_onto_source`, só JXL -> JXL, compara
+  texto), aqui está no loader e pergunta ao sistema.
 - **Destination só é honrado no modo 2** (`-OutputDir`). Nos demais modos o
   backend calcula o destino sozinho; o wrapper avisa quando a coluna for
   ignorada (regra análoga ao jxl-photo, onde só 0/2 honram).
@@ -98,7 +106,8 @@ funções são module-level, seguindo o estilo do arquivo:
   modo 2, e os parâmetros globais do run (workers, staging, dry_run, thumbs).
 - `execute_manifest_workflow(cfg, entries, workflow) -> bool` — port de
   `_execute_manifest_workflow` (jxl_photo.py:3381), simplificado:
-  1. Aviso de Destination ignorado (modos != 2).
+  1. Aviso de Destination ignorado (modos != 2); recusa de modo 2 com Destination = Source
+     (rodada 51).
   2. Overlap check (warn + confirm).
   3. Collision check condicional (acima).
   4. Verificação de existência: qualquer Source inexistente → recusa o run
