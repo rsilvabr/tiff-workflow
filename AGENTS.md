@@ -409,7 +409,11 @@ starts it.
   shares the FILE's attribute): `tw.remove_alias_file` deletes it without clearing the attribute
   (`tw.delete_ignoring_read_only`), else clears it and puts it back on the photo; a killed
   wizard's alias folder is removed by the next run once its lock file (held open while the
-  wizard lives) can be deleted (`tw.sweep_alias_folders`; round 49, round 45's m7). The backends do not: their compares would
+  wizard lives) can be deleted (`tw.sweep_alias_folders`; round 49, round 45's m7). In an alias folder
+  only what the wizard writes is ever deleted, in ONE place (`tw.clear_alias_folder`, the sweep's and
+  the wizard's end's; round 52, its checker's B1: every file went, a photo put there too), never with
+  `rmtree`; a link whose photo has no other name left IS the photo and stays (`tw.is_last_name`), so a
+  link ends in `.alias` and a copy in `.alias_copy`. The backends do not: their compares would
   copy every scan of a library that lives in a `[FINAL]` folder on another
   drive. There the literal file wins unless a file matching the glob really
   exists, and then the gate compares the wrong file and refuses unless its

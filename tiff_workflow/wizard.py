@@ -1424,10 +1424,13 @@ _GLOB_FREE = str.maketrans("[]{}", "()()")
 
 
 def _release_alias(alias: Path) -> None:
-    """Remove one alias (also a read-only one: round 45's m7) and forget it."""
+    """Remove one alias (also a read-only one: round 45's m7) and forget it. A link that became
+    the photo's last name while it was read (the photo deleted, or moved to another drive) stays,
+    and the end of the wizard names its folder (audit round 52, B1)."""
     with _magick_alias_lock:
         source = _magick_alias_sources.pop(str(alias), None)
-    tw.remove_alias_file(str(alias), source)
+    if source is None or not tw.is_last_name(str(alias)):
+        tw.remove_alias_file(str(alias), source)
 
 
 def _remove_alias_folder() -> None:
@@ -1439,11 +1442,14 @@ def _remove_alias_folder() -> None:
 
 
 def _drop_alias_folder(folder: Path, lock) -> None:
+    """The wizard's own files in it, then the folder; anything else stays and is named. (It was a
+    shutil.rmtree: a photo somebody had put there meanwhile went too; audit round 52, B1.)"""
     try:
         lock.close()
     except OSError:
         pass
-    shutil.rmtree(str(folder), True)
+    for left in tw.clear_alias_folder(str(folder)).kept:
+        _say(tw.alias_kept_note(left), "yellow")
 
 
 def _new_alias_folder(parent, hidden: bool = False) -> Path:
@@ -1464,13 +1470,12 @@ def _alias_folder_on_volume(root: str) -> Optional[Path]:
     with _magick_alias_lock:
         if key in _magick_alias_volumes:
             return _magick_alias_volumes[key]
-        line = tw.alias_sweep_line(root)        # what a killed wizard left there
-        if line:
+        for line in tw.alias_sweep_lines(root):        # what a killed wizard left there
             _say(line, "dim")
         folder = None
         try:
             folder = _new_alias_folder(root, hidden=True)
-            probe, linked = folder / "probe", folder / "probe_link"
+            probe, linked = (folder / name for name in tw.MAGICK_ALIAS_PROBES)
             probe.write_bytes(b"")
             os.link(probe, linked)
             os.remove(linked)
@@ -1543,12 +1548,12 @@ def _bracket_free_alias(path: Path) -> Optional[Path]:
         with _magick_alias_lock:
             if _magick_alias_dir is None:
                 _magick_alias_dir = _new_alias_folder(tempfile.gettempdir())
-        name = f"{uuid.uuid4().hex}_{path.name.translate(_GLOB_FREE)[:100]}.alias"
-        alias = _link_alias(path, name)
+        name = f"{uuid.uuid4().hex}_{path.name.translate(_GLOB_FREE)[:100]}"
+        alias = _link_alias(path, name + tw.MAGICK_ALIAS_LINK)
         linked = alias is not None
         if alias is None:
             _say_alias_copy(path)
-            alias = _magick_alias_dir / name
+            alias = _magick_alias_dir / (name + tw.MAGICK_ALIAS_COPY)
             # the bytes only: a copied read-only attribute made the copy undeletable (B-7)
             try:
                 shutil.copyfile(path, alias)
@@ -7407,8 +7412,7 @@ def main(argv: Optional[List[str]] = None) -> None:
     if not args.dry_run:
         # the alias folders of a wizard that was killed (round 45's m7): on another volume
         # than the photos each alias is a whole copy of a TIFF
-        line = tw.alias_sweep_line(tempfile.gettempdir())
-        if line:
+        for line in tw.alias_sweep_lines(tempfile.gettempdir()):
             print(line)
 
     if args.run_preset:

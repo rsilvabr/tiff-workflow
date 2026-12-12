@@ -43,7 +43,7 @@ import uuid
 from datetime import datetime
 from enum import Enum
 from stat import S_ISREG
-from typing import NamedTuple, Optional
+from typing import NamedTuple, Optional, Tuple
 
 from . import TOOLKIT_NAME, TOOLKIT_URL, TOOLKIT_VERSION  # noqa: F401  (the backends read them here)
 from . import tiffraw
@@ -4053,26 +4053,118 @@ def make_alias_folder(parent, hidden=False):
         raise
 
 
+#: What the wizard writes in an alias folder, and nothing else is ever deleted there (audit round
+#: 52, its checker's B1: the sweep deleted every file, also a photo someone had put there):
+#: "<32 hex>_<name>" + MAGICK_ALIAS_LINK (a hard link) or MAGICK_ALIAS_COPY (a copy, in the temp
+#: folder only), the two empty probe files, the empty lock. Versions before 3.4.0-dev18 wrote
+#: links and copies without an ending, in the temp folder only.
+MAGICK_ALIAS_LINK = ".alias"
+MAGICK_ALIAS_COPY = ".alias_copy"
+MAGICK_ALIAS_PROBES = ("probe", "probe_link")
+_ALIAS_NAME_RE = re.compile(r"[0-9a-f]{32}_.", re.DOTALL)
+
+
+def is_last_name(path):
+    """True unless the file `path` surely has another name (a hard link elsewhere). An alias that
+    is a link and whose photo was deleted, replaced or moved to another volume meanwhile IS the
+    photo now: deleting it would delete the last copy of those pixels."""
+    try:
+        return os.stat(path, follow_symlinks=False).st_nlink < 2
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+
+
+def _is_own_alias(entry, folder, in_temp):
+    """Is this entry of the alias folder `folder` a file the wizard wrote, and one that may go?
+    A link only while the photo has another name. In the temp folder an older version's alias has
+    the same name as a link and as a copy: with one name left it is a copy when it was created
+    after the folder was (a copy always is; a link has the photo's own creation time)."""
+    try:
+        st = os.stat(entry.path, follow_symlinks=False)     # DirEntry has no st_nlink here
+        if not entry.is_file(follow_symlinks=False) or entry_flags(entry)[1]:
+            return False
+        if entry.name in MAGICK_ALIAS_PROBES:
+            return st.st_size == 0
+        if not _ALIAS_NAME_RE.match(entry.name):
+            return False
+        if entry.name.endswith(MAGICK_ALIAS_LINK):
+            return st.st_nlink > 1
+        if not in_temp:
+            return False
+        return (entry.name.endswith(MAGICK_ALIAS_COPY) or st.st_nlink > 1
+                or st.st_ctime >= os.stat(folder).st_ctime)
+    except OSError:
+        return False
+
+
 class AliasSweep(NamedTuple):
     files: int
     size: int
+    kept: Tuple[str, ...] = ()      # the folders that hold something that is not deleted
+
+
+def clear_alias_folder(folder):
+    """Delete the wizard's OWN files in its alias folder `folder` (_is_own_alias), then the folder
+    when it is empty. The one place that does (the sweep, and the wizard's end). The lock goes
+    first: while a live wizard holds it open nothing else is touched. Never enters a subfolder,
+    never follows a link. Never raises. -> AliasSweep."""
+    files = size = 0
+    in_temp = same_path(os.path.dirname(str(folder)), tempfile.gettempdir())
+    try:
+        with os.scandir(folder) as it:
+            entries = list(it)
+    except OSError:
+        return AliasSweep(0, 0)
+    for e in entries:
+        if e.name == MAGICK_ALIAS_LOCK:
+            try:
+                st = os.stat(e.path, follow_symlinks=False)
+                if not e.is_file(follow_symlinks=False) or entry_flags(e)[1] or st.st_size:
+                    return AliasSweep(0, 0, (str(folder),))     # not the wizard's lock
+                os.remove(e.path)
+            except OSError:
+                return AliasSweep(0, 0)       # held open: a live wizard's
+    for e in entries:
+        if e.name == MAGICK_ALIAS_LOCK or not _is_own_alias(e, folder, in_temp):
+            continue
+        try:
+            st = os.stat(e.path, follow_symlinks=False)
+        except OSError:
+            continue
+        if st.st_nlink > 1 and not st.st_mode & 0o200:
+            # a read-only hard link: the attribute is its photo's, never cleared here
+            gone = delete_ignoring_read_only(e.path)
+        else:
+            gone = remove_alias_file(e.path)
+        if gone and e.name not in MAGICK_ALIAS_PROBES:
+            files += 1
+            size += st.st_size if st.st_nlink <= 1 else 0
+    try:
+        os.rmdir(folder)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return AliasSweep(files, size, (str(folder),))
+    return AliasSweep(files, size)
 
 
 def sweep_alias_folders(folders=None):
-    """Remove the magick alias folders a wizard that was KILLED left in `folders` (the temp folder
-    when None; since audit round 52 also the root of a photo volume; audit
-    round 49, round 45's m7: on another volume than the photos every alias is a whole copy of a
-    TIFF, and nothing removed them). A folder whose lock file is held open is a live wizard's
-    and is not touched; one without a lock (an older version's) only when every file in it is
-    older than LEFTOVER_MIN_AGE_S -- an EMPTY one only when the folder itself is: a wizard that
-    starts makes the folder first and its lock a moment later (audit round 52, round 49's m1).
-    Only regular files are removed; a hard link is only a name
-    (its photo stays), and a read-only one is removed without clearing its attribute or kept.
-    Windows only (the lock is the proof the owner ended). Never raises. -> AliasSweep(files
-    removed, bytes freed by the copies among them)."""
+    """Clear the magick alias folders a wizard that was KILLED left in `folders` (the temp folder
+    when None; since audit round 52 also the root of a photo volume; audit round 49, round 45's
+    m7: on another volume than the photos every alias is a whole copy of a TIFF, and nothing
+    removed them). A folder whose lock file is held open is a live wizard's and is not touched;
+    one without a lock (an older version's) only when every file of the wizard's in it is older
+    than LEFTOVER_MIN_AGE_S -- an EMPTY one only when the folder itself is: a wizard that starts
+    makes the folder first and its lock a moment later (audit round 52, round 49's m1). What may
+    be deleted in it: clear_alias_folder. Windows only (the lock is the proof the owner ended).
+    Never raises. -> AliasSweep(files removed, bytes freed by the copies among them, the folders
+    left with something in them)."""
     if os.name != "nt":
         return AliasSweep(0, 0)
     files = size = 0
+    kept = []
     now = time.time()
     dirs = []
     for folder in ([tempfile.gettempdir()] if folders is None else folders):
@@ -4087,45 +4179,26 @@ def sweep_alias_folders(folders=None):
                 continue
             with os.scandir(d.path) as it:
                 entries = list(it)
+            if all(e.name != MAGICK_ALIAS_LOCK for e in entries):
+                own = [e for e in entries
+                       if _ALIAS_NAME_RE.match(e.name) and e.is_file(follow_symlinks=False)]
+                if not all(_leftover_old_enough(e.stat(follow_symlinks=False), now)
+                           for e in (own if entries else [d])):
+                    continue
         except OSError:
             continue
-        lock = os.path.join(d.path, MAGICK_ALIAS_LOCK)
-        names = [e for e in entries if e.name != MAGICK_ALIAS_LOCK]
-        if any(e.name == MAGICK_ALIAS_LOCK for e in entries):
-            try:
-                os.remove(lock)
-            except OSError:
-                continue              # held open: a live wizard's
-        else:
-            try:
-                if not names and not _leftover_old_enough(d.stat(follow_symlinks=False), now):
-                    continue
-                if not all(e.is_file(follow_symlinks=False)
-                           and _leftover_old_enough(e.stat(follow_symlinks=False), now)
-                           for e in names):
-                    continue
-            except OSError:
-                continue
-        for e in names:
-            try:
-                if not e.is_file(follow_symlinks=False) or entry_flags(e)[1]:
-                    continue
-                st = os.stat(e.path, follow_symlinks=False)   # DirEntry has no st_nlink here
-            except OSError:
-                continue
-            if st.st_nlink > 1 and not st.st_mode & 0o200:
-                # a read-only hard link: the attribute is its photo's, never cleared here
-                gone = delete_ignoring_read_only(e.path)
-            else:
-                gone = remove_alias_file(e.path)
-            if gone:
-                files += 1
-                size += st.st_size if st.st_nlink <= 1 else 0
-        try:
-            os.rmdir(d.path)
-        except OSError:
-            pass
-    return AliasSweep(files, size)
+        done = clear_alias_folder(d.path)
+        files += done.files
+        size += done.size
+        kept += done.kept
+    return AliasSweep(files, size, tuple(kept))
+
+
+def alias_kept_note(folder):
+    """The line for an alias folder that still holds something (audit round 52, B1)."""
+    return (f"NOTE: {folder} is a folder for the wizard's temporary files, and something in it is "
+            f"not one of them, or is the only name a photo has left: kept. Move what you want to "
+            f"keep to a folder of yours.")
 
 
 def report_temp_sweep(log, dry_run=False, inputs=()):
@@ -4140,19 +4213,19 @@ def report_temp_sweep(log, dry_run=False, inputs=()):
     if n:
         log(f"Removed {n} old temp file(s) named tw_* from {folder}")
     roots = {r.lower(): r for r in map(volume_root, inputs) if r}
-    for where in [folder] + list(roots.values()):
-        line = alias_sweep_line(where)
-        if line:
+    for where in [folder] + [r for r in roots.values() if not same_path(r, folder)]:
+        for line in alias_sweep_lines(where):
             log(line)
 
 
-def alias_sweep_line(folder):
-    """sweep_alias_folders of one folder, and its line ("" when nothing was removed)."""
+def alias_sweep_lines(folder):
+    """sweep_alias_folders of one folder, and its lines (none when there was nothing to say)."""
     swept = sweep_alias_folders([folder])
-    if not swept.files:
-        return ""
-    return (f"Removed {swept.files} old ImageMagick alias file(s) of the wizard"
-            + (f" ({swept.size / 1e9:.2f} GB)" if swept.size else "") + f" from {folder}")
+    lines = [alias_kept_note(left) for left in swept.kept]
+    if swept.files:
+        lines.insert(0, f"Removed {swept.files} old ImageMagick alias file(s) of the wizard"
+                     + (f" ({swept.size / 1e9:.2f} GB)" if swept.size else "") + f" from {folder}")
+    return lines
 
 
 def staged_leftovers(staging_dir, run_id):

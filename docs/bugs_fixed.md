@@ -48,6 +48,29 @@ has `[ ]` in its paths.
 - **Files:** `tiff_workflow/wizard.py`, `tiff_workflow/common.py`, `tiff_workflow/compress_tiff_zip.py`,
   `tiff_workflow/copy_exif_to_tiff.py`.
 
+### HIGH - the clean-up of the alias folders deleted whatever was in them (round 52's checker, B1)
+**Issue:** found in this round's first version, never published. `sweep_alias_folders` deleted every
+regular file of a `magick_alias_*` folder, whatever its name; since round 49 in `%TEMP%`, and F4
+above sent it to the root of each photo drive, at every compress and copy-exif run. A photo whose
+only copy somebody had put in such a folder was deleted, exit 0, as an "old ImageMagick alias file";
+with a killed wizard's lock there, whatever its age. The wizard's own end did the same through
+`shutil.rmtree`, subfolders too.
+- **Fix:** one function cleans, for the sweep and for the wizard's end (`tw.clear_alias_folder`), and
+  deletes only what the wizard writes: `<32 hex>_<name>.alias` (a link), `<32 hex>_<name>.alias_copy`
+  (a copy, in `%TEMP%` only), the two probe files and the lock while they are empty. Then `rmdir`.
+  No subfolder is entered, no link followed. Anything else stays, and a NOTE names the folder at every
+  run that looks there (`tw.alias_kept_note`).
+- **A link that is the last name of its photo stays too**, in both places and also at the release
+  after each file (`tw.is_last_name`): where the photo was deleted, saved anew by an editor or moved
+  to another drive while the link existed, the link IS the photo. Moved on the same drive, the photo
+  still has its name, and the link goes. The copy has a name of its own so that the two are never
+  mixed up: its file is the toolkit's, not the photo's, and is always deleted.
+- Versions before this one named links and copies alike (`<32 hex>_<name>.tif`), in `%TEMP%` only.
+  There, with one name left, a file is a copy when it was created after its folder was; a link has
+  the creation time of the photo, and stays.
+- **To know:** the link count is read right before the delete, not in one step with it.
+- **Files:** `tiff_workflow/common.py`, `tiff_workflow/wizard.py`.
+
 ### MEDIUM - a relative output or staging folder was saved as typed (F-2)
 **Issue:** `flat_out` typed as mode 2's Output folder went into the preset as `--output-dir
 flat_out`, next to an absolute `--input-dir`; the backend resolves it against the folder it is

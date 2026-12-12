@@ -261,7 +261,7 @@ def test_f4_a_killed_wizards_folder_in_the_root_is_swept(tmp_path, monkeypatch, 
         d = root / (tw.MAGICK_ALIAS_PREFIX + name)
         d.mkdir()
         (d / tw.MAGICK_ALIAS_LOCK).write_bytes(b"")
-        (d / "0a_x.alias").write_bytes(b"x" * 100)
+        os.link(make_tif(tmp_path / "roll", f"{name}.tif"), d / ("0a" * 16 + "_x.alias"))
         return d
     live, lock = tw.make_alias_folder(root, hidden=True)
     try:
@@ -303,6 +303,216 @@ def test_49m1_a_new_alias_folder_is_not_swept_before_its_lock_is_there(tmp_path,
     monkeypatch.setattr(tw, "LEFTOVER_MIN_AGE_S", -1)
     tw.sweep_alias_folders()
     assert not old.exists()
+
+
+# --- the fix pass (the round's checker, B1) ------------------------------------------------------
+#
+# The sweep deleted every file of a `magick_alias_*` folder, in a drive's root too, and the end of
+# the wizard removed its folders with whatever was in them. Only what the wizard wrote goes now.
+
+HEX = "0123456789abcdef" * 2
+
+
+def aged(path, days=30):
+    """Write and creation time `days` ago (the sweep asks both)."""
+    import ctypes
+    from ctypes import wintypes
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateFileW.restype = wintypes.HANDLE
+    k.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                              wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    k.SetFileTime.argtypes = [wintypes.HANDLE] + [ctypes.c_void_p] * 3
+    k.CloseHandle.argtypes = [wintypes.HANDLE]
+    when = ctypes.c_ulonglong(int((time.time() - 86400 * days + 11644473600) * 1e7))
+    handle = k.CreateFileW(str(path), 0x100, 7, None, 3, 0x02000000, None)
+    assert k.SetFileTime(handle, ctypes.byref(when), None, ctypes.byref(when))
+    k.CloseHandle(handle)
+    return path
+
+
+@pytest.fixture
+def drive(tmp_path, monkeypatch):
+    """A folder that stands for the root of the photos' drive, and a temp folder apart from it."""
+    root, temp = tmp_path / "drive root 夏 [1] 50%", tmp_path / "temp"
+    root.mkdir()
+    temp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+    monkeypatch.setattr(tw, "volume_root", lambda p: str(root))
+    monkeypatch.setattr(ct, "RICH_AVAILABLE", False)
+    monkeypatch.setenv("TIFFWORKFLOW_SETTINGS", "")
+    monkeypatch.setenv("TIFFWORKFLOW_NO_GAIN", "")
+    monkeypatch.chdir(tmp_path)
+    return SimpleNamespace(root=root, temp=temp)
+
+
+def alias_folder(parent, name="dead", lock=True):
+    d = parent / (tw.MAGICK_ALIAS_PREFIX + name)
+    d.mkdir()
+    if lock:
+        (d / ".in_use").write_bytes(b"")
+    return d
+
+
+def sweep(drive):
+    lines = []
+    tw.report_temp_sweep(lines.append, False, [str(drive.root / "in")])
+    return "\n".join(lines)
+
+
+@need_tools
+@windows_only
+@pytest.mark.parametrize("run, lock", [("compress", True), ("compress", False), ("copy-exif", False)])
+def test_b1_a_run_never_deletes_a_photo_in_an_alias_folder(tmp_path, monkeypatch, capsys, drive,
+                                                           run, lock):
+    """The checker's three runs: an ordinary run over ANOTHER folder of the drive."""
+    folder = alias_folder(drive.root, "x", lock)
+    only_copy = aged(make_tif(folder, "IMG_0001 夏 [2].tif"))
+    roll = tmp_path / HOSTILE
+    make_tif(roll)
+    before = only_copy.read_bytes()
+    if run == "compress":
+        assert cz.main(["--mode", "1", "--input-dir", str(roll), "--workers", "1"]) == 0
+    else:
+        add_camera_jpeg(roll)
+        from tiff_workflow import copy_exif_to_tiff as cx
+        assert cx.main(["--input-dir", str(roll), "--workers", "1"]) == 0
+    out = capsys.readouterr().out + "".join(
+        p.read_text(encoding="utf-8") for p in (tmp_path / "Logs").rglob("*.log"))
+    assert only_copy.is_file() and only_copy.read_bytes() == before
+    assert f"NOTE: {folder} " in out, out
+    assert "Removed" not in out
+
+
+@windows_only
+def test_b1_the_end_of_the_wizard_leaves_what_it_did_not_make(tmp_path, drive, capsys,
+                                                             fresh_aliases):
+    """Photos put into the LIVE wizard's folder, one in a subfolder, and a junction: both folders
+    (the drive's root, %TEMP%)."""
+    lib = tmp_path / "lib"
+    behind = make_tif(lib, "keep.tif")
+    folders = [ct._alias_folder_on_volume(str(drive.root)), ct._new_alias_folder(drive.temp)]
+    kept = []
+    for f in folders:
+        kept += [make_tif(f, NAME), make_tif(f / "sub", f"{HEX}_x.alias")]
+        junction(lib, f / f"{HEX}_link.alias")
+    empty = ct._new_alias_folder(drive.temp)
+    ct._remove_alias_folder()
+    out = capsys.readouterr().out
+    for f in folders:
+        assert f.is_dir() and f"NOTE: {f} " in out, out
+        assert not (f / ".in_use").exists()
+    assert all(p.is_file() for p in kept) and behind.is_file()
+    assert not empty.exists() and str(empty) not in out
+
+
+@windows_only
+@pytest.mark.parametrize("where", ["root", "temp"])
+def test_b1_only_the_names_the_wizard_writes_go(tmp_path, drive, where):
+    """A killed wizard's real leftovers go, read-only links too, and their photos stay; every
+    other file and folder stays, and the second run says it again."""
+    folder = alias_folder(getattr(drive, where))
+    photos = [make_tif(tmp_path / HOSTILE, f"p [{n}].tif") for n in (1, 2)]
+    os.chmod(photos[1], stat.S_IREAD)
+    ours = [folder / f"{HEX}_p ({n}).tif.alias" for n in (1, 2)] + [folder / "probe_link"]
+    for photo_, alias in zip(photos, ours):
+        os.link(photo_, alias)
+    ours[2].write_bytes(b"")
+    theirs = [make_tif(folder, name) for name in (
+        "IMG_1.tif", "x.alias", HEX[:31] + "_x.alias", HEX.upper() + "_x.alias", "probe")]
+    theirs.append(make_tif(folder / f"{HEX}_sub.alias", f"{HEX}_x.alias"))
+    try:
+        out = sweep(drive)
+        assert [p for p in ours if p.exists()] == []
+        assert [p for p in theirs if not p.is_file()] == []
+        assert "Removed 2 old ImageMagick alias" in out and f"NOTE: {folder} " in out, out
+        assert all(p.is_file() for p in photos) and tw.is_read_only(str(photos[1])) is True
+        assert "Removed" not in sweep(drive) and f"NOTE: {folder} " in sweep(drive)
+    finally:
+        os.chmod(photos[1], 0o666)
+
+
+@windows_only
+@pytest.mark.parametrize("where", ["root", "temp"])
+@pytest.mark.parametrize("fate", ["deleted", "replaced", "moved"])
+def test_b1_an_alias_that_is_the_last_name_of_a_photo_stays(tmp_path, drive, where, fate):
+    """The wizard was killed and the photo then deleted, saved anew by an editor, or moved on the
+    same drive: only then has the link another name still, and goes."""
+    folder = alias_folder(getattr(drive, where))
+    src = make_tif(tmp_path / HOSTILE)
+    pixels = src.read_bytes()
+    alias = folder / f"{HEX}_0014.tif.alias"
+    os.link(src, alias)
+    if fate == "moved":
+        src.rename(tmp_path / "moved.tif")
+    else:
+        src.unlink()
+        if fate == "replaced":
+            src.write_bytes(b"edited")
+    out = sweep(drive)
+    if fate == "moved":
+        assert not folder.exists() and (tmp_path / "moved.tif").read_bytes() == pixels
+        assert "NOTE" not in out
+    else:
+        assert alias.read_bytes() == pixels and f"NOTE: {folder} " in out, out
+
+
+@windows_only
+def test_b1_a_photo_deleted_while_it_is_read_keeps_its_last_name(tmp_path, drive, capsys,
+                                                                fresh_aliases):
+    """The release after each file and the end of the wizard: the link is kept and its folder
+    named; an alias of a photo that is still there goes at once."""
+    gone, there = make_tif(tmp_path / HOSTILE, "a [1].tif"), make_tif(tmp_path / HOSTILE, "b [1].tif")
+    pixels = gone.read_bytes()
+
+    @ct._scoped_magick_aliases
+    def read():
+        aliases = [ct._bracket_free_alias(p) for p in (gone, there)]
+        gone.unlink()
+        return aliases
+    last, other = read()
+    assert last.read_bytes() == pixels and not other.exists()
+    ct._remove_alias_folder()
+    assert last.read_bytes() == pixels
+    assert f"NOTE: {last.parent} " in capsys.readouterr().out
+
+
+@windows_only
+def test_b1_an_older_versions_aliases_in_the_temp_folder(tmp_path, drive):
+    """v3.3.0 wrote `<hex>_<name>.tif` for a link and for a copy, in %TEMP%: the copies go (they
+    filled C:), a link that is the photo's last name stays. In a drive's root no version wrote
+    such a name, nor a copy: kept there."""
+    src = aged(make_tif(tmp_path / HOSTILE))
+    folder = alias_folder(drive.temp)
+    link, copy, new_copy = (folder / f"{HEX}_{n}" for n in ("link.tif", "copy.tif", "c.alias_copy"))
+    os.link(src, link)
+    for c in (copy, new_copy):
+        shutil.copy2(src, c)
+        os.chmod(c, stat.S_IREAD)
+    src.unlink()
+    root = alias_folder(drive.root)
+    in_root = [make_tif(root, f"{HEX}_{n}") for n in ("copy.tif", "c.alias_copy")]
+    out = sweep(drive)
+    assert link.is_file() and not copy.exists() and not new_copy.exists()
+    assert all(p.is_file() for p in in_root)
+    assert f"NOTE: {folder} " in out and f"NOTE: {root} " in out, out
+
+
+@windows_only
+def test_b1_a_lock_that_is_not_the_wizards_and_a_linked_folder(tmp_path, drive):
+    """A `.in_use` with something in it is nobody's lock: nothing of that folder is touched. A
+    junction CALLED magick_alias_* is not entered."""
+    folder = alias_folder(drive.root, lock=False)
+    (folder / ".in_use").write_bytes(b"mine")
+    src = make_tif(tmp_path / HOSTILE)
+    os.link(src, folder / f"{HEX}_x.alias")
+    lib = tmp_path / "lib"
+    os.link(make_tif(lib), lib / f"{HEX}_x.alias")
+    (lib / ".in_use").write_bytes(b"")
+    link = junction(lib, drive.root / "magick_alias_link")
+    out = sweep(drive)
+    assert sorted(p.name for p in folder.iterdir()) == [".in_use", f"{HEX}_x.alias"]
+    assert f"NOTE: {folder} " in out and str(link) not in out
+    assert len(list(lib.iterdir())) == 3 and link.is_dir()
 
 
 # --- F-2: typed folders are absolute -----------------------------------------------------------

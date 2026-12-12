@@ -214,10 +214,10 @@ def test_the_alias_folders_of_a_wizard_that_ended_are_swept(tmp_path, monkeypatc
             os.utime(d / f, (t, t))
         return d
 
-    dead = folder(tw.MAGICK_ALIAS_PREFIX + "dead", True, ["a_0014.tif", "b_ro.tif"])
-    os.chmod(dead / "b_ro.tif", 0o444)
+    dead = folder(tw.MAGICK_ALIAS_PREFIX + "dead", True, ["a" * 32 + "_0014.tif", "b" * 32 + "_ro.tif"])
+    os.chmod(dead / ("b" * 32 + "_ro.tif"), 0o444)
     live = folder(tw.MAGICK_ALIAS_PREFIX + "live", True, ["c.tif"])
-    oldver = folder(tw.MAGICK_ALIAS_PREFIX + "oldver", False, ["d.tif"], age=0)
+    oldver = folder(tw.MAGICK_ALIAS_PREFIX + "oldver", False, ["d" * 32 + "_d.tif"], age=0)
     other = folder("magick_other", False, ["e.tif"])
     held = open(live / tw.MAGICK_ALIAS_LOCK, "rb")
     try:
@@ -225,7 +225,7 @@ def test_the_alias_folders_of_a_wizard_that_ended_are_swept(tmp_path, monkeypatc
     finally:
         held.close()
     assert not dead.exists()
-    assert (live / "c.tif").is_file() and (oldver / "d.tif").is_file()
+    assert (live / "c.tif").is_file() and (oldver / ("d" * 32 + "_d.tif")).is_file()
     assert (other / "e.tif").is_file()
     assert swept.files == 2 and swept.size == 2000
 

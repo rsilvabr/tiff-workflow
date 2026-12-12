@@ -221,8 +221,13 @@ Restore, Delete OLD_TIFFs, Diagnose and the padded conversion therefore give it 
 same file, a hard link, while they check a photo. Since 3.4.0-dev18 the link is on the photo's own
 drive, so nothing is copied: when the photos are on another drive than `%TEMP%` you may see a hidden
 folder `magick_alias_...` in that drive's root while the wizard works. It is removed when the wizard
-ends; one that a killed wizard left is removed by the next run. It holds no photo of its own, only
-second names. A drive that cannot hold a hard link (FAT, exFAT, some network shares) is said once
+ends; one that a killed wizard left is removed by the next run. **Keep nothing in a folder called
+`magick_alias_...`**: it is for the wizard's temporary files. Only the files the wizard wrote there
+are deleted; anything else stays, and so does a link that became the only name of its photo (the
+photo was deleted, or moved to another drive, while a killed wizard's link to it was still there).
+The run then says `NOTE: <folder> is a folder for the wizard's temporary files ...: kept`: move what
+you want to keep to a folder of yours, and delete that one. (Such a photo is called
+`<32 letters and digits>_<its name>.alias`: give it its `.tif` back.) A drive that cannot hold a hard link (FAT, exFAT, some network shares) is said once
 (`NOTE: no hard link can be made on ...`): there each photo is copied to `%TEMP%` to be read and the
 copy deleted right after, as every version before did for every other drive.
 
