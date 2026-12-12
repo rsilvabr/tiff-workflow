@@ -16,9 +16,9 @@ This document tracks critical and significant bug fixes applied to the TIFF Work
 
 The eleventh round of the fixes for the audit of 2026-12-10, from the plan
 `261211_Fable_plan_audit-fixes.md`, round 51 (A-6, F-1, F-3, F-6; owner's answers Q15, Q16, Q18
-with their defaults), and a fix pass for its checker's two blocking findings (B1, B2: the last two
-sections). Every new test that is not a guard fails on dev16, and the fix pass's on the first
-commit of this round (`tests/test_audit_round51.py`).
+with their defaults), and two fix passes for its checker's blocking findings (B1, B2, then B3, B4
+with n2 and n4: the last sections). Every new test that is not a guard fails on dev16, and each fix
+pass's on the commit before it (`tests/test_audit_round51.py`, `tests/test_audit_round51_links.py`).
 
 ### MEDIUM - the input folder by another path was "another folder" (A-6)
 **Issue:** `same_path` compares lower-cased TEXT. Mode 2 with `--output-dir` naming the input
@@ -34,7 +34,7 @@ route -- no `zip_integrity`, no pixel gate, no `source_state`, its date the run'
   another path - refused)`, or `ERROR (cannot tell whether ...)`, with and without `--overwrite`
   (owner's answer Q18: refused, never re-routed). The worker asks again at its look, before the
   route. "would replace another source file of this run" also compares the destination's disk id
-  with the run's sources (`_other_source_by_id`, read once, only when a destination is there).
+  with the run's sources (`tw.another_source`, read once, only when a destination is there).
   The WARN "Mode 2 writes into the input folder itself" sees the root by another path too.
 - **Files:** `tiff_workflow/common.py`, `tiff_workflow/compress_tiff_zip.py`,
   `tests/test_audit_round51.py`.
@@ -75,13 +75,15 @@ B recompressed in place with no backup, the thing the screen says it refuses. A 
 destination was the TIFF itself, and with `--overwrite` the "copy" landed over it through the "over
 what was seen" route -- its bytes and date changed, exit 0; with `--compress-zip --overwrite` an
 uncompressed TIFF became Deflate, no verify. Without `--overwrite` it was `SKIP (exists in
-OutputDir)`. Older than this round (dev16 the same), found by its checker.
+OutputDir)`. Older than this round (dev16 the same), found by its checker. **v3.0.0 to v3.3.0 lost
+the photo** (measured on v3.3.0): the copy onto itself failed, and the clean-up of "a partial copy"
+removed the destination -- the TIFF (`ERROR (copy to OutputDir failed)`, exit 1).
 - **Fix:** where the text says "another folder" and something is at the destination, copy-exif asks
   the system, `tw.output_is_source` (`tw.same_file`; the words are compress's, now in the common
   module): `ERROR (the output is this file by another path - refused)` or `ERROR (cannot tell
   whether ...)`, exit 1, with and without `--overwrite` and `--compress-zip`; the TIFF untouched.
-  The same question on the ZIP's own destination (a hard link). No other text-only "another folder"
-  decision leads to a write over a source (the other backends and the wizard searched).
+  The same question on the ZIP's own destination (a hard link). (This entry first said that no
+  other such decision leads to a write over a source. Wrong: B3 below is one.)
 - **Files:** `tiff_workflow/common.py`, `tiff_workflow/copy_exif_to_tiff.py`,
   `tiff_workflow/compress_tiff_zip.py`, `tests/test_audit_round51.py`.
 
@@ -96,6 +98,50 @@ two ERRORs, exit 1). A run that did nothing said success -- the wizard reads exi
   left out that way the last line says `No TIFF file left to process ... (see the ERROR lines
   above)`.
 - **Files:** `tiff_workflow/compress_tiff_zip.py`, `tests/test_audit_round51.py`.
+
+### HIGH - copy-exif replaced ANOTHER photo of the same run (round 51's checker, B3)
+**Issue:** `--input-dir "A;B" --output-dir B --overwrite`, the same TIFF name in both rolls (the
+cameras restart their numbering): A's copy landed over B's original as "what was at the
+destination", exit 0, and B's pixels were in no file. The same with `--compress-zip`, with
+`--auto-find`, and through a junction to B. compress has refused this since v3.1.0; copy-exif
+compared the destination with the one TIFF being copied only. v3.3.0 does the same.
+- **Fix:** the plan asks before any name is given out (`_refused_destination`), knowing every TIFF
+  of the run before the first folder is processed (the photo in the way can come later in the
+  list): a destination that is one of them -- by its text or, through a junction, by its disk id
+  (`tw.another_source`, compress's helper, now in the common module) -- is `ERROR (would replace
+  another source file of this run - refused)`, compress's words; one that cannot be compared is
+  `ERROR (cannot tell whether the output is another source file of this run - refused)`; exit 1.
+  Only with `--overwrite`: without it nothing is replaced (`SKIP (exists in OutputDir)`, as
+  before). A refused TIFF claims no name: through a junction the roll's own photo got a `_v2` copy
+  next to itself.
+- **n2:** `--dry-run` said `DRY (EXIF)`, exit 0, where the real run refuses. The refusals are the
+  plan's, so it prints the same ERROR lines with the same exit code -- B1's and the unreadable
+  destination's too.
+- **Files:** `tiff_workflow/copy_exif_to_tiff.py`, `tiff_workflow/common.py`,
+  `tiff_workflow/compress_tiff_zip.py`, `tests/test_audit_round51_links.py`;
+  `docs/known_issues.md`.
+
+### HIGH - Delete OLD_TIFFs deleted the photo itself (round 51's checker, B4)
+**Issue:** with `OLD_TIFFs` a junction to the photo's own folder, the "backup" and the copy it is
+checked against are one file. A file compared with itself passes every gate: `verified OK`,
+`DELETED`, and the only copy was gone. v3.3.0 does the same.
+- **Fix:** `_same_as_copy` (`tw.same_file`) in `_purge_verdict`, before the sidecar branch (a
+  sidecar was deleted the same way), and again right before the delete: "same" is KEPT, `this is
+  the photo itself, not a second copy of it: its OLD_TIFFs folder leads back to the photo's own
+  folder, or the two names are one file`; "unknown" is KEPT, `the system cannot tell whether ...`.
+- **The other places that delete or replace after a comparison:** Restore with Overwrite renamed the
+  photo onto itself (`OVERWRITE`, no loss): it SKIPs it with the same reason.
+  `tools/move_old_backups.py` had the hole (its check compares the backup with the archive copy, not
+  with the photo): the photo was copied to the backup drive and removed from the library. It now
+  asks whether the "backup" is the photo (`is_the_photo`), in the plan and right before each move,
+  and keeps it, exit 1. OLD_PADDED has no purge in the wizard; the padded conversion into such a
+  folder names its backup `x_v2.tif` and keeps the original. compress's modes 0/9 likewise
+  (`x_<date>.tif`). Mode 8's delete compares two different names in one folder.
+- **n4:** both menus walked such a junction into itself down to the path limit (one photo, 63
+  comparisons). `_dirs_below` lists and enters folders as `Path.rglob` did, but not one that leads
+  back to a folder on its own path; a junction to another folder is entered as before.
+- **Files:** `tiff_workflow/wizard.py`, `tools/move_old_backups.py`,
+  `tests/test_audit_round51_links.py`; `docs/known_issues.md`.
 
 ---
 

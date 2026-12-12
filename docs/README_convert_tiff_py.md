@@ -230,6 +230,12 @@ difference (since 3.4.0-dev7).
 The time typed back to confirm must be a clock time within a minute of the computer's
 (`H:MM` or `HH:MM`; `99:99` passed until 3.4.0-dev15).
 
+A "backup" that is the photo itself is never deleted (since 3.4.0-dev17): where `OLD_TIFFs` is a
+junction to the photo's own folder, or the two names are one file (a hard link), the file would be
+compared with itself. It is kept as `MISMATCH ... this is the photo itself, not a second copy of
+it`, and so is one the system cannot tell apart; Restore skips it with the same words. An
+`OLD_TIFFs` that is a junction to a different folder works like any other.
+
 A read-only backup (a scan copied from a CD keeps the attribute in `OLD_TIFFs`) is deleted like
 any other once it verified (since 3.4.0-dev7; before, every run failed on it). A delete that
 fails is an `ERROR deleting ...` line, the summary says `Done. Deleted N file(s), FAILED M` in

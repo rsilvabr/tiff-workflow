@@ -84,7 +84,7 @@ The defaults below are the `PARAMS` table at the top of `tiff_workflow/copy_exif
 | `--workers` | int | `16` | TIFFs processed at once (1-64). `1` = one at a time |
 | `--zip-level` | int | `7` | With `--compress-zip`: the Deflate level 1-9 (lower = faster, a little larger; the pixels are the same). Settings file: `zip_level` |
 | `--worker-memory-fraction` | double | `0.8` | Cap parallel workers so their ImageMagick compares fit in this share of the memory still free (0 = no cap; with `--workers 1` there is nothing to cap) |
-| `--dry-run` | switch | off | Show what would be copied, don't modify anything. No folder is created either, `--output-dir` included |
+| `--dry-run` | switch | off | Show what would be copied, don't modify anything. No folder is created either, `--output-dir` included. A TIFF the real run would refuse because of its destination is the same ERROR here, exit 1 (since 3.4.0-dev17) |
 | `--skip-if-tiff-has-exif` | switch | off | Skip TIFFs that already carry camera EXIF (an Exif IFD: exposure, aperture, dates). The basic tags every TIFF has -- size, resolution, orientation, and the Make/Model some converters write -- do not count. Before v2.7.1 they did, and the option skipped every TIFF |
 | `--compress-zip` | switch | off | Compress TIFF to ZIP after copying EXIF |
 | `--overwrite` | switch | off | Overwrite existing TIFFs |
@@ -126,7 +126,13 @@ alone. `--dry-run` skips the cap entirely (nothing runs).
    with `--overwrite`. Now, with and without `--overwrite` and `--compress-zip`, the TIFF is left
    as it is and the line is `ERROR (the output is this file by another path - refused) | <name> |
    <path>` (exit 1); when the system cannot tell, `ERROR (cannot tell whether the output is this
-   file by another path - refused)`
+   file by another path - refused)`.
+   An `--output-dir` that is one of the input folders, with `--overwrite` (since 3.4.0-dev17): a
+   TIFF whose name is taken there by another photo of the run is `ERROR (would replace another
+   source file of this run - refused) | <name> | <path>` (exit 1), as in compress; until then that
+   photo was replaced and lost ([known_issues.md](known_issues.md)). Without `--overwrite` it is
+   `SKIP (exists in OutputDir)`, as always. `--dry-run` prints these refusals too, with the same
+   exit code
 5. **Otherwise:** write EXIF directly to the original TIFF
 6. If `--compress-zip` is set, compress the TIFF (with EXIF) to ZIP format; the ZIP replaces the
    TIFF only after it is proven pixel-identical to it. Since 3.4.0-dev1, also only while the TIFF

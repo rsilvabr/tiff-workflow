@@ -1667,36 +1667,6 @@ def _warn_flat_output_in_the_input(run, files):
                 "WARN")
 
 
-def _other_source_by_id(cache, files, final_dst):
-    """Is the file at `final_dst` -- named by a path no source of this run has -- one of the
-    run's sources all the same, by another path (audit round 51, A-6)? "same", "different" or
-    "unknown". Nothing there is "different" (and a destination that cannot be read is the
-    worker's UNREADABLE_DESTINATION). The sources' disk ids are read once, the first time a
-    destination is there; one that cannot be read makes every answer "unknown" but "same"."""
-    if tw.presence(final_dst) not in ("file", "other"):
-        return "different"
-    try:
-        dst_id = tw.disk_id(final_dst)
-    except OSError:
-        return "unknown"
-    if dst_id is None:
-        return "different"
-    if not cache:
-        ids, unread = set(), False
-        for f in files:
-            try:
-                fid = tw.disk_id(f.path)
-            except OSError:
-                unread = True
-                continue
-            if fid is not None:
-                ids.add(fid)
-        cache["ids"], cache["unread"] = ids, unread
-    if dst_id in cache["ids"]:
-        return "same"
-    return "unknown" if cache["unread"] else "different"
-
-
 def _plan_jobs(run, files, comp_map):
     """The Job of every file `mode` can work on: a _Plan. A file with no place to go, or
     refused before any work (a path too long, an output onto its own source, in modes
@@ -1710,7 +1680,7 @@ def _plan_jobs(run, files, comp_map):
     used_names = {}        # mode 2: names given out per output folder
     claimed = {}           # other modes: destination -> the source that claimed it
     sources = {f.path.lower() for f in files} if 1 <= mode <= 7 else set()
-    source_ids = {}        # _other_source_by_id's: the sources' disk ids, read once when asked
+    source_ids = {}        # tw.another_source's: the sources' disk ids, read once when asked
     if mode == 2:
         _warn_flat_output_in_the_input(run, files)
     for f in files:
@@ -1774,15 +1744,14 @@ def _plan_jobs(run, files, comp_map):
                 and not tw.same_path(final_dst, f.path):
             # ... and ANOTHER source by another path (A-6): the system's answer, asked only of a
             # destination that is there; "cannot tell" refuses too.
-            other = _other_source_by_id(source_ids, files, final_dst)
+            other = tw.another_source(source_ids, (s.path for s in files), final_dst)
             if other == "unknown":
                 run.count(f"ERROR ({OUTPUT_MAYBE_SOURCE}) | {f.name} | {final_dst}")
                 continue
             replaces_another = other == "same"
         if 1 <= mode <= 7 and opt["overwrite"] and replaces_another:
             hint = "; pass --output-dir" if mode == 2 else ""
-            run.count(f"ERROR (mode {mode} would replace another source file of this run - refused"
-                      f"{hint}) | {f.name} | {final_dst}")
+            run.count(f"ERROR (mode {mode} {tw.REPLACES_ANOTHER_SOURCE}{hint}) | {f.name} | {final_dst}")
             continue
 
         if mode == 2:

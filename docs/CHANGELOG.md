@@ -19,13 +19,18 @@ Development version, not published (tag only). Audit round 51: mode 2 -- the out
 - **The wizard no longer starts mode 2 into its own input folder**: an output folder set for one folder and kept after `b` is checked against the new folder (it goes back to `<folder>\ZIP_flat`, said), and `d`, `s` and `r` check the pair once more
 - **A manifest row with mode 2 and an empty Destination (or Destination = Source) refuses the manifest**, with the row's number -- it ran in place with no backup after a "Note"; a manifest preset reads the CSV again and is refused too. A compress preset saved earlier runs as it was saved, with the backend's WARN
 - **copy-exif never writes over its own TIFF through another path**: `--output-dir` the TIFF's own folder named another way (a junction, a `subst` letter, a UNC name) made the "copy" land over the TIFF with `--overwrite` (with `--compress-zip`, an uncompressed TIFF became Deflate). Now `ERROR (the output is this file by another path - refused)`, exit 1, the TIFF as it is
+- **copy-exif never replaces another photo of the same run**: `--input-dir "A;B" --output-dir B --overwrite` with the same TIFF name in both folders put A's photo over B's, exit 0, and B's was in no file. Now `ERROR (would replace another source file of this run - refused)`, exit 1, as compress says. To find the runs that did it: [known_issues.md](known_issues.md)
+- **copy-exif `--dry-run` says the refusals of the real run** (same ERROR lines, exit 1), where it said `DRY (EXIF)`, exit 0
+- **Delete OLD_TIFFs never deletes the photo itself**: with `OLD_TIFFs` a junction to the photo's own folder, the photo was compared with itself, "verified" and deleted -- the only copy. It is KEPT with the reason; `tools/move_old_backups.py` had the same hole. Delete and Restore no longer walk such a junction into itself
 - **Mode 2: a folder the system cannot compare with the output folder is an ERROR**: its TIFFs are left out (one may be the output), and the run ends with exit 1 instead of "No TIFF files found", exit 0
 
 For the release notes ("changed behaviour"):
 - A manifest line `"<folder>",,2` (mode 2, empty Destination) is refused; give it a Destination or use mode 9
 - Mode 2 with its output folder inside the input folder no longer compresses TIFFs that are inside that output folder
 - Mode 2 into the input folder by another path (junction, `subst`, UNC) is an ERROR, where it made `_v2` copies or, with `--overwrite`, replaced the photo
-- copy-exif with `--output-dir` the TIFF's own folder by another path is an ERROR, where it skipped the TIFF or, with `--overwrite`, wrote over it
+- copy-exif with `--output-dir` the TIFF's own folder by another path is an ERROR, where it skipped the TIFF or, with `--overwrite`, wrote over it (v3.0.0 to v3.3.0: deleted it)
+- copy-exif with `--overwrite` and an `--output-dir` that is one of the input folders refuses the TIFFs whose name is taken there by another photo of the run
+- copy-exif `--dry-run` ends with exit 1 when the real run would refuse a file
 
 ---
 

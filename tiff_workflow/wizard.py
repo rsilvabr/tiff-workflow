@@ -2616,6 +2616,65 @@ def run_subprocess(cmd: List[str], timeout: Optional[int] = None,
 # (tw.STAMPED_BACKUP_RE; audit round 34 removed an unused copy of it here).
 
 
+def _dirs_below(folder: Path) -> List[Path]:
+    """Every folder below `folder`, sorted, hidden ones too: what Restore and Delete OLD_TIFFs
+    look for backup folders in. A junction is listed and entered, as Path.rglob does (an
+    OLD_TIFFs that is a junction to another folder is a normal one) -- but not when it leads
+    back to a folder on its own path, or when the system cannot tell: rglob walked an OLD_TIFFs
+    that is a junction to the photo's own folder into itself down to the path limit, and one
+    photo was compared 63 times (audit round 51, its checker's n4). A symbolic link is listed
+    and not entered, also as rglob does. A folder that cannot be listed is passed over."""
+    found = []
+    # (folder, the folders it was reached through, itself included, a junction among them)
+    stack: List[Tuple[Path, Tuple[Path, ...], bool]] = [(Path(folder), (Path(folder),), False)]
+    while stack:
+        cur, trail, linked = stack.pop()
+        try:
+            with os.scandir(tw.long_path(tw.full_path(str(cur)))) as it:
+                entries = list(it)
+        except OSError:
+            continue
+        for e in entries:
+            try:
+                if not e.is_dir():
+                    continue
+            except OSError:
+                continue
+            path = cur / e.name
+            found.append(path)
+            if e.is_symlink():
+                continue
+            # only a junction can lead back: below one, real folders are looked at too
+            through = linked or tw.entry_flags(e)[1]
+            if through:
+                try:
+                    here = tw.disk_id(str(path))
+                    back = here is None or any(tw.disk_id(str(p)) == here for p in trail)
+                except OSError:
+                    back = True
+                if back:
+                    continue
+            stack.append((path, trail + (path,), through))
+    return sorted(found)
+
+
+#: Why a "backup" that is the photo itself is KEPT (_same_as_copy)
+_IS_THE_PHOTO = ("this is the photo itself, not a second copy of it: its OLD_TIFFs folder leads "
+                 "back to the photo's own folder, or the two names are one file")
+_MAYBE_THE_PHOTO = "the system cannot tell whether this is a second copy or the photo itself"
+
+
+def _same_as_copy(backup: Path, copy: Path) -> Optional[str]:
+    """None when `backup` and the `copy` it is checked against are two files; else why the
+    backup must be KEPT. Every content gate passes a file compared with itself: with OLD_TIFFs a
+    junction to the photo's own folder, Delete OLD_TIFFs verified the photo against itself and
+    deleted it, the only copy (audit round 51, its checker's B4)."""
+    verdict = tw.same_file(str(backup), str(copy))
+    if verdict == "different":
+        return None
+    return _IS_THE_PHOTO if verdict == "same" else _MAYBE_THE_PHOTO
+
+
 def _restore_stranded_only(stranded) -> bool:
     """Move each stranded backup to its target, never over a file; two backups claiming
     one target (an original and its timestamped namesake) are both left alone."""
@@ -2730,7 +2789,7 @@ def run_undo_old_tiffs(cfg: "ConfigManager") -> bool:
     # (a backup of a backup: restoring it would put files into a backup folder).
     names = {n.lower() for n in _BACKUP_DIR_NAMES}
     # The name first: is_dir() stats, and a photo that cannot be read raised here up to 3.13.
-    old_dirs = sorted([d for d in folder.rglob("*") if d.name.lower() in names
+    old_dirs = sorted([d for d in _dirs_below(folder) if d.name.lower() in names
                        and tw.presence(str(d)) == "other" and d.is_dir()
                        and not tw.path_excluded(str(d.parent), str(folder), _BACKUP_DIR_NAMES)])
     if not old_dirs:
@@ -2833,7 +2892,12 @@ def run_undo_old_tiffs(cfg: "ConfigManager") -> bool:
         pixels, a value changed, data the backup has not, a loss AND an edit (audit round 44,
         fix pass B-1), a read that failed -- KEPT. A pair that changed while it was compared is
         kept too, and so is one that changes before the rename (_try_move's `judged`)."""
-        nonlocal differs
+        nonlocal differs, skipped
+        one_file = _same_as_copy(src, dest)
+        if one_file:        # nothing to put back: the gate would compare the file with itself
+            skipped += 1
+            _say(f"  SKIP ({one_file}): {dest.name}", "yellow")
+            return None, None
         before = (_size_and_time(src), _size_and_time(dest))
         try:
             match, detail = _compare_tiff_metadata(src, dest)
@@ -4762,7 +4826,7 @@ def _purge_collect(folder: Path) -> Tuple[List[Path], List[Tuple[Path, Path, int
     """(the OLD_TIFFs folders below `folder`, every file in them as (backup, the file in the
     parent folder it is checked against -- _purge_counterpart --, backup size))."""
     # Find all OLD_TIFFs folders recursively (case-insensitive for Unix)
-    old_dirs = sorted([d for d in folder.rglob("*") if d.is_dir() and d.name.lower() == "old_tiffs"])
+    old_dirs = [d for d in _dirs_below(folder) if d.name.lower() == "old_tiffs"]
     items = []
     for od in old_dirs:
         for f in sorted(od.glob("*")):
@@ -4802,6 +4866,10 @@ def _purge_verdict(item) -> Optional[Tuple[Path, Path, str]]:
         return (old_file, new_file, _MISSING_PARENT)
     if there == "unknown":
         return (old_file, new_file, "the parent copy cannot be read")
+    # One file under two names verifies against itself (B4): never deleted, sidecars included.
+    one_file = _same_as_copy(old_file, new_file)
+    if one_file:
+        return (old_file, new_file, one_file)
     if not tw.is_tiff_name(old_file.name):
         # Compare content, not just size: this gate authorises permanent deletion, and a
         # same-size sidecar with different content used to pass.
@@ -4978,6 +5046,13 @@ def _purge_delete(folder: Path, old_dirs: list, deletable: list,
                 or _size_and_time(new_file) is None:
             changed.append(old_file)
             _say(f"  KEPT (changed since it was checked): {old_file.relative_to(folder)}", "yellow")
+            continue
+        # ... and asked once more right before the delete (B4): the folder can have been
+        # replaced by a link since the check.
+        one_file = _same_as_copy(old_file, new_file)
+        if one_file:
+            changed.append(old_file)
+            _say(f"  KEPT ({one_file}): {old_file.relative_to(folder)}", "yellow")
             continue
         read_only = tw.is_read_only(str(old_file))
         try:

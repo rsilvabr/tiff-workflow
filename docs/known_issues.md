@@ -5,7 +5,7 @@ a file or printed something wrong. For each one: which versions wrote such files
 and what to do. Everything else that was fixed is in [bugs_fixed.md](bugs_fixed.md).
 
 Most of them are tags and metadata that a compressed file lost or gained next to its original.
-Two changed pixel values: a signed, 32-bit integer or 16-bit float TIFF rewritten in another
+Three lost a photo (the first three below). Two changed pixel values: a signed, 32-bit integer or 16-bit float TIFF rewritten in another
 sample format, and a 32- or 64-bit float TIFF rewritten with its samples rounded.
 
 ## Find the files a version wrote
@@ -27,6 +27,69 @@ Not found this way: a file rewritten before v2.8.0, and the ZIP that `copy-exif 
 writes (it adds no history entry).
 
 ## The list, newest first
+
+### Delete OLD_TIFFs deleted the photo when `OLD_TIFFs` led back to its own folder -- before 3.4.0-dev17
+
+**What:** the wizard's Delete OLD_TIFFs compares each file in `OLD_TIFFs\` with the file of that
+name in the folder above and deletes it when they match. Where `OLD_TIFFs` was a junction to the
+photo's OWN folder, the two were one file: it matched itself and was deleted -- the only copy.
+Measured on v3.3.0 and 3.4.0-dev16. `tools/move_old_backups.py --go` did the same after copying the
+photo to the backup drive: there the copy is in its archive. An `OLD_TIFFs` that is a real folder
+(what the toolkit makes) or a junction to a different folder was never affected.
+**Which files:** only where someone made such a junction. In PowerShell, every `OLD_TIFFs` that is a
+link, with the folder it leads to:
+
+```
+Get-ChildItem "D:\Photos" -Recurse -Directory -Filter OLD_TIFFs | Where-Object LinkType | Format-List FullName, Target
+```
+
+A `Target` that is the folder `OLD_TIFFs` is in is the case: the photos Delete OLD_TIFFs listed as
+`DELETED` there are gone. Tested on a junction to its own folder (listed) and a real `OLD_TIFFs`
+(not listed). The junction can be gone too: Delete OLD_TIFFs removes an `OLD_TIFFs` left empty.
+**What to do:** remove such a junction (`rmdir "D:\Photos\roll\OLD_TIFFs"` in `cmd` removes the link,
+not the photos), and bring the missing photos back from your backup drive, or from the archive of
+`move_old_backups.py`. Since 3.4.0-dev17 the photo is KEPT, with the reason.
+
+### copy-exif `--overwrite` replaced another photo of the same run -- before 3.4.0-dev17
+
+**What:** `copy-exif --overwrite` with several input folders (or `--auto-find`) and an
+`--output-dir` that is one of them: where two folders hold a TIFF of the same name (`DSCF0001.tif`
+of two sessions), the copy of one photo was written over the other's original, with `OK` and exit
+0. The photo that was there is in no file. Then its folder's turn came, and the wrong picture got
+the EXIF of the right JPEG. Measured on v3.3.0 and 3.4.0-dev16, also with `--compress-zip`.
+**Which files:** the TIFFs of that output folder whose name is also in another input folder; their
+EXIF is right, only the picture is the other roll's. The logs tell: in PowerShell, from the folder
+that holds `Logs`, the runs whose output folder was also an input folder:
+
+```
+Get-ChildItem "Logs\Copy-S5Pro-Exif\*.log" | Where-Object { $t = [IO.File]::ReadAllText($_.FullName); $o = [regex]::Match($t, 'OutputDir: (.+?) \| Staging').Groups[1].Value; $t -match ('(?mi)(Root|Group): ' + [regex]::Escape($o) + '( \(\d+ file|\r?$)') } | Select-Object -ExpandProperty FullName
+```
+
+In such a log, a TIFF name with `OK` (or `OK+ZIP`) under two folders was replaced; `SKIP (exists in
+OutputDir)` under the first one is a run without `--overwrite`, which replaced nothing. Tested on
+logs v3.3.0 wrote, with input folders and with `--auto-find`. An output folder named another way
+(a junction, a `subst` letter) is not found.
+**What to do:** export the photo again from its RAF, or take it from a backup. Since 3.4.0-dev17
+the run refuses that TIFF: `ERROR (would replace another source file of this run - refused)`.
+
+### copy-exif `--overwrite` deleted the TIFF when `--output-dir` was its own folder by another name -- v3.0.0 to v3.3.0
+
+**What:** `copy-exif --overwrite` with an `--output-dir` that is the TIFF's own folder named another
+way (a junction, a `subst` letter, a mapped drive's UNC name): the copy onto itself failed, and the
+run then removed the destination as a half-written copy. It was the photo, and it is in no file.
+The line was an ERROR, exit 1. The same folder written the same way was never affected. From 3.4.0-dev1
+to dev16 the TIFF stayed, written over by its own copy.
+**Which files:** the run's log names each one. In PowerShell, from the folder that holds `Logs`:
+
+```
+Select-String -Path "Logs\Copy-S5Pro-Exif\*.log" -Pattern "copy to OutputDir failed" -Encoding UTF8 | Format-List Filename, Line
+```
+
+Tested on v3.3.0's logs. The same line is also written for a copy that failed for another reason (a
+full disk, a read-only folder): there the original is in its place. Look whether the TIFF named in
+the line is still in its folder.
+**What to do:** export the photo again from its RAF, or take it from a backup. Since 3.4.0-dev17 such
+an output folder is refused before anything is written.
 
 ### A killed copy-mode run left a broken file under the output's name -- every version before 3.4.0-dev16
 

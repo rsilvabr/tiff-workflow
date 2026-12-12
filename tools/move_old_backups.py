@@ -183,6 +183,14 @@ def _same_file(src: Path, dst: Path) -> bool:
         return True
 
 
+def is_the_photo(backup: Path) -> bool:
+    """True when the "backup" is the photo in its original place under another name: OLD_TIFFs (or
+    OLD_PADDED) is a junction to the photo's own folder, or the two are hard links. Its copy on
+    the backup drive verifies, and removing it removed the photo from the library (audit round
+    51, B4's class). A check that fails counts as the photo: it is kept."""
+    return any(_same_file(backup, c) for c in counterparts(backup) if os.path.lexists(_long(c)))
+
+
 def _remove_source(src: Path) -> None:
     """Delete a backup whose copy on the backup drive was verified: a read-only one too (a scan
     copied from a CD; audit round 41, B-6) -- its attribute is cleared right before the delete
@@ -254,7 +262,8 @@ def main(argv=None) -> int:
     print(f"Searching {folder} folders under {source} ({', '.join(roots)}) ...", flush=True)
     found = find(source, roots, folder)
     only_copies = [j for j in found if place_is_empty(j)]
-    kept = set(only_copies)
+    photos = [j for j in found if is_the_photo(j)]
+    kept = set(only_copies) | set(photos)
     # Renamed copies first: each is re-checked right before its move, and its base backup
     # (moved in the same run) is what makes it a renamed copy.
     jobs = sorted((j for j in found if j not in kept),
@@ -275,13 +284,22 @@ def main(argv=None) -> int:
         else:
             print("Put them back first (python convert_tiff.py compress --mode 9 --input-dir "
                   "<folder> --restore-stranded, the wizard's Restore OLD_TIFFs, or by hand).\n")
+    if photos:
+        print(f"\nKEPT: {len(photos)} file(s) are the photo itself, not a backup of it -- the "
+              f"{folder} folder leads back to the photo's own folder, or the two names are one "
+              f"file:")
+        for j in photos[:40]:
+            print(f"  {j}")
+        if len(photos) > 40:
+            print(f"  ... and {len(photos) - 40} more")
+        print()
     if not a.go:
         for j in jobs[:15]:
             print(f"  {j}  ->  {dest / j.relative_to(source)}")
         if len(jobs) > 15:
             print(f"  ... and {len(jobs) - 15} more")
         print("Dry run: nothing moved. Add --go to move.")
-        return 1 if only_copies else 0
+        return 1 if only_copies or photos else 0
 
     moved = skipped = failed = 0
     done_bytes = 0
@@ -296,6 +314,9 @@ def main(argv=None) -> int:
             if place_is_empty(src):
                 skipped += 1
                 status = "KEPT: nothing in its original place any more -- the only copy"
+            elif is_the_photo(src):
+                skipped += 1
+                status = "KEPT: this is the photo itself, not a backup of it"
             elif sibling:
                 skipped += 1
                 what = "timestamped" if src.parent.name.upper() == "OLD_TIFFS" else "renamed"
@@ -359,8 +380,9 @@ def main(argv=None) -> int:
             pass
     print(f"\nDone: {moved} moved, {skipped} skipped, {failed} failed, "
           f"{len(only_copies)} kept (only copy) | "
+          + (f"{len(photos)} kept (the photo itself) | " if photos else "") +
           f"{removed_dirs} empty {folder} folder(s) removed | {_fmt(time.time() - t0)}")
-    return 1 if (skipped or failed or only_copies) else 0
+    return 1 if (skipped or failed or only_copies or photos) else 0
 
 
 if __name__ == "__main__":

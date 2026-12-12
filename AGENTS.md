@@ -131,7 +131,9 @@ starts it.
   UNC names, 8.3 names; "unknown" refuses). The backends and the wizard ask the same function
   (audit round 51: mode 2 into the input folder by another path replaced the photo; copy-exif's
   `--output-dir` the same, its checker's B1) -- for an output that may be its source,
-  `tw.output_is_source`, whose two refusals both backends print.
+  `tw.output_is_source`, whose two refusals both backends print; for one that may be ANOTHER source
+  of the run, `tw.another_source` (B3). A compare that authorises a delete asks it as well: a file
+  compared with itself passes every gate (B4: Delete OLD_TIFFs through a junction; `_same_as_copy`).
 - **The backends use the standard library only**, and run on Python 3.9.
 - **The irreversible step comes last** (jxl-photo's rule; rounds 25-26). An original
   leaves its place only after its replacement is written, checked and sitting next to it

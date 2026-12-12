@@ -3318,6 +3318,41 @@ def output_is_source(dst, src):
     return OUTPUT_IS_SOURCE if verdict == "same" else OUTPUT_MAYBE_SOURCE
 
 
+# With --overwrite, an output that is ANOTHER source of the run: that photo would be gone.
+REPLACES_ANOTHER_SOURCE = "would replace another source file of this run - refused"
+
+
+def another_source(cache, paths, dst):
+    """Is the file at `dst` -- named by a path no source of this run has -- one of the run's
+    sources (`paths`) all the same, by another path (audit round 51, A-6; copy-exif too since its
+    checker's B3)? "same", "different" or "unknown". Nothing there is "different" (and a
+    destination that cannot be read is the caller's UNREADABLE_DESTINATION). The sources' disk
+    ids are read once into `cache` (a dict the caller keeps for the run), the first time a
+    destination is there; one that cannot be read makes every answer "unknown" but "same"."""
+    if presence(dst) not in ("file", "other"):
+        return "different"
+    try:
+        dst_id = disk_id(dst)
+    except OSError:
+        return "unknown"
+    if dst_id is None:
+        return "different"
+    if not cache:
+        ids, unread = set(), False
+        for path in paths:
+            try:
+                fid = disk_id(path)
+            except OSError:
+                unread = True
+                continue
+            if fid is not None:
+                ids.add(fid)
+        cache["ids"], cache["unread"] = ids, unread
+    if dst_id in cache["ids"]:
+        return "same"
+    return "unknown" if cache["unread"] else "different"
+
+
 def move_file_replacing(src, dst):
     """Rename `src` onto `dst`, replacing `dst` in ONE step: there is never a moment with
     nothing at `dst` (MoveFileEx REPLACE_EXISTING; a delete followed by a rename left the

@@ -64,6 +64,11 @@ OVERLAY_SPECS = {
 SCRIPT_NAME = "copy_exif"          # section of the settings overlay
 LOG_NAME = "Copy-S5Pro-Exif"       # Logs/<this>/, the name the logs always had
 
+# A destination that cannot be compared with the other TIFFs of the run (B3 of audit round 51's
+# checker; one that IS one of them is tw.REPLACES_ANOTHER_SOURCE, compress's words).
+MAYBE_REPLACES_ANOTHER = ("cannot tell whether the output is another source file of this run - "
+                          "refused")
+
 # Tool-output folders AutoFind never descends into, matched as segments BELOW the root.
 AUTOFIND_SKIP = ("Logs", "OLD_TIFFs", "ZIP", "_EXPORT", "converted_zip")
 
@@ -84,6 +89,11 @@ class Run:
         # Destinations already claimed in this run (only used with --output-dir, where every
         # session writes into the same folder). Shared across folders on purpose.
         self.claimed_dest = {}
+        # Every TIFF of the run ({lower path: path}) and their disk ids (tw.another_source):
+        # with --output-dir and --overwrite none of them may be replaced by another's copy
+        # (B3). Filled before the first folder is processed (_add_sources).
+        self.sources = {}
+        self.source_ids = {}
         self._dir_listing = {}
         # Staged ZIPs kept because their TIFF vanished before they could land (owner's
         # decision 42): named in their ERROR line, never removed by the interrupt clean-up.
@@ -149,8 +159,9 @@ class JpegMatch(NamedTuple):
 
 @dataclass(frozen=True)
 class Pair:
-    """One TIFF and the file its EXIF comes from: what process_pair works on. The last
-    four fields are None when no JPEG or RAF was found."""
+    """One TIFF and the file its EXIF comes from: what process_pair works on. `jpeg` to
+    `source` are None when no JPEG or RAF was found. `refused`: why its destination may not be
+    written (_refused_destination), None when it may."""
     tiff: str
     tif_name: str
     tif_base: str
@@ -159,6 +170,7 @@ class Pair:
     used_base: Optional[str]
     kind: Optional[str]
     source: Optional[str]
+    refused: Optional[str] = None
 
 
 class PairResult(NamedTuple):
@@ -422,6 +434,10 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
         if any(ln.strip() for ln in out.split("\n")):
             return PairResult(f"SKIP (already has EXIF) | {name}")
 
+    # Decided by the plan, so a dry run says what the real run would (round 51, n2)
+    if p.refused:
+        return PairResult(f"ERROR ({p.refused}) | {name} | {tw.join_path(final_dir, p.dest_name)}")
+
     if opt["dry_run"]:
         zip_info = " + ZIP" if opt["compress_zip"] else ""
         return PairResult(f"DRY (EXIF{zip_info}) | {name} <= {jpeg_name}{raw_suffix}")
@@ -478,6 +494,7 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
         # -- its bytes and date changed, through the "over what was seen" route, no verify (audit
         # round 51, B1, as compress's A-6). Asked of the system wherever something is there, with
         # and without --overwrite: "same" or "cannot tell" refuses, and the TIFF is not touched.
+        # (The plan asked too, _refused_destination: this is the worker's own look.)
         if there != "absent":
             why = tw.output_is_source(dest_tiff, tiff)
             if why:
@@ -640,6 +657,46 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
                       dst_seen_as=dst_seen_as)
 
 
+def _add_sources(run, files):
+    """The TIFFs among `files` (a folder's listing), remembered as sources of this run. A temp
+    sibling or a staged file a killed run left behind is not a photo."""
+    tiffs = [f for f in files
+             if tw.is_tiff_name(f.name) and not tw.LEFTOVER_NAME_RE.search(f.name)]
+    for f in tiffs:
+        run.sources.setdefault(f.path.lower(), f.path)
+    return tiffs
+
+
+def _refused_destination(run, tif, final_dir, dest_name):
+    """None, or why `tif`'s copy may not be written to `final_dir`\\`dest_name` (--output-dir
+    another folder than the TIFF's, by its text). Asked by the plan, on the caller's thread,
+    in a dry run too:
+    - a destination that cannot be read;
+    - the TIFF itself by another path (tw.output_is_source, B1), with and without --overwrite;
+    - with --overwrite, ANOTHER TIFF of this run (B3: `--input-dir "A;B" --output-dir B` put A's
+      photo over B's of the same name, exit 0, and B's pixels were in no file) -- by its text or,
+      through a junction, by its disk id; "cannot tell" refuses. Without --overwrite nothing is
+      replaced: SKIP (exists in OutputDir)."""
+    if not run.opt["output_dir"] or final_dir.lower() == tif.dir.lower():
+        return None
+    dest = tw.join_path(final_dir, dest_name)
+    there = tw.presence(dest)
+    if there == "unknown":
+        return tw.UNREADABLE_DESTINATION
+    if there != "absent":
+        why = tw.output_is_source(dest, tif.path)
+        if why:
+            return why
+    if not run.opt["overwrite"]:
+        return None
+    if dest.lower() in run.sources:
+        return tw.REPLACES_ANOTHER_SOURCE
+    other = tw.another_source(run.source_ids, run.sources.values(), dest)
+    if other == "different":
+        return None
+    return tw.REPLACES_ANOTHER_SOURCE if other == "same" else MAYBE_REPLACES_ANOTHER
+
+
 def _dest_name(run, tif, final_dir):
     """The name `tif` gets in its destination folder.
 
@@ -792,9 +849,7 @@ def process_folder(run, root):
     # The JPEG index is always built recursively so JPEG/JPG subfolders are found
     jpg_files = [f for f in tw.list_files(root, True, unreadable)
                  if f.ext.lower() in (".jpg", ".jpeg")]
-    # A temp sibling or a staged file a killed run left behind is not a photo.
-    tiffs = [f for f in all_files
-             if tw.is_tiff_name(f.name) and not tw.LEFTOVER_NAME_RE.search(f.name)]
+    tiffs = _add_sources(run, all_files)
     for d in sorted(set(unreadable), key=str.lower):
         log(f"cannot read folder (skipped): {d}", "WARN")
 
@@ -846,14 +901,21 @@ def process_folder(run, root):
         pairs = []
         for tif in group_files:
             match = find_jpeg_pair(run, tif, jpg_index)
-            dest_name = _dest_name(run, tif, final_dir)
+            # A refused TIFF claims no name: another one of that name is judged for itself, never
+            # renamed to a _v2 next to the photo.
+            dest_name = tif.name
+            refused = _refused_destination(run, tif, final_dir, dest_name)
+            if not refused:
+                dest_name = _dest_name(run, tif, final_dir)
+                if dest_name != tif.name:
+                    refused = _refused_destination(run, tif, final_dir, dest_name)
             dest_names[tif.path.lower()] = dest_name
             pairs.append(Pair(
                 tiff=tif.path, tif_name=tif.name, tif_base=tif.stem, dest_name=dest_name,
                 jpeg=match.path if match else None,
                 used_base=match.used_base if match else None,
                 kind=match.kind if match else None,
-                source=match.source if match else None))
+                source=match.source if match else None, refused=refused))
 
         # What a killed run left next to the files this group writes: the TIFF itself (the
         # EXIF copy, exiftool's _exiftool_tmp) and its ZIP's destination (audit round 34).
@@ -1040,11 +1102,20 @@ def run_main(argv, state):
     if opt["staging_dir"] and opt["compress_zip"]:
         tw.report_staged_leftovers(log, opt["staging_dir"], run.run_id)
 
+    pattern = opt["folder_pattern"]
+    found = {root: _autofind_folders(root, pattern, run.exclude_names) if opt["auto_find"]
+             else ([root], 0) for root in input_dirs}
+    if opt["output_dir"] and opt["overwrite"]:
+        # every TIFF of the run, known before the first copy lands (B3): the folder that holds
+        # the photo in the way can come later in the list
+        for folders, _left_out in found.values():
+            for d in folders:
+                _add_sources(run, tw.list_files(d, False))
+
     for root in input_dirs:
         if opt["auto_find"]:
-            pattern = opt["folder_pattern"]
             log(f"AutoFind mode | Pattern: '{pattern}' | Root: {root}")
-            matching, left_out = _autofind_folders(root, pattern, run.exclude_names)
+            matching, left_out = found[root]
             if left_out:
                 log(f"Excluded {left_out} folder(s) under: {'; '.join(run.exclude_names)}")
             if not matching:
