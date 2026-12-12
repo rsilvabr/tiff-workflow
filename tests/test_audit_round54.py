@@ -12,8 +12,9 @@ Now every page is compared, the colour with the alpha off and the alpha alone; a
 compare cannot judge is refused before anything is written; and the purge asks the BACKUP's own
 samples. The controls (files that ARE padded, in every layout) still convert, sample-exact, and
 their backups still go. r1 and r2 of round 53 (a photo that cannot be opened is not "corrupted";
-the path as it is written is measured too) come after them, and the fix pass (the checker's B1 and
-B2: gray with an alpha and one more sample, MinIsWhite with an extra sample; m1, m3) is at the end.
+the path as it is written is measured too) come after them, and the fix passes (the checker's B1, B2 and
+B3: gray with an alpha and one more sample, MinIsWhite with an extra sample, gray with an extra
+sample stored one channel after the other; m1, m3) are at the end.
 
 Real ImageMagick and exiftool. Every fixture is in `190815_Film_伊豆沼_夏 [FINAL] 50%`, named
 `a [1] 50%off.tif`, with the file that name matches as a pattern next to it, built under a plain
@@ -96,13 +97,20 @@ def extra(kind, *samples):
     return dict(kind, extrasamples=list(samples), planarconfig="contig")
 
 
+def planar(kind):
+    """The same page stored one channel after the other (PlanarConfiguration 2)."""
+    return dict(kind, planarconfig="separate")
+
+
 def write(folder: Path, *pages, name=NAME) -> Path:
-    """`pages`: (array, tifffile's arguments). The glob twin next to it is a small black picture."""
+    """`pages`: (array (h, w) or (h, w, samples), tifffile's arguments). The glob twin next to it is a small black picture."""
     folder.mkdir(parents=True, exist_ok=True)
     plain = folder.parent / "_plain.tif"
     for target, content in ((name, pages), (TWIN, [(np.zeros((9, 9, 3), np.uint16), RGB)])):
         with tifffile.TiffWriter(str(plain)) as out:
             for i, (array, kw) in enumerate(content):
+                if kw.get("planarconfig") == "separate":
+                    array = np.moveaxis(array, -1, 0)
                 # no Software on a later page: one with a tag of its own is kept for that already
                 out.write(array, metadata=None, resolution=(300, 300), resolutionunit=2,
                           software=False if i else "SilverFast 8.8.0 r25", **kw)
@@ -111,8 +119,10 @@ def write(folder: Path, *pages, name=NAME) -> Path:
 
 
 def pages_of(path):
+    """Each page as (h, w) or (h, w, samples), however it is stored."""
     with tifffile.TiffFile(str(path)) as t:
-        return [p.asarray() for p in t.pages]
+        return [np.moveaxis(a, 0, -1) if a.ndim == 3 and p.planarconfig == 2 else a
+                for p, a in ((p, p.asarray()) for p in t.pages)]
 
 
 def convert(src: Path):
@@ -323,7 +333,12 @@ LAYOUTS = {"gray": (1, GRAY), "gray + alpha": (2, extra(GRAY, "unassalpha")),
            "CMYK": (4, {"photometric": "separated", "planarconfig": "contig"}),
            "CMYK + alpha": (5, extra({"photometric": "separated"}, "unassalpha")),
            "CMYK + alpha + IR": (6, extra({"photometric": "separated"}, "unassalpha",
-                                          "unspecified"))}
+                                          "unspecified")),
+           "planar RGB": (3, planar(RGB)),
+           "planar RGB + alpha": (4, planar(extra(RGB, "unassalpha"))),
+           "planar RGB + alpha + IR": (5, planar(extra(RGB, "unassalpha", "unspecified"))),
+           "planar CMYK": (4, planar({"photometric": "separated"})),
+           "planar CMYK + alpha": (5, planar(extra({"photometric": "separated"}, "unassalpha")))}
 
 
 @pytest.mark.parametrize("kind", LAYOUTS)
@@ -557,8 +572,10 @@ def test_the_known_issues_filter_finds_what_earlier_versions_converted(tmp_path,
     kinds = {"alpha": real_under_alpha0, "preview": real_preview, "signed": signed,
              "thumb": _thumb8, "rgb": PADDED["RGB"], "ir": PADDED["RGB + IR"],
              "alpha and ir": real_under_alpha0_with_ir, "gray alpha and ir": gray_alpha_ir_real,
-             "white and alpha": white_alpha, "white and ir": white_ir, "white": white_plain}
-    for version, labels in (("3.4.0-dev19", list(kinds)), ("3.3.0", ["alpha", "alpha and ir"]),
+             "white and alpha": white_alpha, "white and ir": white_ir, "white": white_plain,
+             "planar alpha": planar_gray(GRAY, "unassalpha", real=True),
+             "planar ir": planar_gray(GRAY, "unspecified")}
+    for version, labels in (("3.4.0-dev19", list(kinds)), ("3.3.0", ["alpha", "alpha and ir", "planar ir"]),
                             ("3.4.0-dev20", ["alpha", "thumb", "white and ir"])):
         for label in labels:
             make = kinds[label]
@@ -848,6 +865,120 @@ def test_min_is_white_alone_is_still_converted_and_its_backup_goes(tmp_path, mon
     assert purge(monkeypatch, src.parent) is True and not backup.exists()
 
 
+# --- the second fix pass: B3, gray with an extra sample stored one channel after the other ------
+
+def planar_gray(kind, *samples, real=False):
+    """A gray page of 16 bits and one channel per name in `samples`, planar. `real`: the gray is
+    a real 16-bit photo and the extra channel an ordinary opaque alpha."""
+    def make(folder):
+        a = stretched(eight(1 + len(samples))).copy()
+        if real:
+            a[..., 0] = np.random.default_rng(6).integers(0, 65536, (H, W))
+            a[..., 1:] = 65535
+        return write(folder, (a, planar(extra(kind, *samples))))
+    return make
+
+
+def planar_preview(folder):
+    """Page 0 padded RGB; an 8-bit planar gray preview page with an alpha behind it."""
+    a = eight(2, 12, 16).astype(np.uint8)
+    return write(folder, (stretched(eight(3)), RGB),
+                 (a, dict(planar(extra(GRAY, "unassalpha")), subfiletype=1)))
+
+
+GONE = {"a real 16-bit photo, opaque alpha": (planar_gray(GRAY, "unassalpha", real=True), 0),
+        "alpha": (planar_gray(GRAY, "unassalpha"), 0),
+        "infrared": (planar_gray(GRAY, "unspecified"), 0),
+        "alpha and infrared": (planar_gray(GRAY, "unassalpha", "unspecified"), 0),
+        "MinIsWhite and alpha": (planar_gray(WHITE, "unassalpha"), 0),
+        "8-bit preview page": (planar_preview, 1)}
+
+
+@pytest.mark.parametrize("case", GONE)
+def test_planar_gray_with_an_extra_sample_is_not_converted(tmp_path, case, capsys):
+    """B3. ImageMagick reads each channel over the one before: the alpha was written as the
+    picture, `OK`, and a photo with an opaque alpha came out blank white. Diagnose offers it, a
+    real 16-bit one too (it looked at the alpha). MinIsWhite: this reason, not the negative."""
+    make, page = GONE[case]
+    src = make(tmp_path / FOLDER)
+    before = md5(src)
+    if case != "alpha and infrared":     # with two ImageMagick leaves one unread: any answer
+        assert ct._is_real_16bit(src)[2].startswith("padded"), "the fixture must look padded"
+    staging = tmp_path / "st"
+    staging.mkdir()
+    assert ct._process_single_padded(src, staging).status == "samples_not_judged"
+    assert list(staging.iterdir()) == []
+    assert convert(src) == {"converted": 0, "failed": []} and md5(src) == before
+    (line,) = [ln for ln in capsys.readouterr().out.splitlines() if "SKIPPED" in ln]
+    assert line.strip() == (
+        f"SKIPPED: page {page} is gray with an alpha or another extra channel, stored one channel "
+        f"after the other (PlanarConfiguration 2): ImageMagick writes only the last channel, not "
+        f"the picture -- original preserved"), line
+
+
+@pytest.mark.parametrize("case", [c for c in GONE if c != "alpha and infrared"])
+def test_the_backup_of_a_lost_picture_is_kept(tmp_path, case, monkeypatch, capsys):
+    """The pair an older version left: Delete OLD_TIFFs deleted the only picture. Restore with
+    Overwrite keeps both. (With two extra channels the older pixel compare answers at random:
+    ImageMagick leaves the second one unread.)"""
+    make, page = GONE[case]
+    src = make(tmp_path / FOLDER)
+    before = md5(src)
+    backup = converted_by_dev19(src, monkeypatch)
+    old, new = pages_of(backup)[page][..., 0], pages_of(src)[page]
+    wide = new.astype(np.uint16) * (257 if old.dtype == np.uint16 else 1)
+    assert not any(np.array_equal(old, x) for i in range(new.shape[2])
+                   for x in (wide[..., i], np.iinfo(old.dtype).max - wide[..., i])), (
+        "the fixture must have lost its picture")
+    match, detail = ct._compare_tiff_metadata(backup, src)
+    assert match is False and (f"page {page} is gray with an alpha or another extra channel, stored "
+                               f"one channel after the other") in detail, detail
+    assert purge(monkeypatch, src.parent) is False
+    out = capsys.readouterr().out
+    assert md5(backup) == before and "not the picture: compare the two pictures" in out, out
+    copy = md5(src)
+    restore_all(src.parent, monkeypatch)
+    out = capsys.readouterr().out
+    assert md5(src) == copy and md5(backup) == before and "KEPT (" in out, out
+
+
+def one_channel_planar(kind):
+    """Gray with ONE channel, marked PlanarConfiguration 2."""
+    def make(folder):
+        src = write(folder, (stretched(eight(1)), kind))
+        exif_stdin(src, "-q", "-overwrite_original", "-n", "-IFD0:PlanarConfiguration=2")
+        with tifffile.TiffFile(str(src)) as t:
+            assert t.pages[0].planarconfig == 2 and t.pages[0].samplesperpixel == 1
+        return src
+    return make
+
+
+def test_planar_gray_with_one_sample_is_still_converted(tmp_path, monkeypatch, capsys):
+    """The control: with one channel and 0 = black, planar or not is the same file."""
+    src = one_channel_planar(GRAY)(tmp_path / FOLDER)
+    assert convert(src) == {"converted": 1, "failed": []}, capsys.readouterr().out
+    backup = as_old_tiffs(src)
+    assert exact(backup, src)
+    assert purge(monkeypatch, src.parent) is True and not backup.exists()
+
+
+def test_planar_min_is_white_with_one_sample_is_a_negative_too(tmp_path, monkeypatch, capsys):
+    """One kind more, found when every layout the gate accepts was tried: ImageMagick does not
+    turn the values of a page marked planar around, though it has one channel. Refused, and the
+    backup of the negative an older version left is kept."""
+    src = one_channel_planar(WHITE)(tmp_path / FOLDER)
+    before = md5(src)
+    assert convert(src) == {"converted": 0, "failed": []} and md5(src) == before
+    assert ("SKIPPED: page 0 is gray with 0 = white (MinIsWhite) and PlanarConfiguration 2, which "
+            "ImageMagick writes as a negative -- original preserved") in capsys.readouterr().out
+    backup = converted_by_dev19(src, monkeypatch)
+    assert exact(backup, src) and photometric(src, 0) == "MINISBLACK", "it must be a negative"
+    assert purge(monkeypatch, src.parent) is False and md5(backup) == before
+    copy = md5(src)
+    restore_all(src.parent, monkeypatch)
+    assert md5(src) == copy and md5(backup) == before
+
+
 # --- the fix pass: Restore says everything the copy lost (m3) ----------------------------------
 
 @pytest.mark.parametrize("edited", [False, True])
@@ -878,7 +1009,7 @@ def test_the_known_issues_commands_find_a_negative_and_turn_it_back(tmp_path, mo
     text = (ROOT / "docs" / "known_issues.md").read_text(encoding="utf-8")
     entry = text[text.index("### A gray TIFF with 0 = white"):]
     entry = entry[:entry.index("\n### ")]
-    find = re.search(r'exiftool -r -ext tif -ext tiff -if "([^"]+)" -p', entry).group(1)
+    find, would = re.findall(r'exiftool -r -ext tif -ext tiff -if "([^"]+)" -p', entry)
     back = re.search(r"^exiftool (.*) \S+$", entry[entry.index("**What to do:**"):], re.M).group(1)
     src = white_alpha(tmp_path / "one" / FOLDER)
     original = pages_of(src)[0]
@@ -900,8 +1031,49 @@ def test_the_known_issues_commands_find_a_negative_and_turn_it_back(tmp_path, mo
                                "$FileName").splitlines())
     assert listed == sorted(["padded.tif", "compress alpha.tif", "compress ir.tif",
                              "compress two.tif"]), listed
+    # the files it would happen to: an extra channel, or one channel marked planar
+    for name, make in (("no one channel.tif", white_plain),
+                       ("white planar.tif", one_channel_planar(WHITE))):
+        os.replace(make(tmp_path / "two" / FOLDER), folder / name)
+    assert sorted(exif_stdin(folder, "-r", "-ext", "tif", "-ext", "tiff", "-if", would, "-p",
+                             "$FileName").splitlines()) == ["no white.tif", "white planar.tif"]
     for name in ("padded.tif", "compress alpha.tif"):
         exif_stdin(folder / name, *back.split())
         a = pages_of(folder / name)[0]
         assert photometric(folder / name, 0) == "MINISWHITE"
         assert np.array_equal(a.astype(np.uint16) * 257 if a.dtype == np.uint8 else a, original)
+
+
+def test_the_known_issues_commands_find_a_planar_gray_file(tmp_path, monkeypatch):
+    """The entry of the lost picture (the second fix pass). The first command lists the files it
+    would happen to, and the originals of those it happened to; the second the copies that hold no
+    picture. Not listed by the first: planar gray with one channel, planar RGB with an alpha, gray
+    with an alpha stored together."""
+    text = (ROOT / "docs" / "known_issues.md").read_text(encoding="utf-8")
+    entry = text[text.index("### A gray TIFF with an extra channel, stored one channel after"):]
+    entry = entry[:entry.index("\n### ")]
+    would, did = re.findall(r'exiftool -r -ext tif -ext tiff -if "([^"]+)" -p', entry)
+    folder = tmp_path / FOLDER
+    (folder / "OLD_TIFFs").mkdir(parents=True)
+
+    def put(make, name):
+        src = make(tmp_path / "one" / FOLDER)
+        os.replace(src, folder / name)
+        shutil.rmtree(tmp_path / "one")
+    put(planar_gray(GRAY, "unassalpha", real=True), "alpha.tif")
+    put(planar_gray(WHITE, "unspecified"), "white ir.tif")
+    put(lambda f: write(f, (stretched(eight(4)), planar(extra(RGB, "unassalpha")))), "no rgba.tif")
+    put(lambda f: write(f, (stretched(eight(2)), extra(GRAY, "unassalpha"))), "no together.tif")
+    put(lambda f: write(f, (stretched(eight(1)), GRAY)), "no one channel.tif")
+    exif_stdin(folder / "no one channel.tif", "-q", "-overwrite_original", "-n",
+               "-IFD0:PlanarConfiguration=2")
+    src = planar_gray(GRAY, "unassalpha", real=True)(tmp_path / "one" / FOLDER)
+    os.replace(converted_by_dev19(src, monkeypatch), folder / "OLD_TIFFs" / "done.tif")
+    os.replace(src, folder / "done.tif")
+
+    def listed(condition):
+        lines = exif_stdin(folder, "-r", "-ext", "tif", "-ext", "tiff", "-if", condition, "-p",
+                           "$Directory/$FileName").splitlines()
+        return sorted(Path(ln).relative_to(folder).as_posix() for ln in lines)
+    assert listed(would) == ["OLD_TIFFs/done.tif", "alpha.tif", "white ir.tif"]
+    assert listed(did) == ["done.tif"]

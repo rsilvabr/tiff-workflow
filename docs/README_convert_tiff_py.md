@@ -312,7 +312,8 @@ real 16-bit data is skipped with a message naming the page, never rounded down. 
 that includes the colour under fully transparent pixels and a preview page of 16 bits, and a file
 whose samples the comparison cannot judge (signed, premultiplied transparency, Lab or YCbCr at 16
 bits) is skipped before anything is written. So is a gray file with 0 = white and an alpha or another
-extra channel, which ImageMagick writes as a negative. Diagnose itself looks at the first page only, so it can list a
+extra channel, or marked `PlanarConfiguration` 2, which ImageMagick writes as a negative, and a gray file with an extra channel stored one
+channel after the other, whose picture ImageMagick loses. Diagnose itself looks at the first page only, so it can list a
 file as padded that the conversion then refuses. What earlier versions changed:
 [known_issues.md](known_issues.md).
 Each converted file gets one new `xmpMM:History` entry (`Action=converted`,

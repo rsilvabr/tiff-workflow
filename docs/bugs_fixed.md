@@ -30,7 +30,7 @@ landed with `pixel-identical` in the History. The original went to `OLD_PADDED\`
   `_compare_samples`). The sizes of the two images come from the same command, and the figure decides,
   never the exit code. The images are read through `tw.magick_input`: no `[n]` after a name, no alias.
 - **Measured:** one sample moved by 1 of 65,535, channel by channel, under alpha 0 and elsewhere, in
-  gray, RGB and CMYK with no, one and two extra samples: all seen (twelve layouts, in the tests). Until the
+  gray, RGB and CMYK with no, one and two extra samples: all seen (seventeen layouts, five of them planar, in the tests). Until the
   fix pass this was not true of gray with two: the code took a page of 3 samples for RGB and never
   compared its alpha (the checker's B1; 59,400 of 60,000 samples of a real 16-bit alpha rounded, a file dev19 refused). Premultiplied alpha and Lab cannot be
   judged that way (the round trip of a padded page is not 0), YCbCr is decoded to another representation.
@@ -38,14 +38,35 @@ landed with `pixel-identical` in the History. The original went to `OLD_PADDED\`
   (`samples_not_judged`), and a file without a 16-bit page too (`not_16bit`: a stale verdict;
   dev19 rewrote an 8-bit file, and cut a uint32 one to 8 bits).
 
+### CRITICAL - a planar gray page with an extra sample lost its picture (the checker's B3)
+**Issue:** ImageMagick reads a gray page stored one channel after the other (PlanarConfiguration 2) wrong
+when it has an alpha or another extra sample: each channel overwrites the one before, and the last one is
+written as the gray. It reads source and copy the same way, so every compare said 0, the purge's proof too.
+Diagnose looked at the alpha and called a real 16-bit photo padded: `OK`, and the 8-bit file was blank white.
+The original went to `OLD_PADDED\`; a backup in `OLD_TIFFs\` was deleted by Delete OLD_TIFFs. Every version
+before did it.
+- **Fix:** `_unproven_page` refuses such a page, at any depth and on any page, MinIsWhite or not, before a write
+  (`SKIPPED: page 0 is gray ... stored one channel after the other (PlanarConfiguration 2): ImageMagick writes
+  only the last channel, not the picture`); Delete OLD_TIFFs and Restore keep both files of an old pair.
+- **Measured:** every layout the list accepts, through the conversion, the written file compared with the
+  source's numbers by two readers that are not ImageMagick (tifffile, and the raw strips): gray, MinIsWhite,
+  RGB and CMYK, planar or not, 0 to 3 extra samples of every kind, strips and tiles, none/LZW/ZIP/PackBits,
+  predictor, II/MM, FillOrder, 32,640 files; and 4,824 more with odd contents, odd tags and a second page of
+  every colour. 2,716 files are converted, and none changed a sample; the others are refused. (Trying one
+  channel marked planar as well gave one more kind, refused since: the next entry.)
+- **Not fixed here:** `compress` and `copy-exif --compress-zip` lose the picture the same way, at 8 and 16 bits,
+  in the published v3.3.0 too (known_issues.md, the first entry).
+
 ### HIGH - a MinIsWhite gray page with an extra sample came out as a negative (the checker's B2)
 **Issue:** ImageMagick writes a MinIsWhite page as MinIsBlack. With one sample it turns the values around
 too; with an alpha, an infrared or any other extra sample it keeps them, and the picture is a negative.
 It reads both files the same, so no compare sees it, and Delete OLD_TIFFs let the original go. Every
 version before did it. No sample is lost: the tag back to 0 gives the picture back.
+- **One kind more,** found in the second fix pass: MinIsWhite with ONE sample, marked
+  PlanarConfiguration 2, which for one sample means nothing. ImageMagick does not turn its values around either.
 - **Fix:** `_unproven_page` refuses such a page, at any depth and on any page, before a write
   (`SKIPPED: page 0 is gray with 0 = white ... which ImageMagick writes as a negative`); the purge and
-  Restore, which ask the same list, keep both files of a pair an older version left. MinIsWhite with one sample
+  Restore, which ask the same list, keep both files of a pair an older version left. MinIsWhite with one sample, not planar,
   converts as before. `compress` and `copy-exif --compress-zip` have the same fault, at 8 and 16 bits: not
   fixed here, known_issues.md says how to find the files.
 

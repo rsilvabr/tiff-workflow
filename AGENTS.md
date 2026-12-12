@@ -239,9 +239,14 @@ starts it.
   16-bit gray/RGB/CMYK; no signed, premultiplied, Lab, YCbCr), measured channel by channel -- a kind
   is added to it only with that measurement. A page is compared twice when its samples are not its
   colours (`_has_extra_samples`: gray 1, RGB 3, CMYK 4), never by a fixed count: gray + alpha + IR
-  has 3 too. MinIsWhite with ANY extra sample is refused at any depth: magick writes `MinIsBlack`
-  and turns the values around only where the page has one sample (a negative), and reads both alike,
-  so no pixel compare sees it -- `compress` and `copy-exif --compress-zip` still do it.
+  has 3 too. MinIsWhite with ANY extra sample, or with tag 284 = 2 even with one sample, is refused at
+  any depth: magick writes `MinIsBlack` and turns the values around only where the page has one sample
+  and is not planar (else a negative), and reads both alike,
+  so no pixel compare sees it. PLANAR gray (tag 284 = 2) with any extra sample is refused too: magick
+  reads each channel over the one before and writes the last one, an alpha, as the picture (a photo with
+  an opaque alpha: blank white), reads both files alike, and Diagnose calls a real 16-bit one padded.
+  `compress` and `copy-exif --compress-zip` still do both. A witness that is not ImageMagick (tifffile,
+  the raw strips) is the only test of such a list: run every layout it accepts through one.
   **The metadata gate** (audit round 36, owner's decision 45): every rewrite, in every mode, is
   compared with its source by `tw.tiff_metadata_diff` -- tiffraw for every tag of every page,
   ONE exiftool reading (`tw.METADATA_READING` through `tw.metadata_readings`, ONE exiftool

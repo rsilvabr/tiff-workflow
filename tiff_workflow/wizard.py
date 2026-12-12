@@ -3447,8 +3447,9 @@ _FORMAT_NAMES = {"2": "signed-integer", "3": "floating-point", "4": "undefined-f
 _COLOUR_NAMES = {"3": "palette", "8": "CIELab", "9": "ICCLab", "10": "ITULab"}
 
 
-class _WrittenAsNegative(str):
-    """A reason of _unproven_page: not the compare, the write is what is wrong."""
+class _WrittenWrong(str):
+    """A reason of _unproven_page: what ImageMagick writes is wrong, and no compare that reads
+    through ImageMagick can see it (the checker's B2 and B3 of audit round 54)."""
 
 
 def _unproven_page(path: Path, layout: List[Dict]) -> str:
@@ -3458,10 +3459,17 @@ def _unproven_page(path: Path, layout: List[Dict]) -> str:
     8-bit, or 16-bit gray / RGB / CMYK with any extra samples. Not judged: signed integers (F3:
     magick reads them moved by half the range and calls an int8 copy of an int16 page the same);
     associated alpha that is not opaque (magick divides the colour by it on reading); Lab, YCbCr
-    and any other colour model at 16 bits; any other depth. Not judged either, at any depth: a
-    MinIsWhite page with an extra sample (the checker's B2). magick writes MinIsWhite as
-    MinIsBlack, and turns the values around only where the page has one sample: with a second one
-    the picture comes out as its negative, and magick reads both files the same."""
+    and any other colour model at 16 bits; any other depth.
+
+    Not judged either, at any depth, two kinds of gray page which magick reads or writes wrong,
+    the same way on both sides of every compare (_WrittenWrong):
+    - with an extra sample and stored one channel after the other (PlanarConfiguration 2; the
+      checker's B3): each channel overwrites the one before, and the last one, an alpha, is
+      written as the picture;
+    - MinIsWhite with an extra sample (B2), or marked PlanarConfiguration 2 even with one sample
+      (found in the second fix pass): magick writes MinIsBlack, and turns the values around
+      only where the page has one sample and is not planar: the picture comes out as its
+      negative."""
     for i, page in enumerate(layout):
         fmt, bits = str(page.get("fmt", "1")), str(page["bits"]).split()
         if fmt != "1":
@@ -3482,10 +3490,20 @@ def _unproven_page(path: Path, layout: List[Dict]) -> str:
             # the layout calls YCbCr "rgb" (magick writes it as RGB): not its own samples
             if photometric == [6] and _is_16bit_page(layout[i]):
                 return f"page {i} holds 16-bit YCbCr samples"
-            if photometric == [0] and _has_extra_samples(layout[i]):
-                return _WrittenAsNegative(
-                    f"page {i} is gray with 0 = white (MinIsWhite) and an alpha or another extra "
-                    f"channel, which ImageMagick writes as a negative")
+            if photometric not in ([0], [1]):
+                continue
+            extra = _has_extra_samples(layout[i])
+            planar = bool(raw.tags.get(284)) and (
+                tw.tiffraw.numbers(raw.tags[284], structure.byteorder) == [2])
+            if planar and extra:
+                return _WrittenWrong(
+                    f"page {i} is gray with an alpha or another extra channel, stored one channel "
+                    f"after the other (PlanarConfiguration 2): ImageMagick writes only the last "
+                    f"channel, not the picture")
+            if photometric == [0] and (extra or planar):
+                what = "an alpha or another extra channel" if extra else "PlanarConfiguration 2"
+                return _WrittenWrong(f"page {i} is gray with 0 = white (MinIsWhite) and {what}, "
+                                     f"which ImageMagick writes as a negative")
     except (tw.tiffraw.TiffRawError, OSError):
         pass                    # the metadata gate reads it with tiffraw too, and refuses
     if not tw.associated_alpha_rewritable(str(path), _layout_texts(layout), _work_timeout(30, path)):
@@ -3516,7 +3534,7 @@ def _padded_copy_problems(old_path: Path, new_path: Path, old_layout: List[Dict]
     backup's reduced to 8 bits, the colour under alpha 0 included. The pixel compare before this
     gate sees neither: it weighs colour by alpha, and a regenerated thumbnail page is excused."""
     unproven = _unproven_page(old_path, old_layout)
-    if isinstance(unproven, _WrittenAsNegative):
+    if isinstance(unproven, _WrittenWrong):
         return [_SampleDoubt(f"{unproven}: compare the two pictures")]
     if unproven:
         return [_SampleDoubt(f"{unproven}: nothing here can prove that its 8-bit copy lost nothing")]
@@ -5044,7 +5062,7 @@ def _padded_outcome(status: str, error: Optional[str]) -> Optional[Tuple[str, st
         # audit round 16: the page markers could not be
         # restored, so the rewrite's metadata is not trustworthy -- degraded, not OK.
         return "    WARN: could not restore per-page SubfileType markers -- original preserved", "yellow"
-    if status == "samples_not_judged" and isinstance(error, _WrittenAsNegative):
+    if status == "samples_not_judged" and isinstance(error, _WrittenWrong):
         return f"    SKIPPED: {error} -- original preserved", "yellow"
     if status == "samples_not_judged":
         return (f"    SKIPPED: {error}, and the pixel compare cannot prove that 8 bits would "
