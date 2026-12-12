@@ -12,7 +12,8 @@ Now every page is compared, the colour with the alpha off and the alpha alone; a
 compare cannot judge is refused before anything is written; and the purge asks the BACKUP's own
 samples. The controls (files that ARE padded, in every layout) still convert, sample-exact, and
 their backups still go. r1 and r2 of round 53 (a photo that cannot be opened is not "corrupted";
-the path as it is written is measured too) are at the end.
+the path as it is written is measured too) come after them, and the fix pass (the checker's B1 and
+B2: gray with an alpha and one more sample, MinIsWhite with an extra sample; m1, m3) is at the end.
 
 Real ImageMagick and exiftool. Every fixture is in `190815_Film_伊豆沼_夏 [FINAL] 50%`, named
 `a [1] 50%off.tif`, with the file that name matches as a pattern next to it, built under a plain
@@ -41,6 +42,7 @@ for p in (ROOT, TESTS):
 from backends import COMPRESS, COPY_EXIF  # noqa: E402
 from test_audit_round53 import (held, make_jpeg, run_backend, thumbnails, units,  # noqa: E402
                                 unreadable)
+from test_exiftool_stdin import exif_stdin  # noqa: E402
 
 from tiff_workflow import common as tw  # noqa: E402
 from tiff_workflow import wizard as ct  # noqa: E402
@@ -316,14 +318,18 @@ LAYOUTS = {"gray": (1, GRAY), "gray + alpha": (2, extra(GRAY, "unassalpha")),
            "gray + IR": (2, extra(GRAY, "unspecified")), "RGB": (3, RGB),
            "RGB + alpha": (4, extra(RGB, "unassalpha")), "RGB + IR": (4, extra(RGB, "unspecified")),
            "RGB + alpha + IR": (5, extra(RGB, "unassalpha", "unspecified")),
+           "gray + alpha + IR": (3, extra(GRAY, "unassalpha", "unspecified")),
+           "gray + two channels": (3, extra(GRAY, "unspecified", "unspecified")),
            "CMYK": (4, {"photometric": "separated", "planarconfig": "contig"}),
-           "CMYK + alpha": (5, extra({"photometric": "separated"}, "unassalpha"))}
+           "CMYK + alpha": (5, extra({"photometric": "separated"}, "unassalpha")),
+           "CMYK + alpha + IR": (6, extra({"photometric": "separated"}, "unassalpha",
+                                          "unspecified"))}
 
 
 @pytest.mark.parametrize("kind", LAYOUTS)
 def test_every_sample_counts_in_both_compares(tmp_path, kind):
-    """Every channel, one sample moved by 1 of 65535, where the 4th sample is 0 and where it is
-    not: the gate of the conversion (against an 8-bit copy) and the proof of the purge (the page
+    """Every channel, one sample moved by 1 of 65535, in rows 10 to 19 (the alpha of gray and RGB
+    is 0 there) and elsewhere: the gate of the conversion (against an 8-bit copy) and the proof of the purge (the page
     alone) both say so; the page as it was passes both."""
     samples, kw = LAYOUTS[kind]
     values = transparent_band(eight(samples)) if samples > 1 else eight(samples)
@@ -539,18 +545,21 @@ def test_a_proof_that_cannot_run_keeps_the_backup(tmp_path, monkeypatch):
 # --- docs/known_issues.md: the filter, on real files -------------------------------------------
 
 def test_the_known_issues_filter_finds_what_earlier_versions_converted(tmp_path, monkeypatch):
-    """Listed: the three kinds dev19 changed and an 8-bit thumbnail page (it cannot tell that one is
-    fine). Not listed: an ordinary padded file dev19 converted, one with an infrared channel, and the
-    same kinds converted by this version."""
+    """Listed: the kinds dev19 changed -- an alpha next to another extra sample too, which exiftool
+    prints as `Unknown (2 0)` (the checker's m1) -- and an 8-bit thumbnail page (it cannot tell that
+    one is fine). Not listed: an ordinary padded file dev19 converted, one with an infrared channel,
+    and the same kinds converted by this version."""
     text = (ROOT / "docs" / "known_issues.md").read_text(encoding="utf-8")
     entry = text[text.index('### A 16-bit TIFF taken for "padded"'):]
     cond = re.search(r'exiftool -r -ext tif -ext tiff -if "([^"]+)" -p', entry).group(1)
     folder = tmp_path / FOLDER
     made = {}
     kinds = {"alpha": real_under_alpha0, "preview": real_preview, "signed": signed,
-             "thumb": _thumb8, "rgb": PADDED["RGB"], "ir": PADDED["RGB + IR"]}
-    for version, labels in (("3.4.0-dev19", list(kinds)), ("3.3.0", ["alpha"]),
-                            ("3.4.0-dev20", ["alpha", "thumb"])):
+             "thumb": _thumb8, "rgb": PADDED["RGB"], "ir": PADDED["RGB + IR"],
+             "alpha and ir": real_under_alpha0_with_ir, "gray alpha and ir": gray_alpha_ir_real,
+             "white and alpha": white_alpha, "white and ir": white_ir, "white": white_plain}
+    for version, labels in (("3.4.0-dev19", list(kinds)), ("3.3.0", ["alpha", "alpha and ir"]),
+                            ("3.4.0-dev20", ["alpha", "thumb", "white and ir"])):
         for label in labels:
             make = kinds[label]
             src = make(tmp_path / "one" / FOLDER)
@@ -560,7 +569,8 @@ def test_the_known_issues_filter_finds_what_earlier_versions_converted(tmp_path,
                 m.setattr(ct, "_unproven_page", lambda *a: "", raising=False)
                 assert convert(src)["converted"] == 1
             folder.mkdir(exist_ok=True)
-            made[f"{label} {version}.tif"] = version != "3.4.0-dev20" and label not in ("rgb", "ir")
+            made[f"{label} {version}.tif"] = version != "3.4.0-dev20" and label not in (
+                "rgb", "ir", "white")
             os.replace(src, folder / f"{label} {version}.tif")
             shutil.rmtree(src.parent)
     data = "\n".join(["-charset", "filename=utf8", "-r", "-ext", "tif", "-ext", "tiff",
@@ -676,3 +686,222 @@ def test_the_path_as_it_is_written_is_measured_too(tmp_path):
         with pytest.raises(tw.ToolError, match="too long"):
             tw.magick_run([tw.magick_input(written, 0), "info:"])
         assert ct._tiff_page_count(Path(written)) is None
+
+
+# --- the fix pass: the checker's B1, gray with an alpha and one more sample --------------------
+
+GRAY_A_X = extra(GRAY, "unassalpha", "unspecified")
+
+
+def gray_alpha_ir(alpha):
+    """Gray + alpha + one more sample, everything padded but the alpha, which `alpha` writes."""
+    def make(folder):
+        a = stretched(eight(3)).copy()
+        alpha(a)
+        return write(folder, (a, GRAY_A_X))
+    return make
+
+
+def _smooth(a):
+    a[..., 1] = np.linspace(0, 65535, W).astype(np.uint16)
+
+
+def _random(a):
+    a[..., 1] = np.random.default_rng(5).integers(0, 65536, (H, W))
+
+
+def _one_moved(a):
+    a[15, 7, 1] += 1 if a[15, 7, 1] < 65535 else -1
+
+
+gray_alpha_ir_real = gray_alpha_ir(_smooth)
+REAL_ALPHA = {"smooth": _smooth, "random": _random, "one sample moved by 1": _one_moved}
+
+
+def real_under_alpha0_with_ir(folder):
+    a = stretched(transparent_band(eight(5)))
+    a[10:20, :, :3] = np.random.default_rng(1).integers(0, 65536, (10, W, 3))
+    return write(folder, (a, extra(RGB, "unassalpha", "unspecified")))
+
+
+@pytest.mark.parametrize("case", REAL_ALPHA)
+def test_a_real_alpha_of_gray_with_two_extra_samples_is_not_converted(tmp_path, case, capsys):
+    """B1. 3 samples were taken for RGB, and the alpha was not compared: up to 59,400 of 60,000
+    alpha samples rounded, `pixel-identical` in the History (d45cd0c; dev19 refused them)."""
+    src = gray_alpha_ir(REAL_ALPHA[case])(tmp_path / FOLDER)
+    before = md5(src)
+    done = convert(src)
+    out = capsys.readouterr().out
+    assert done == {"converted": 0, "failed": []} and md5(src) == before, out
+    assert "page 0 holds real 16-bit data" in out, out
+    assert sorted(p.name for p in src.parent.iterdir()) == sorted([NAME, TWIN]), "something is left"
+
+
+@pytest.mark.parametrize("case", REAL_ALPHA)
+def test_the_backup_of_such_a_conversion_is_kept(tmp_path, case, monkeypatch):
+    """The proof of Delete OLD_TIFFs and of Restore asks the same question. (The older pixel
+    compare of the purge sees this alpha too, so the pair never reached the proof.)"""
+    src = gray_alpha_ir(REAL_ALPHA[case])(tmp_path / FOLDER)
+    before = md5(src)
+    backup = converted_by_dev19(src, monkeypatch)
+    problems = ct._padded_copy_problems(backup, src, ct._tiff_sample_layout(backup), [(0, 0)])
+    assert problems and isinstance(problems[0], ct._SampleLoss), problems
+    assert ct._compare_tiff_metadata(backup, src)[0] is False
+    assert purge(monkeypatch, src.parent) is False and md5(backup) == before
+
+
+@pytest.mark.parametrize("cls,colours", [("gray", 1), ("rgb", 3), ("5", 4)])
+def test_a_page_is_compared_twice_by_samples_against_colours(cls, colours):
+    for spp in range(1, 9):
+        page = {"cls": cls, "spp": spp, "alpha": (), "bits": "16", "fmt": "1"}
+        assert ct._page_is_compared_twice(page) is (spp != colours), page
+
+
+# --- the fix pass: B2, MinIsWhite with an extra sample comes out as a negative -----------------
+
+WHITE = {"photometric": "miniswhite"}
+
+
+def white_page(*samples, dtype=np.uint16):
+    """A padded MinIsWhite page: gray, and one channel per name in `samples`."""
+    values = eight(1 + len(samples))
+    a = stretched(values) if dtype == np.uint16 else values.astype(np.uint8)
+    return a, (extra(WHITE, *samples) if samples else WHITE)
+
+
+def white_alpha(folder):
+    return write(folder, white_page("unassalpha"))
+
+
+def white_ir(folder):
+    return write(folder, white_page("unspecified"))
+
+
+def white_plain(folder):
+    return write(folder, white_page())
+
+
+def white_alpha_preview(folder):
+    """Page 0 padded RGB; an 8-bit MinIsWhite preview page with an alpha behind it."""
+    a = eight(2, 12, 16).astype(np.uint8)
+    return write(folder, (stretched(eight(3)), RGB),
+                 (a, dict(extra(WHITE, "unassalpha"), subfiletype=1)))
+
+
+NEGATIVE = {"alpha": (white_alpha, 0), "infrared": (white_ir, 0),
+            "alpha and infrared": (lambda f: write(f, white_page("unassalpha", "unspecified")), 0),
+            "8-bit preview page": (white_alpha_preview, 1)}
+
+
+def photometric(path, page):
+    with tifffile.TiffFile(str(path)) as t:
+        return t.pages[page].photometric.name
+
+
+@pytest.mark.parametrize("case", NEGATIVE)
+def test_min_is_white_with_an_extra_sample_is_not_converted(tmp_path, case, capsys):
+    """B2. Diagnose offers it (it is padded); it was converted, and the picture was a negative."""
+    make, page = NEGATIVE[case]
+    src = make(tmp_path / FOLDER)
+    before = md5(src)
+    assert ct._is_real_16bit(src)[2].startswith("padded"), "the fixture must look padded"
+    staging = tmp_path / "st"
+    staging.mkdir()
+    assert ct._process_single_padded(src, staging).status == "samples_not_judged"
+    assert list(staging.iterdir()) == []
+    assert convert(src) == {"converted": 0, "failed": []} and md5(src) == before
+    (line,) = [ln for ln in capsys.readouterr().out.splitlines() if "SKIPPED" in ln]
+    assert line.strip() == (
+        f"SKIPPED: page {page} is gray with 0 = white (MinIsWhite) and an alpha or another extra "
+        f"channel, which ImageMagick writes as a negative -- original preserved"), line
+
+
+@pytest.mark.parametrize("case", NEGATIVE)
+def test_the_backup_of_a_negative_is_kept(tmp_path, case, monkeypatch, capsys):
+    """The pair an older version left: the numbers are all there, their meaning is turned around,
+    and ImageMagick reads both alike. d45cd0c deleted the backup. Restore keeps both too."""
+    make, page = NEGATIVE[case]
+    src = make(tmp_path / FOLDER)
+    before = md5(src)
+    backup = converted_by_dev19(src, monkeypatch)
+    assert exact(backup, src) and (photometric(backup, page), photometric(src, page)) == (
+        "MINISWHITE", "MINISBLACK"), "the fixture must be a negative"
+    match, detail = ct._compare_tiff_metadata(backup, src)
+    assert match is False and f"page {page} is gray with 0 = white" in detail, detail
+    assert purge(monkeypatch, src.parent) is False
+    out = capsys.readouterr().out
+    assert md5(backup) == before, out
+    assert "writes as a negative: compare the two pictures" in out, out
+    copy = md5(src)
+    restore_all(src.parent, monkeypatch)
+    out = capsys.readouterr().out
+    assert md5(src) == copy and md5(backup) == before and "KEPT (" in out, out
+
+
+def test_min_is_white_alone_is_still_converted_and_its_backup_goes(tmp_path, monkeypatch, capsys):
+    """The control: with one sample ImageMagick turns the values around with the tag."""
+    src = white_plain(tmp_path / FOLDER)
+    assert convert(src) == {"converted": 1, "failed": []}, capsys.readouterr().out
+    backup = as_old_tiffs(src)
+    assert photometric(src, 0) == "MINISBLACK"
+    assert np.array_equal(pages_of(backup)[0], (255 - pages_of(src)[0]).astype(np.uint16) * 257)
+    assert purge(monkeypatch, src.parent) is True and not backup.exists()
+
+
+# --- the fix pass: Restore says everything the copy lost (m3) ----------------------------------
+
+@pytest.mark.parametrize("edited", [False, True])
+def test_restore_says_that_the_copy_lost_metadata_too(tmp_path, edited, monkeypatch, capsys):
+    """d45cd0c: `its copy had lost 16-bit data`, and nothing of the tag."""
+    src = real_under_alpha0(tmp_path / FOLDER)
+    before = md5(src)
+    converted_by_dev19(src, monkeypatch)
+    args = ["-IFD0:Software=", *(["-XMP-dc:Title=夏"] if edited else [])]
+    exif_stdin(src, "-q", "-overwrite_original", *args)
+    copy = md5(src)
+    restore_all(src.parent, monkeypatch)
+    out = capsys.readouterr().out
+    if edited:
+        assert "KEPT (its copy lost 16-bit data and metadata (page 0 of this backup" in out, out
+        assert "but was also edited (" in out and md5(src) == copy, out
+    else:
+        assert "OVERWRITE (its copy had lost 16-bit data and metadata): " + NAME in out, out
+        assert md5(src) == before
+
+
+# --- the fix pass: docs/known_issues.md, the negative ------------------------------------------
+
+def test_the_known_issues_commands_find_a_negative_and_turn_it_back(tmp_path, monkeypatch):
+    """The entry's two commands, on what the conversion of dev19 writes and on the ZIP files
+    compress writes (the same numbers, 0 = black). Not listed: gray alone, RGB with an alpha, and a
+    file that still says 0 = white. The second command gives the picture back, every sample."""
+    text = (ROOT / "docs" / "known_issues.md").read_text(encoding="utf-8")
+    entry = text[text.index("### A gray TIFF with 0 = white"):]
+    entry = entry[:entry.index("\n### ")]
+    find = re.search(r'exiftool -r -ext tif -ext tiff -if "([^"]+)" -p', entry).group(1)
+    back = re.search(r"^exiftool (.*) \S+$", entry[entry.index("**What to do:**"):], re.M).group(1)
+    src = white_alpha(tmp_path / "one" / FOLDER)
+    original = pages_of(src)[0]
+    converted_by_dev19(src, monkeypatch)
+    folder = tmp_path / FOLDER
+    folder.mkdir()
+    os.replace(src, folder / "padded.tif")
+    plain = tmp_path / "_plain.tif"
+    for name, page in {
+            "compress alpha.tif": (original, extra(GRAY, "unassalpha")),
+            "compress ir.tif": (original, extra(GRAY, "unspecified")),
+            "compress two.tif": (stretched(eight(3)), GRAY_A_X),
+            "no gray.tif": (stretched(eight(1)), GRAY),
+            "no rgba.tif": (stretched(eight(4)), extra(RGB, "unassalpha")),
+            "no white.tif": (original, extra(WHITE, "unassalpha"))}.items():
+        tifffile.imwrite(plain, page[0], metadata=None, compression="zlib", **page[1])
+        os.replace(plain, folder / name)
+    listed = sorted(exif_stdin(folder, "-r", "-ext", "tif", "-ext", "tiff", "-if", find, "-p",
+                               "$FileName").splitlines())
+    assert listed == sorted(["padded.tif", "compress alpha.tif", "compress ir.tif",
+                             "compress two.tif"]), listed
+    for name in ("padded.tif", "compress alpha.tif"):
+        exif_stdin(folder / name, *back.split())
+        a = pages_of(folder / name)[0]
+        assert photometric(folder / name, 0) == "MINISWHITE"
+        assert np.array_equal(a.astype(np.uint16) * 257 if a.dtype == np.uint8 else a, original)

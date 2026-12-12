@@ -3045,7 +3045,7 @@ def run_undo_old_tiffs(cfg: "ConfigManager") -> bool:
         """(the label of a replacing restore of `src` onto the file `dest`, the (size, write
         time) of the two as judged), or (None, None) after saying why `dest` is kept: the
         purge's gate (_compare_tiff_metadata). Verified -> OVERWRITE; every difference a loss to
-        this backup (_only_losses) -> OVERWRITE (its copy had lost metadata); anything else --
+        this backup (_only_losses) -> OVERWRITE (its copy had lost ...: _what_was_lost); anything else --
         pixels, a value changed, data the backup has not, a loss AND an edit (audit round 44,
         fix pass B-1), a read that failed -- KEPT. A pair that changed while it was compared is
         kept too, and so is one that changes before the rename (_try_move's `judged`)."""
@@ -3063,8 +3063,7 @@ def run_undo_old_tiffs(cfg: "ConfigManager") -> bool:
         if match:
             label: Optional[str] = "OVERWRITE"
         elif _only_losses(detail):
-            label = ("OVERWRITE (its copy had lost 16-bit data)" if _lost_samples(detail)
-                     else "OVERWRITE (its copy had lost metadata)")
+            label = f"OVERWRITE (its copy had lost {_what_was_lost(detail)})"
         else:
             label = None
         if label and (None in before or (_size_and_time(src), _size_and_time(dest)) != before):
@@ -3079,8 +3078,7 @@ def run_undo_old_tiffs(cfg: "ConfigManager") -> bool:
                 # an unreadable half is no edit (audit round 53, round 44's n2)
                 unread = edits[0].startswith(_UNREADABLE)
                 also = "the rest could not be checked" if unread else "was also edited"
-                what = "16-bit data" if _lost_samples(detail) else "metadata"
-                why = (f"its copy lost {what} ({lost[0]}) but {also} "
+                why = (f"its copy lost {_what_was_lost(detail)} ({lost[0]}) but {also} "
                        f"({edits[0]}{more}): compare the two")
                 _say(f"  KEPT ({why}): {dest.name}", "yellow")
             else:
@@ -3395,11 +3393,22 @@ def _page_samples(path, page: int, alpha: str, *reduce: str) -> List[str]:
     return [*tw.magick_input(str(path), page).arguments(), "-alpha", alpha, *reduce]
 
 
+#: The samples a page's colour takes, by the class of _tiff_sample_layout.
+_COLOUR_SAMPLES = {"gray": 1, "rgb": 3, "3": 1, "5": 4, "8": 3, "9": 3, "10": 3}
+
+
+def _has_extra_samples(page: Dict) -> bool:
+    """A _tiff_sample_layout page has another number of samples than its colour: an alpha, an
+    infrared channel, both. Samples against colours, never a fixed count: gray with an alpha and
+    one more has 3, like RGB, and its alpha was never compared (audit round 54, the checker's
+    B1). A colour nobody named here counts as one with extra samples."""
+    return page["spp"] != _COLOUR_SAMPLES.get(page["cls"])
+
+
 def _page_is_compared_twice(page: Dict) -> bool:
-    """A page with more samples than its colour -- a 4th one, or gray and one more: the colour
-    with the alpha off, and the alpha alone. (CMYK too: its K is colour, the second answer is
-    then always "the same".)"""
-    return page["spp"] not in (1, 3)
+    """A page with extra samples: the colour with the alpha off, and the alpha alone (where none
+    of them is an alpha, the second answer is always "the same")."""
+    return _has_extra_samples(page)
 
 
 def _same_page_samples(old_path: Path, new_path: Path, pair: Tuple[int, int], twice: bool,
@@ -3438,6 +3447,10 @@ _FORMAT_NAMES = {"2": "signed-integer", "3": "floating-point", "4": "undefined-f
 _COLOUR_NAMES = {"3": "palette", "8": "CIELab", "9": "ICCLab", "10": "ITULab"}
 
 
+class _WrittenAsNegative(str):
+    """A reason of _unproven_page: not the compare, the write is what is wrong."""
+
+
 def _unproven_page(path: Path, layout: List[Dict]) -> str:
     """"" when the pixel compares above can judge every page of `layout` (_tiff_sample_layout of
     `path`), else the first page they cannot, as "page N holds ...". A closed list, each kind
@@ -3445,7 +3458,10 @@ def _unproven_page(path: Path, layout: List[Dict]) -> str:
     8-bit, or 16-bit gray / RGB / CMYK with any extra samples. Not judged: signed integers (F3:
     magick reads them moved by half the range and calls an int8 copy of an int16 page the same);
     associated alpha that is not opaque (magick divides the colour by it on reading); Lab, YCbCr
-    and any other colour model at 16 bits; any other depth."""
+    and any other colour model at 16 bits; any other depth. Not judged either, at any depth: a
+    MinIsWhite page with an extra sample (the checker's B2). magick writes MinIsWhite as
+    MinIsBlack, and turns the values around only where the page has one sample: with a second one
+    the picture comes out as its negative, and magick reads both files the same."""
     for i, page in enumerate(layout):
         fmt, bits = str(page.get("fmt", "1")), str(page["bits"]).split()
         if fmt != "1":
@@ -3460,11 +3476,16 @@ def _unproven_page(path: Path, layout: List[Dict]) -> str:
     try:
         structure = tw.tiffraw.read_structure(str(path))
         for i, raw in enumerate(structure.pages):
+            if not raw.tags.get(262) or i >= len(layout):
+                continue
+            photometric = tw.tiffraw.numbers(raw.tags[262], structure.byteorder)
             # the layout calls YCbCr "rgb" (magick writes it as RGB): not its own samples
-            photometric = raw.tags.get(262)
-            if (photometric and tw.tiffraw.numbers(photometric, structure.byteorder) == [6]
-                    and i < len(layout) and _is_16bit_page(layout[i])):
+            if photometric == [6] and _is_16bit_page(layout[i]):
                 return f"page {i} holds 16-bit YCbCr samples"
+            if photometric == [0] and _has_extra_samples(layout[i]):
+                return _WrittenAsNegative(
+                    f"page {i} is gray with 0 = white (MinIsWhite) and an alpha or another extra "
+                    f"channel, which ImageMagick writes as a negative")
     except (tw.tiffraw.TiffRawError, OSError):
         pass                    # the metadata gate reads it with tiffraw too, and refuses
     if not tw.associated_alpha_rewritable(str(path), _layout_texts(layout), _work_timeout(30, path)):
@@ -3495,6 +3516,8 @@ def _padded_copy_problems(old_path: Path, new_path: Path, old_layout: List[Dict]
     backup's reduced to 8 bits, the colour under alpha 0 included. The pixel compare before this
     gate sees neither: it weighs colour by alpha, and a regenerated thumbnail page is excused."""
     unproven = _unproven_page(old_path, old_layout)
+    if isinstance(unproven, _WrittenAsNegative):
+        return [_SampleDoubt(f"{unproven}: compare the two pictures")]
     if unproven:
         return [_SampleDoubt(f"{unproven}: nothing here can prove that its 8-bit copy lost nothing")]
     timeout = _work_timeout(COMPARE_TIMEOUT_S, old_path, new_path)
@@ -3608,6 +3631,16 @@ def _lost_samples(detail: str) -> bool:
     """True when a verdict of the gate says the copy lost 16-bit data (_SampleLoss)."""
     return (isinstance(detail, _Mismatch)
             and any(isinstance(s, _SampleLoss) for s in detail.differences))
+
+
+def _what_was_lost(detail: str) -> str:
+    """What a copy lost, for Restore's line: "16-bit data", "metadata" or both (the checker's m3
+    of audit round 54: a lost tag went unsaid next to lost samples)."""
+    if not _lost_samples(detail):
+        return "metadata"
+    assert isinstance(detail, _Mismatch)
+    tags = any(_is_loss(s) and not isinstance(s, _SampleLoss) for s in detail.differences)
+    return "16-bit data and metadata" if tags else "16-bit data"
 
 
 def _only_losses(detail: str) -> bool:
@@ -5011,6 +5044,8 @@ def _padded_outcome(status: str, error: Optional[str]) -> Optional[Tuple[str, st
         # audit round 16: the page markers could not be
         # restored, so the rewrite's metadata is not trustworthy -- degraded, not OK.
         return "    WARN: could not restore per-page SubfileType markers -- original preserved", "yellow"
+    if status == "samples_not_judged" and isinstance(error, _WrittenAsNegative):
+        return f"    SKIPPED: {error} -- original preserved", "yellow"
     if status == "samples_not_judged":
         return (f"    SKIPPED: {error}, and the pixel compare cannot prove that 8 bits would "
                 "hold them -- original preserved", "yellow")

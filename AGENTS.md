@@ -237,7 +237,11 @@ starts it.
   `_compare_samples` compares the colour with the alpha OFF and the alpha alone, on EVERY page, and
   reads both sizes; `_unproven_page` is the closed list of what it can judge (unsigned, 8-bit, or
   16-bit gray/RGB/CMYK; no signed, premultiplied, Lab, YCbCr), measured channel by channel -- a kind
-  is added to it only with that measurement.
+  is added to it only with that measurement. A page is compared twice when its samples are not its
+  colours (`_has_extra_samples`: gray 1, RGB 3, CMYK 4), never by a fixed count: gray + alpha + IR
+  has 3 too. MinIsWhite with ANY extra sample is refused at any depth: magick writes `MinIsBlack`
+  and turns the values around only where the page has one sample (a negative), and reads both alike,
+  so no pixel compare sees it -- `compress` and `copy-exif --compress-zip` still do it.
   **The metadata gate** (audit round 36, owner's decision 45): every rewrite, in every mode, is
   compared with its source by `tw.tiff_metadata_diff` -- tiffraw for every tag of every page,
   ONE exiftool reading (`tw.METADATA_READING` through `tw.metadata_readings`, ONE exiftool

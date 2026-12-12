@@ -180,7 +180,8 @@ Delete OLD_TIFFs uses (option 6), and one of three things happens:
   [known_issues.md](known_issues.md) tells you to fix by restoring) -> `OVERWRITE (its copy had
   lost metadata)`. A keyword you only removed from the copy yourself, with no other change, reads
   the same way: Restore puts it back. An 8-bit copy of a backup with real 16-bit data is one too:
-  `OVERWRITE (its copy had lost 16-bit data)` (since 3.4.0-dev20);
+  `OVERWRITE (its copy had lost 16-bit data)`, or `(... 16-bit data and metadata)` when it lost
+  both (since 3.4.0-dev20);
 - anything else -- pixels that differ (retouched after it was compressed, or another photo),
   keywords, a rating or a caption a catalogue wrote into the copy, a value changed, a file that
   cannot be read or changed while it was compared -> `KEPT (differs from its backup: <reason>)`.
@@ -310,7 +311,8 @@ original sample by sample, on every page, and kept only when they are identical;
 real 16-bit data is skipped with a message naming the page, never rounded down. Since 3.4.0-dev20
 that includes the colour under fully transparent pixels and a preview page of 16 bits, and a file
 whose samples the comparison cannot judge (signed, premultiplied transparency, Lab or YCbCr at 16
-bits) is skipped before anything is written. Diagnose itself looks at the first page only, so it can list a
+bits) is skipped before anything is written. So is a gray file with 0 = white and an alpha or another
+extra channel, which ImageMagick writes as a negative. Diagnose itself looks at the first page only, so it can list a
 file as padded that the conversion then refuses. What earlier versions changed:
 [known_issues.md](known_issues.md).
 Each converted file gets one new `xmpMM:History` entry (`Action=converted`,

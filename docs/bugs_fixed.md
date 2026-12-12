@@ -24,16 +24,30 @@ alpha 0 (the compare weighs colour by alpha), any page but the first (a REDUCEDI
 let through by `_tiff_extra_pages_are_thumbnails` and was never looked at), and a signed sample (magick
 reads int16 moved by half the range, and calls the int8 copy of an int16 page the same). All three
 landed with `pixel-identical` in the History. The original went to `OLD_PADDED\`.
-- **Fix:** every page pair is compared; a page with more samples than its colour twice, the colour with
+- **Fix:** every page pair is compared; a page with more samples than its colour (gray 1, RGB 3, CMYK 4:
+  `_has_extra_samples`) twice, the colour with
   the alpha off (an infrared channel counts there) and the alpha alone (`_same_page_samples`,
   `_compare_samples`). The sizes of the two images come from the same command, and the figure decides,
   never the exit code. The images are read through `tw.magick_input`: no `[n]` after a name, no alias.
 - **Measured:** one sample moved by 1 of 65,535, channel by channel, under alpha 0 and elsewhere, in
-  gray, RGB and CMYK with no, one and two extra samples: all seen. Premultiplied alpha and Lab cannot be
+  gray, RGB and CMYK with no, one and two extra samples: all seen (twelve layouts, in the tests). Until the
+  fix pass this was not true of gray with two: the code took a page of 3 samples for RGB and never
+  compared its alpha (the checker's B1; 59,400 of 60,000 samples of a real 16-bit alpha rounded, a file dev19 refused). Premultiplied alpha and Lab cannot be
   judged that way (the round trip of a padded page is not 0), YCbCr is decoded to another representation.
   `_unproven_page` is the closed list of what can be judged; anything else is refused before a write
   (`samples_not_judged`), and a file without a 16-bit page too (`not_16bit`: a stale verdict;
   dev19 rewrote an 8-bit file, and cut a uint32 one to 8 bits).
+
+### HIGH - a MinIsWhite gray page with an extra sample came out as a negative (the checker's B2)
+**Issue:** ImageMagick writes a MinIsWhite page as MinIsBlack. With one sample it turns the values around
+too; with an alpha, an infrared or any other extra sample it keeps them, and the picture is a negative.
+It reads both files the same, so no compare sees it, and Delete OLD_TIFFs let the original go. Every
+version before did it. No sample is lost: the tag back to 0 gives the picture back.
+- **Fix:** `_unproven_page` refuses such a page, at any depth and on any page, before a write
+  (`SKIPPED: page 0 is gray with 0 = white ... which ImageMagick writes as a negative`); the purge and
+  Restore, which ask the same list, keep both files of a pair an older version left. MinIsWhite with one sample
+  converts as before. `compress` and `copy-exif --compress-zip` have the same fault, at 8 and 16 bits: not
+  fixed here, known_issues.md says how to find the files.
 
 ### HIGH - Delete OLD_TIFFs deleted the 16-bit original of such a copy
 **Issue:** `_is_padded_copy` took "the pixels are identical and the depth went 16 -> 8" for the proof that
@@ -45,7 +59,8 @@ itself; the pair it saw is a 16-bit backup of mode 0/9 in `OLD_TIFFs\` whose cop
   page of the copy with the backup's reduced to 8 bits. Verdict `REAL_16BIT (...)`: kept, with the reason.
 - **Restore with Overwrite** reads the same verdict. A copy that only lost the low bits is a loss
   (`_SampleLoss`, a `tw.Lost`), so the original goes back over it, as known_issues.md advises; a copy that is not the
-  backup reduced to 8 bits was edited (`_SampleDoubt`): both kept.
+  backup reduced to 8 bits was edited (`_SampleDoubt`): both kept. The line names everything the copy lost
+  (`its copy had lost 16-bit data and metadata`; the fix pass, m3).
 - **Files:** `tiff_workflow/wizard.py`.
 
 ### MEDIUM - a good photo was called "possibly corrupted" (round 53's r1)
