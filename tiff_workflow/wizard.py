@@ -3063,7 +3063,8 @@ def run_undo_old_tiffs(cfg: "ConfigManager") -> bool:
         if match:
             label: Optional[str] = "OVERWRITE"
         elif _only_losses(detail):
-            label = "OVERWRITE (its copy had lost metadata)"
+            label = ("OVERWRITE (its copy had lost 16-bit data)" if _lost_samples(detail)
+                     else "OVERWRITE (its copy had lost metadata)")
         else:
             label = None
         if label and (None in before or (_size_and_time(src), _size_and_time(dest)) != before):
@@ -3078,7 +3079,8 @@ def run_undo_old_tiffs(cfg: "ConfigManager") -> bool:
                 # an unreadable half is no edit (audit round 53, round 44's n2)
                 unread = edits[0].startswith(_UNREADABLE)
                 also = "the rest could not be checked" if unread else "was also edited"
-                why = (f"its copy lost metadata ({lost[0]}) but {also} "
+                what = "16-bit data" if _lost_samples(detail) else "metadata"
+                why = (f"its copy lost {what} ({lost[0]}) but {also} "
                        f"({edits[0]}{more}): compare the two")
                 _say(f"  KEPT ({why}): {dest.name}", "yellow")
             else:
@@ -3361,6 +3363,164 @@ def _pages_identical(old_path: Path, new_path: Path, pairs) -> tuple[bool, str]:
     return True, ""
 
 
+def _compare_samples(first: List[str], second: List[str], timeout: float) -> Optional[bool]:
+    """True when two images ImageMagick reads hold the same samples and have the same size, False
+    when they do not, None when it cannot say. `first` and `second` are the arguments that read
+    them (_page_samples) -- one page, its alpha switched off or alone: with the alpha on, magick
+    weighs the colour by it, and a colour under alpha 0 counts for nothing (audit round 54, F1).
+    The sizes are read in the same command, from the images compared: -compare repeats the edge of
+    the smaller one and calls a cut of a flat border the same. It exits 0 also when the images
+    differ, so the figure decides; anything but the two sizes and one number is None."""
+    r = _run_captured(
+        ["magick", "-quiet", "(", *first, ")", "(", *second, ")", "-format", "%w %h\n",
+         "-write", "info:", "-metric", "RMSE", "-compare", "-format", "%[distortion]\n", "info:"],
+        timeout, text=True)
+    lines = [ln.strip() for ln in (r.stdout or "").splitlines() if ln.strip()]
+    if r.returncode != 0 or len(lines) != 3:
+        return None
+    if not all(re.fullmatch(r"\d+ \d+", ln) for ln in lines[:2]):
+        return None
+    if lines[0] != lines[1]:
+        return False
+    if not re.fullmatch(r"\d+(?:\.\d+)?(?:[eE][+-]?\d+)?", lines[2]):
+        return None             # "nan" is no figure either
+    return float(lines[2]) == 0.0
+
+
+def _page_samples(path, page: int, alpha: str, *reduce: str) -> List[str]:
+    """The arguments that read page `page` of `path` -- that file and no other (tw.magick_input:
+    no `[n]` after a name with [ ], no alias) -- with its `alpha` "off" (every colour as it is
+    stored, an infrared channel included) or "extract" (the alpha channel alone). Raises
+    tw.ToolError where magick cannot open the name."""
+    return [*tw.magick_input(str(path), page).arguments(), "-alpha", alpha, *reduce]
+
+
+def _page_is_compared_twice(page: Dict) -> bool:
+    """A page with more samples than its colour -- a 4th one, or gray and one more: the colour
+    with the alpha off, and the alpha alone. (CMYK too: its K is colour, the second answer is
+    then always "the same".)"""
+    return page["spp"] not in (1, 3)
+
+
+def _same_page_samples(old_path: Path, new_path: Path, pair: Tuple[int, int], twice: bool,
+                       timeout: float, reduced: bool = False) -> Optional[bool]:
+    """_compare_samples of one page pair, EVERY sample of it: True / False / None. `reduced`: the
+    old page reduced to 8 bits first, as the padded conversion writes it."""
+    depth = ("-depth", "8") if reduced else ()
+    for alpha in ("off", "extract") if twice else ("off",):
+        same = _compare_samples(_page_samples(old_path, pair[0], alpha, *depth),
+                                _page_samples(new_path, pair[1], alpha), timeout)
+        if not same:
+            return same
+    return True
+
+
+def _page_is_padded(path: Path, page: int, twice: bool, timeout: float) -> Optional[bool]:
+    """True when every sample of a 16-bit page is an 8-bit value stretched to 16 bits: the page
+    against itself reduced to 8 bits and brought back, which leaves the multiples of 257 alone
+    (all 65,536 values measured). False when one is not, None when magick cannot say. Only for a
+    page _unproven_page accepts."""
+    for alpha in ("off", "extract") if twice else ("off",):
+        same = _compare_samples(_page_samples(path, page, alpha),
+                                ["+clone", "-depth", "8", "-depth", "16"], timeout)
+        if not same:
+            return same
+    return True
+
+
+def _is_16bit_page(page: Dict) -> bool:
+    """Every sample of a _tiff_sample_layout page has 16 bits."""
+    return set(str(page["bits"]).split()) == {"16"}
+
+
+_FORMAT_NAMES = {"2": "signed-integer", "3": "floating-point", "4": "undefined-format",
+                 "5": "complex", "6": "complex"}
+_COLOUR_NAMES = {"3": "palette", "8": "CIELab", "9": "ICCLab", "10": "ITULab"}
+
+
+def _unproven_page(path: Path, layout: List[Dict]) -> str:
+    """"" when the pixel compares above can judge every page of `layout` (_tiff_sample_layout of
+    `path`), else the first page they cannot, as "page N holds ...". A closed list, each kind
+    measured in audit round 54 with one sample moved by 1, channel by channel: unsigned samples,
+    8-bit, or 16-bit gray / RGB / CMYK with any extra samples. Not judged: signed integers (F3:
+    magick reads them moved by half the range and calls an int8 copy of an int16 page the same);
+    associated alpha that is not opaque (magick divides the colour by it on reading); Lab, YCbCr
+    and any other colour model at 16 bits; any other depth."""
+    for i, page in enumerate(layout):
+        fmt, bits = str(page.get("fmt", "1")), str(page["bits"]).split()
+        if fmt != "1":
+            name = _FORMAT_NAMES.get(fmt, f"SampleFormat {fmt}")
+            return f"page {i} holds {name} samples"
+        if set(bits) == {"8"}:
+            continue
+        if not _is_16bit_page(page):
+            return f"page {i} holds {'/'.join(dict.fromkeys(bits))}-bit samples"
+        if page["cls"] not in ("gray", "rgb", "5"):
+            return f"page {i} holds 16-bit {_COLOUR_NAMES.get(page['cls'], 'Photometric ' + page['cls'])} samples"
+    try:
+        structure = tw.tiffraw.read_structure(str(path))
+        for i, raw in enumerate(structure.pages):
+            # the layout calls YCbCr "rgb" (magick writes it as RGB): not its own samples
+            photometric = raw.tags.get(262)
+            if (photometric and tw.tiffraw.numbers(photometric, structure.byteorder) == [6]
+                    and i < len(layout) and _is_16bit_page(layout[i])):
+                return f"page {i} holds 16-bit YCbCr samples"
+    except (tw.tiffraw.TiffRawError, OSError):
+        pass                    # the metadata gate reads it with tiffraw too, and refuses
+    if not tw.associated_alpha_rewritable(str(path), _layout_texts(layout), _work_timeout(30, path)):
+        return "a page holds associated (premultiplied) alpha that is not opaque"
+    return ""
+
+
+#: The verdict of a pair whose 16-bit backup was replaced by an 8-bit copy and is not proven
+#: padded (audit round 54, F1-F3).
+_REAL_16BIT = "REAL_16BIT"
+
+
+class _SampleLoss(tw.Lost):
+    """A sentence of the purge gate: 16-bit data the 8-bit copy lost. A loss like a lost tag --
+    Restore with Overwrite puts the backup back over such a copy."""
+
+
+class _SampleDoubt(str):
+    """A sentence of the purge gate about samples that is no loss: they could not be judged, or
+    the copy is not this backup reduced to 8 bits (edited). Both files are kept."""
+
+
+def _padded_copy_problems(old_path: Path, new_path: Path, old_layout: List[Dict],
+                          pairs) -> List[str]:
+    """Why the backup `old_path` of an 8-bit copy must be kept, [] = every sample of it is in the
+    copy (audit round 54): every 16-bit page of the BACKUP -- a thumbnail page too -- is proven
+    padded from its own samples (_page_is_padded), and every compared page of the copy is the
+    backup's reduced to 8 bits, the colour under alpha 0 included. The pixel compare before this
+    gate sees neither: it weighs colour by alpha, and a regenerated thumbnail page is excused."""
+    unproven = _unproven_page(old_path, old_layout)
+    if unproven:
+        return [_SampleDoubt(f"{unproven}: nothing here can prove that its 8-bit copy lost nothing")]
+    timeout = _work_timeout(COMPARE_TIMEOUT_S, old_path, new_path)
+    out: List[str] = []
+    try:
+        for i, page in enumerate(old_layout):
+            if not _is_16bit_page(page):
+                continue
+            padded = _page_is_padded(old_path, i, _page_is_compared_twice(page), timeout)
+            if padded is None:
+                out.append(_SampleDoubt(f"page {i} could not be checked"))
+            elif not padded:
+                out.append(_SampleLoss(f"page {i} of this backup holds real 16-bit data, and the "
+                                       f"8-bit copy only a rounding of it"))
+        for sp, dp in pairs:
+            same = _same_page_samples(old_path, new_path, (sp, dp),
+                                      _page_is_compared_twice(old_layout[sp]), timeout, reduced=True)
+            if not same:
+                out.append(_SampleDoubt(f"page {sp} " + (
+                    "of the copy could not be checked" if same is None else
+                    "of the copy is not this backup reduced to 8 bits (edited?)")))
+    except Exception as e:      # a refusal, never a pass
+        out.append(_SampleDoubt(f"the samples could not be checked ({tw.one_line(str(e))[:200]})"))
+    return out
+
+
 #: The verdict of a pair whose tags differ (audit round 40): _purge_verdict adds _KEEP_IT to it.
 _METADATA_MISMATCH = "METADATA_MISMATCH"
 #: The verdict of a pair whose BACKUP's Deflate strips do not inflate (audit round 45, D-3).
@@ -3382,6 +3542,10 @@ _KEEP_IT = ("its copy lost metadata this backup holds: keep the backup "
 #: backup has not: edited after it was written, not a bug of an old version (checker M-4).
 _DIFFERS = ("its copy differs from this backup without having lost anything to it (edited "
             "after it was written?): the backup is kept -- compare the two")
+#: A backup with real 16-bit data whose copy has 8 bits (audit round 54, F1-F3): _purge_verdict.
+_KEEP_16BIT = ("the copy was converted to 8 bits and is not this photo in full: keep the backup "
+               "(docs/known_issues.md)")
+_KEEP_UNPROVEN = "the copy has 8 bits: the backup is kept -- compare the two"
 #: What a thumbnail page holds that is no one's data is tw.THUMBNAIL_PAGE_OWN (checker M-1;
 #: moved to the common module in audit round 45): a removed thumbnail page that holds anything
 #: else is a loss.
@@ -3420,11 +3584,17 @@ _UNREADABLE = ("the tags cannot be read", "the metadata cannot be read")
 def _metadata_refusal(diff: List[str]) -> str:
     """The verdict of a metadata gate that found `diff`: METADATA_UNREADABLE when a reader
     could not read, else METADATA_MISMATCH (<first difference>; +N more), a loss first -- a
-    _Mismatch, which carries the list."""
+    _Mismatch, which carries the list; REAL_16BIT when a difference is one of the samples of a
+    16-bit backup with an 8-bit copy (_padded_copy_problems)."""
     if diff[0].startswith(_UNREADABLE):
         return f"METADATA_UNREADABLE ({diff[0]}) -- refusing purge"
-    diff = sorted(diff, key=lambda s: not _is_loss(s))
+    # what the samples lost is said before any tag (audit round 54)
+    diff = sorted(diff, key=lambda s: (not _is_loss(s),
+                                       not isinstance(s, (_SampleLoss, _SampleDoubt))))
+    samples = [s for s in diff if isinstance(s, (_SampleLoss, _SampleDoubt))]
     more = f"; +{len(diff) - 1} more" if len(diff) > 1 else ""
+    if samples:
+        return _Mismatch(f"{_REAL_16BIT} ({samples[0]}{more})", diff)
     return _Mismatch(f"{_METADATA_MISMATCH} ({diff[0]}{more})", diff)
 
 
@@ -3432,6 +3602,12 @@ def _lost_something(detail: str) -> bool:
     """True when a verdict of the gate (_metadata_refusal) holds a loss -- the purge's
     "keep the backup (docs/known_issues.md)"."""
     return isinstance(detail, _Mismatch) and any(map(_is_loss, detail.differences))
+
+
+def _lost_samples(detail: str) -> bool:
+    """True when a verdict of the gate says the copy lost 16-bit data (_SampleLoss)."""
+    return (isinstance(detail, _Mismatch)
+            and any(isinstance(s, _SampleLoss) for s in detail.differences))
 
 
 def _only_losses(detail: str) -> bool:
@@ -3509,9 +3685,10 @@ def _removed_thumbnail_losses(old_path: Path, pages,
 def _is_padded_copy(old_layout: List[Dict], new_layout: List[Dict], pairs) -> bool:
     """True when, on the compared pages, `new` differs from `old` only by the depth the padded
     conversion changes: every page whose BitsPerSample differs goes from 16 to 8 bits per
-    sample, and at least one does. The caller has already proven the pixels identical (magick
-    scales both to its own quantum, so only padded 16-bit values equal an 8-bit page) and the
-    rest of the layout the same. Only such a pair is judged with tw.PADDED_MAY_CHANGE."""
+    sample, and at least one does. The depth alone: that the 16-bit values ARE padded is proven by
+    _padded_copy_problems (until audit round 54 the pixel compare was taken for that proof; it does
+    not see the colour under alpha 0, a thumbnail page or a signed sample). Only such a pair is
+    judged with tw.PADDED_MAY_CHANGE."""
     changed = False
     for sp, dp in pairs:
         a, b = str(old_layout[sp]["bits"]).split(), str(new_layout[dp]["bits"]).split()
@@ -3529,7 +3706,9 @@ def _metadata_gate(old_path: Path, new_path: Path, pairs, thumb_page: bool) -> T
     tw.tiff_metadata_diff -- the gate every rewrite of the backends and the padded conversion
     passes (every tag of every page by value, XMP/IPTC/EXIF/GPS/Interop/Photoshop/maker notes),
     with `thumb_page` when a thumbnail page was added, removed or regenerated (page 0 alone),
-    and tw.PADDED_MAY_CHANGE for a padded copy (_is_padded_copy). No other list. A difference
+    and tw.PADDED_MAY_CHANGE for a padded copy (_is_padded_copy). No other list. A copy that
+    went from 16 to 8 bits passes only with the proof that the backup's own samples are all
+    padded (_padded_copy_problems; audit round 54). A difference
     or a file either reader cannot read refuses (fail closed). (ok, "" or a note for the
     verdict | the refusal)."""
     old_layout = _tiff_sample_layout(old_path)
@@ -3565,6 +3744,8 @@ def _metadata_gate(old_path: Path, new_path: Path, pairs, thumb_page: bool) -> T
             diff += _copy_additions(old_path, new_path, pairs, timeout)
         except Exception as e:  # a refusal, never a pass -- and never a loss
             diff.append(f"the metadata cannot be read ({tw.one_line(str(e))[:200]})")
+    if padded:
+        diff = _padded_copy_problems(old_path, new_path, old_layout, pairs) + diff
     if diff:
         return False, _metadata_refusal(diff)
     return True, ", padded 16 -> 8-bit" if padded else ""
@@ -4392,6 +4573,12 @@ def _tiff_sample_layout(path) -> Optional[List[Dict]]:
     return out
 
 
+def _layout_texts(layout: List[Dict]) -> List[str]:
+    """A _tiff_sample_layout as the common module writes one (tw.tiff_sample_layout)."""
+    return [f"{p['cls']}/{p['spp']}/{','.join(str(p['bits']).split())}/{p.get('fmt', '1')}/"
+            f"{','.join(p['alpha'])}" for p in layout]
+
+
 def _magick_keep_type_args(layout: Optional[List[Dict]]) -> List[str]:
     """The magick write options that stop the TIFF writer from changing the sample layout.
 
@@ -4406,9 +4593,7 @@ def _magick_keep_type_args(layout: Optional[List[Dict]]) -> List[str]:
     """
     if not layout:
         return []
-    return tw.magick_keep_type_args(
-        [f"{p['cls']}/{p['spp']}/{','.join(str(p['bits']).split())}/{p.get('fmt', '1')}/"
-         f"{','.join(p['alpha'])}" for p in layout])
+    return tw.magick_keep_type_args(_layout_texts(layout))
 
 
 def _sample_layout_diff(src: Optional[List[Dict]], dst: Optional[List[Dict]],
@@ -4441,26 +4626,25 @@ def _sample_layout_diff(src: Optional[List[Dict]], dst: Optional[List[Dict]],
 _PADDED_HISTORY = "convert_tiff: 16-bit padded -> 8-bit ZIP (pixel-identical)"
 
 
-@_scoped_magick_aliases
-def _padded_pixels_status(orig: Path, new8: Path) -> Optional[str]:
-    """None when page [0] of the 8-bit rewrite is pixel-identical to the original's;
-    "pixel_mismatch" when it differs (the original is real 16-bit); "pixel_compare_failed"
-    when the comparison cannot say. Fail closed: only a parsed 0 with exit 0 passes."""
-    try:
-        r = _run_captured(
-            ["magick", "compare", "-metric", "AE", f"{_magick_spec(orig)}[0]",
-             f"{_magick_spec(new8)}[0]", "null:"],
-            _work_timeout(COMPARE_TIMEOUT_S, orig), text=True
-        )
-    except Exception:
-        return "pixel_compare_failed"
-    out = _strip_magick_noise((r.stderr or "") + (r.stdout or "")).strip()
-    m = re.match(r"([\d.]+(?:[eE][+-]?\d+)?)", out)
-    if r.returncode == 1 or (m and r.returncode == 0 and float(m.group(1)) != 0.0):
-        return "pixel_mismatch"
-    if r.returncode != 0 or not m:
-        return "pixel_compare_failed"
-    return None
+def _padded_pixels_status(orig: Path, new8: Path, layout: List[Dict]
+                          ) -> Optional[Tuple[str, str]]:
+    """None when EVERY page of the 8-bit rewrite holds exactly the samples of the original's
+    (`layout`: the original's pages); ("pixel_mismatch", "page N") when one differs -- that page
+    holds real 16-bit data; ("pixel_compare_failed", "page N") when the comparison cannot say.
+    Fail closed: only a parsed 0 between two pages of one size passes.
+
+    Audit round 54 (F1, F2): until 3.4.0-dev19 page 0 alone was compared, with its alpha on. A
+    16-bit preview page was rounded to 8 bits, and so was the colour under alpha 0, and the file
+    landed as "pixel-identical"."""
+    timeout = _work_timeout(COMPARE_TIMEOUT_S, orig, new8)
+    for i, page in enumerate(layout):
+        try:
+            same = _same_page_samples(orig, new8, (i, i), _page_is_compared_twice(page), timeout)
+        except Exception:
+            same = None
+        if not same:
+            return "pixel_compare_failed" if same is None else "pixel_mismatch", f"page {i}"
+    return None if layout else ("pixel_compare_failed", "no page")
 
 
 @dataclass(frozen=True)
@@ -4522,6 +4706,13 @@ def _process_single_padded(tiff_path, staging) -> PaddedResult:
         return res("source_damaged", str(e))
     except (tw.tiffraw.TiffRawError, OSError):
         pass                    # a structure tiffraw does not read: no verdict (as compress)
+    # audit round 54 (F3): a page whose samples the pixel gate below cannot judge is refused
+    # before anything is written -- signed integers passed it and came out as int8, moved
+    unproven = _unproven_page(tiff_path, src_layout)
+    if unproven:
+        return res("samples_not_judged", unproven)
+    if not any(_is_16bit_page(p) for p in src_layout):
+        return res("not_16bit")     # an old verdict: the file is not what was diagnosed
     type_args = _magick_keep_type_args(src_layout)
 
     try:
@@ -4649,11 +4840,11 @@ def _process_single_padded(tiff_path, staging) -> PaddedResult:
             # The 8-bit rewrite must hold exactly the pixels of the original. Nothing above
             # looks at pixels: the verdict that called the file "padded" may be a cached one
             # (DIAGNOSE_CACHE), and a file that is really 16-bit must never be replaced by
-            # its 8-bit rounding. -metric AE counts differing pixels; 0 with exit 0 passes,
-            # anything else (different, timeout, unparseable) refuses.
-            status = _padded_pixels_status(tiff_path, tmp8)
-            if status is not None:
-                return res(status)
+            # its 8-bit rounding. Every page, every sample (audit round 54).
+            pixels = _padded_pixels_status(tiff_path, tmp8, src_layout)
+            if pixels is not None:
+                status = pixels[0]
+                return res(*pixels)
         except Exception as e:
             status = "integrity_error"
             return res(status, str(e))
@@ -4808,9 +4999,15 @@ def _padded_outcome(status: str, error: Optional[str]) -> Optional[Tuple[str, st
         # audit round 16: the page markers could not be
         # restored, so the rewrite's metadata is not trustworthy -- degraded, not OK.
         return "    WARN: could not restore per-page SubfileType markers -- original preserved", "yellow"
+    if status == "samples_not_judged":
+        return (f"    SKIPPED: {error}, and the pixel compare cannot prove that 8 bits would "
+                "hold them -- original preserved", "yellow")
+    if status == "not_16bit":
+        return ("    SKIPPED: no page holds 16-bit samples, nothing to convert -- original "
+                "preserved", "yellow")
     if status == "pixel_mismatch":
-        return ("    SKIPPED: the 8-bit version is not pixel-identical -- this file holds "
-                "real 16-bit data; original preserved", "yellow")
+        return (f"    SKIPPED: the 8-bit version is not pixel-identical -- {error or 'this file'} "
+                "holds real 16-bit data; original preserved", "yellow")
     # audit round 39: the metadata gate (compress's ERROR (metadata not carried ...)) and the
     # tags nothing can carry (compress's SKIP (private tags ... would be lost))
     if status == "metadata_not_carried":
@@ -4821,7 +5018,7 @@ def _padded_outcome(status: str, error: Optional[str]) -> Optional[Tuple[str, st
     if status in ("integrity_error", "dimension_mismatch",
                   "dimension_unreadable", "page_count_mismatch",
                   "pixel_compare_failed", "layout_unreadable", "layout_changed"):
-        return f"    FAILED: {status}", "red"
+        return f"    FAILED: {status}" + (f": {error}" if error else ""), "red"
     return None
 
 
@@ -5059,6 +5256,8 @@ def _purge_verdict(item) -> Optional[Tuple[Path, Path, str]]:
     if not match:
         if detail.startswith(_METADATA_MISMATCH):
             detail = f"{detail} -- {_KEEP_IT if _lost_something(detail) else _DIFFERS}"
+        elif detail.startswith(_REAL_16BIT):
+            detail = f"{detail} -- {_KEEP_16BIT if _lost_samples(detail) else _KEEP_UNPROVEN}"
         return (old_file, new_file, detail)
     return None
 
@@ -5142,6 +5341,12 @@ def _purge_report(folder: Path, old_dirs: list, items: list, orphans: list, mism
                  f"wrote copies that lost tags (and compress 3.4.0-dev2 to dev4 a camera's maker "
                  f"note): such a backup is the only full copy of them. Keep it -- "
                  f"docs/known_issues.md says how to find those files and what to do.", "red")
+        real = sum(1 for m in mismatches if m[2].endswith(_KEEP_16BIT))
+        if real:
+            _say(f"\n{real} backup(s) hold real 16-bit data, and the file in the parent folder is "
+                 f"an 8-bit copy of them: the padded conversion before 3.4.0-dev20 took a file for "
+                 f"padded without looking at every page, nor under transparent pixels. Keep the "
+                 f"backup: it is the only full copy -- docs/known_issues.md says what to do.", "red")
         if differ:
             # checker M-4 of round 40: an edited copy is not the bug of an old version.
             _say(f"\n{differ} backup(s) differ from their copy in the parent folder without "

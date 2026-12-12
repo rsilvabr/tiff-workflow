@@ -10,6 +10,20 @@ the [GitHub Releases page](https://github.com/rsilvabr/tiff-workflow/releases).
 
 ---
 
+## v3.4.0-dev20
+
+Development version, not published (tag only). Audit round 54: the padded conversion refuses every file it would change for real.
+
+- **Diagnose's conversion of padded 16-bit files to 8 bits compares every page, and every sample of it.** It compared the visible colour of the first page: real 16-bit colour under fully transparent pixels, and a real 16-bit preview page behind a padded photo, were rounded to 8 bits while the file's history said `pixel-identical`. Such a file is now refused and stays as it is: `SKIPPED: ... page 1 holds real 16-bit data`. Which files an earlier version changed, and what to do: [known_issues.md](known_issues.md)
+- **Files that ImageMagick's compare cannot judge are refused before anything is written**: signed 16-bit samples (they were converted, and every value moved), transparency stored multiplied into the colour, Lab and YCbCr at 16 bits, 1-bit and 32-bit pages. A file with no 16-bit page (an old Diagnose verdict) is left alone
+- **Delete OLD_TIFFs lets the 16-bit original of an 8-bit copy go only when every page of the original itself is proven padded**, a preview page included. It kept none of the files above: `MISMATCH ... REAL_16BIT (page 0 of this backup holds real 16-bit data ...)` says so now
+- Restore OLD_TIFFs with Overwrite puts the original back over such a copy: `OVERWRITE (its copy had lost 16-bit data)`. A copy that was also edited is kept, as before
+- Files that are padded are converted exactly as before, with transparency, an infrared channel, CMYK and a thumbnail page too
+
+Not changed yet: Diagnose still looks at the first page only, so it can list such a file as padded; the conversion then refuses it.
+
+---
+
 ## v3.4.0-dev19
 
 Development version, not published (tag only). Audit round 53: no backend reads another photo than the one it was given.

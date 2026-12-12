@@ -12,6 +12,42 @@ This document tracks critical and significant bug fixes applied to the TIFF Work
 > that way now. Rounds 8-14 shipped after v2.2 and make up **v2.3**. Rounds 15-16 make up **v2.4**,
 > rounds 17-22 **v2.5**.
 
+## v3.4.0-dev20 - Audit round 54: the padded conversion proves every sample
+
+The first of the three rounds of `261212_padded_detection_design.md` (its findings F1-F3; detection
+is round 55, the conversion's order and staging round 56). Tests: `tests/test_audit_round54.py`.
+
+### HIGH - the padded conversion rounded real 16-bit data to 8 bits (F1, F2, F3)
+**Issue:** `_padded_pixels_status`, the gate that lets the 8-bit file replace the photo, ran one
+`magick compare -metric AE` on page 0 with its alpha on. Three things it cannot see: the colour under
+alpha 0 (the compare weighs colour by alpha), any page but the first (a REDUCEDIMAGE page of 16 bits is
+let through by `_tiff_extra_pages_are_thumbnails` and was never looked at), and a signed sample (magick
+reads int16 moved by half the range, and calls the int8 copy of an int16 page the same). All three
+landed with `pixel-identical` in the History. The original went to `OLD_PADDED\`.
+- **Fix:** every page pair is compared; a page with more samples than its colour twice, the colour with
+  the alpha off (an infrared channel counts there) and the alpha alone (`_same_page_samples`,
+  `_compare_samples`). The sizes of the two images come from the same command, and the figure decides,
+  never the exit code. The images are read through `tw.magick_input`: no `[n]` after a name, no alias.
+- **Measured:** one sample moved by 1 of 65,535, channel by channel, under alpha 0 and elsewhere, in
+  gray, RGB and CMYK with no, one and two extra samples: all seen. Premultiplied alpha and Lab cannot be
+  judged that way (the round trip of a padded page is not 0), YCbCr is decoded to another representation.
+  `_unproven_page` is the closed list of what can be judged; anything else is refused before a write
+  (`samples_not_judged`), and a file without a 16-bit page too (`not_16bit`: a stale verdict;
+  dev19 rewrote an 8-bit file, and cut a uint32 one to 8 bits).
+
+### HIGH - Delete OLD_TIFFs deleted the 16-bit original of such a copy
+**Issue:** `_is_padded_copy` took "the pixels are identical and the depth went 16 -> 8" for the proof that
+the 16-bit values are padded, and the pixels had been compared the same way. With a preview page rounded,
+the pair went through the thumbnail rule, which compares page 0 alone. The purge never opens `OLD_PADDED\`
+itself; the pair it saw is a 16-bit backup of mode 0/9 in `OLD_TIFFs\` whose copy was converted later.
+- **Fix:** `_padded_copy_problems`, in the metadata gate, so every way to "IDENTICAL" passes it: each 16-bit page
+  of the BACKUP, a thumbnail page too, is compared with itself reduced to 8 bits and brought back, and each
+  page of the copy with the backup's reduced to 8 bits. Verdict `REAL_16BIT (...)`: kept, with the reason.
+- **Restore with Overwrite** reads the same verdict. A copy that only lost the low bits is a loss
+  (`_SampleLoss`, a `tw.Lost`), so the original goes back over it, as known_issues.md advises; a copy that is not the
+  backup reduced to 8 bits was edited (`_SampleDoubt`): both kept.
+- **Files:** `tiff_workflow/wizard.py`.
+
 ## v3.4.0-dev19 - Audit round 53: the wrong photo read, and the leftovers of rounds 41 to 52
 
 The last of the rounds planned in `261211_Fable_plan_audit-fixes.md` before the padded ones: round

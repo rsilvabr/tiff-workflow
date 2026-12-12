@@ -566,7 +566,7 @@ class TestAuditRound39PaddedGates:
         monkeypatch.setattr(ct, "_run_captured", run_captured)
         monkeypatch.setattr(ct, "_tiff_dimensions", lambda p: (64, 48))
         monkeypatch.setattr(ct, "_tiff_page_count", lambda p: 1)
-        monkeypatch.setattr(ct, "_padded_pixels_status", lambda a, b: events.append("pixels"))
+        monkeypatch.setattr(ct, "_padded_pixels_status", lambda *a: events.append("pixels"))
         monkeypatch.setattr(ct, "_land_padded_conversion", land)
         seen = {}
 

@@ -1,0 +1,569 @@
+"""Audit round 54 (3.4.0-dev20): the padded conversion (16-bit padded -> 8-bit) refuses every file
+it would change for real, and Delete OLD_TIFFs keeps the backup of one an earlier version changed.
+
+Until 3.4.0-dev19 the last gate compared page 0 alone, with its alpha on (findings F1-F3 of the
+padded design):
+- F1: a colour under alpha 0 counts for nothing in ImageMagick's compare: real 16-bit colour there
+  was rounded to 8 bits, the file landed as "pixel-identical", and the purge let its backup go;
+- F2: a REDUCEDIMAGE page of 16 bits was rounded and nothing looked at it;
+- F3: a signed 16-bit page came out as signed 8-bit, its values moved.
+
+Now every page is compared, the colour with the alpha off and the alpha alone; a sample format the
+compare cannot judge is refused before anything is written; and the purge asks the BACKUP's own
+samples. The controls (files that ARE padded, in every layout) still convert, sample-exact, and
+their backups still go. r1 and r2 of round 53 (a photo that cannot be opened is not "corrupted";
+the path as it is written is measured too) are at the end.
+
+Real ImageMagick and exiftool. Every fixture is in `190815_Film_伊豆沼_夏 [FINAL] 50%`, named
+`a [1] 50%off.tif`, with the file that name matches as a pattern next to it, built under a plain
+name and renamed, and read back with tifffile."""
+
+import hashlib
+import os
+import re
+import shutil
+import subprocess
+import sys
+import zlib
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import tifffile
+
+ROOT = Path(__file__).resolve().parent.parent
+TESTS = Path(__file__).resolve().parent
+for p in (ROOT, TESTS):
+    if str(p) not in sys.path:
+        sys.path.insert(0, str(p))
+
+from backends import allow_read, backend_cmd, deny_open  # noqa: E402,F401
+
+from tiff_workflow import common as tw  # noqa: E402
+from tiff_workflow import wizard as ct  # noqa: E402
+
+TOOLS = shutil.which("magick") is not None and shutil.which("exiftool") is not None
+pytestmark = pytest.mark.skipif(not TOOLS, reason="ImageMagick and exiftool required")
+
+FOLDER = "190815_Film_伊豆沼_夏 [FINAL] 50%"
+NAME = "a [1] 50%off.tif"
+TWIN = "a 1 50%off.tif"         # what ImageMagick opens for NAME when it reads it as a pattern
+H, W = 96, 128
+
+
+@pytest.fixture(autouse=True)
+def plain_screen(monkeypatch):
+    monkeypatch.setattr(ct, "RICH_AVAILABLE", False)
+
+
+def cfg():
+    return SimpleNamespace(config=ct.ToolConfig(), save_config=lambda: None)
+
+
+def md5(path):
+    return hashlib.md5(Path(path).read_bytes()).hexdigest()
+
+
+def eight(samples, h=H, w=W, seed=54):
+    """8-bit values (h, w, samples)."""
+    return np.random.default_rng(seed + samples).integers(0, 256, (h, w, samples))
+
+
+def stretched(values, dtype=np.uint16):
+    """The values stretched to 16 bits (v*257), as tifffile wants a page."""
+    a = (np.asarray(values) * 257).astype(np.uint16).view(dtype)
+    return a if a.shape[2] > 1 else a[..., 0]
+
+
+def transparent_band(values):
+    """`values` with its 4th (or 2nd) sample 0 in rows 10 to 19."""
+    values = np.array(values)
+    values[10:20, :, 3 if values.shape[2] >= 4 else 1] = 0
+    return values
+
+
+RGB = {"photometric": "rgb"}
+GRAY = {"photometric": "minisblack"}
+PREVIEW = {"photometric": "rgb", "subfiletype": 1}
+
+
+def extra(kind, *samples):
+    return dict(kind, extrasamples=list(samples), planarconfig="contig")
+
+
+def write(folder: Path, *pages, name=NAME) -> Path:
+    """`pages`: (array, tifffile's arguments). The glob twin next to it is a small black picture."""
+    folder.mkdir(parents=True, exist_ok=True)
+    plain = folder.parent / "_plain.tif"
+    for target, content in ((name, pages), (TWIN, [(np.zeros((9, 9, 3), np.uint16), RGB)])):
+        with tifffile.TiffWriter(str(plain)) as out:
+            for i, (array, kw) in enumerate(content):
+                # no Software on a later page: one with a tag of its own is kept for that already
+                out.write(array, metadata=None, resolution=(300, 300), resolutionunit=2,
+                          software=False if i else "SilverFast 8.8.0 r25", **kw)
+        os.replace(plain, folder / target)
+    return folder / name
+
+
+def pages_of(path):
+    with tifffile.TiffFile(str(path)) as t:
+        return [p.asarray() for p in t.pages]
+
+
+def convert(src: Path):
+    """The wizard's conversion of one file, landing included."""
+    return ct._compress_padded_files([src], src.parent.parent / "temp folder", workers=1, cfg=cfg())
+
+
+# --- the files that look padded and are not ---------------------------------------------------
+
+def real_under_alpha0(folder):
+    """F1: every visible pixel padded, real 16-bit colour under alpha 0 (design D1)."""
+    a = stretched(transparent_band(eight(4)))
+    a[10:20, :, :3] = np.random.default_rng(1).integers(0, 65536, (10, W, 3))
+    return write(folder, (a, extra(RGB, "unassalpha")))
+
+
+def real_gray_under_alpha0(folder):
+    a = stretched(transparent_band(eight(2)))
+    a[10:20, :, 0] += 1
+    return write(folder, (a, extra(GRAY, "unassalpha")))
+
+
+def real_preview(folder):
+    """F2: page 0 padded, a REDUCEDIMAGE page of real 16 bits (design D2), no tag of its own."""
+    preview = np.random.default_rng(2).integers(0, 65536, (12, 16, 3)).astype(np.uint16)
+    return write(folder, (stretched(eight(3)), RGB), (preview, PREVIEW))
+
+
+def signed(folder):
+    """F3: signed 16-bit samples whose two bytes are equal (design D11)."""
+    return write(folder, (stretched(eight(3), np.int16), RGB))
+
+
+def signed_gray(folder):
+    return write(folder, (stretched(eight(1), np.int16), GRAY))
+
+
+CHANGED_FOR_REAL = {"V1 colour under alpha 0": (real_under_alpha0, "page 0 holds real 16-bit data"),
+                    "V1 gray under alpha 0": (real_gray_under_alpha0, "page 0 holds real 16-bit data"),
+                    "V2 preview page": (real_preview, "page 1 holds real 16-bit data"),
+                    "V6 signed RGB": (signed, "page 0 holds signed-integer samples"),
+                    "V6 signed gray": (signed_gray, "page 0 holds signed-integer samples")}
+
+
+@pytest.mark.parametrize("case", CHANGED_FOR_REAL)
+def test_a_file_it_would_change_is_not_converted(tmp_path, case, capsys):
+    """dev19: `OK`, the 8-bit file in the photo's place, "pixel-identical" in its History."""
+    make, why = CHANGED_FOR_REAL[case]
+    src = make(tmp_path / FOLDER)
+    before = md5(src)
+    assert ct._is_real_16bit(src)[2].startswith("padded"), "the fixture must look padded"
+    done = convert(src)
+    out = capsys.readouterr().out
+    assert done == {"converted": 0, "failed": []}, out
+    assert md5(src) == before, "the original was replaced"
+    assert sorted(p.name for p in src.parent.iterdir()) == sorted([NAME, TWIN]), "something is left"
+    (line,) = [ln for ln in out.splitlines() if "SKIPPED" in ln]
+    assert why in line and "original preserved" in line, line
+
+
+@pytest.mark.parametrize("make", [signed, signed_gray])
+def test_a_signed_page_is_refused_before_anything_is_written(tmp_path, make, monkeypatch):
+    src = make(tmp_path / FOLDER)
+    ran = []
+    real = ct._run_captured
+
+    def run(cmd, *a, **k):
+        ran.append([str(c) for c in cmd])
+        return real(cmd, *a, **k)
+    monkeypatch.setattr(ct, "_run_captured", run)
+    staging = tmp_path / "st"
+    staging.mkdir()
+    r = ct._process_single_padded(src, staging)
+    assert (r.status, r.error) == ("samples_not_judged", "page 0 holds signed-integer samples"), r
+    assert not [c for c in ran if "-compress" in c] and list(staging.iterdir()) == []
+
+
+def _ycbcr(folder):
+    return write(folder, (stretched(eight(3)), {"photometric": "ycbcr"}))
+
+
+def _premultiplied(folder):
+    return write(folder, (stretched(transparent_band(eight(4))), extra(RGB, "assocalpha")))
+
+
+NOT_JUDGED = {
+    "float16": (lambda f: write(f, ((eight(3) / 255).astype(np.float16), RGB)), "float_refused", ""),
+    "8-bit": (lambda f: write(f, (eight(3).astype(np.uint8), RGB)), "not_16bit", ""),
+    "1-bit": (lambda f: write(f, (eight(1)[..., 0] > 127, GRAY)), "samples_not_judged",
+              "page 0 holds 1-bit samples"),
+    "uint32": (lambda f: write(f, ((eight(3) * 16843009).astype(np.uint32), RGB)),
+               "samples_not_judged", "page 0 holds 32-bit samples"),
+    "YCbCr": (_ycbcr, "samples_not_judged", "page 0 holds 16-bit YCbCr samples"),
+    "Lab": (lambda f: write(f, (stretched(eight(3)), {"photometric": "cielab"})),
+            "samples_not_judged", "page 0 holds 16-bit CIELab samples"),
+    "premultiplied": (_premultiplied, "samples_not_judged", "that is not opaque"),
+}
+
+
+@pytest.mark.parametrize("case", NOT_JUDGED)
+def test_the_conversion_refuses_what_the_compare_cannot_judge(tmp_path, case, capsys):
+    """D11 on the conversion's side: an old verdict may name such a file. dev19 "converted" the
+    8-bit, the 1-bit and the uint32 one (its samples lost 24 bits), status ok."""
+    make, status, why = NOT_JUDGED[case]
+    src = make(tmp_path / FOLDER)
+    before = md5(src)
+    staging = tmp_path / "st"
+    staging.mkdir()
+    r = ct._process_single_padded(src, staging)
+    assert r.status == status and why in (r.error or ""), r
+    assert convert(src) == {"converted": 0, "failed": []} and md5(src) == before
+    assert "SKIPPED" in capsys.readouterr().out
+
+
+# --- the gate itself: the write altered on one page, or under alpha 0 only (V4, V5) ------------
+
+def _write_from(monkeypatch, src, altered):
+    """The conversion's magick reads `altered` in place of `src`: the output is whole, with every
+    tag of the photo, and holds other pixels. Returns the list of writes."""
+    real, writes = ct._run_captured, []
+
+    def run(cmd, *a, **k):
+        cmd = list(cmd)
+        if "-compress" in [str(c) for c in cmd]:
+            writes.append(cmd)
+            cmd = [str(altered) if str(c) == str(src) else c for c in cmd]
+            assert str(altered) in [str(c) for c in cmd], "the stand-in altered nothing"
+        return real(cmd, *a, **k)
+    monkeypatch.setattr(ct, "_run_captured", run)
+    return writes
+
+
+@pytest.mark.parametrize("page", [0, 1, 2])
+def test_the_pixel_gate_sees_every_page(tmp_path, page, monkeypatch, capsys):
+    """V4: one sample of one page written one 8-bit step off."""
+    values = [eight(3), eight(3, 12, 16, seed=7), eight(3, 6, 8, seed=9)]
+    kinds = [RGB, PREVIEW, PREVIEW]
+    src = write(tmp_path / FOLDER, *[(stretched(v), k) for v, k in zip(values, kinds)])
+    values[page] = values[page].copy()
+    values[page][3, 4, 1] ^= 1
+    altered = write(tmp_path / "altered", *[(stretched(v), k) for v, k in zip(values, kinds)],
+                    name="b.tif")
+    writes = _write_from(monkeypatch, src, altered)
+    before = md5(src)
+    done = convert(src)
+    out = capsys.readouterr().out
+    assert len(writes) == 1 and done["converted"] == 0 and md5(src) == before, out
+    assert f"not pixel-identical -- page {page} holds real 16-bit data" in out, out
+
+
+@pytest.mark.parametrize("channel", [0, 1, 2, 3])
+def test_the_pixel_gate_sees_under_alpha_0(tmp_path, channel, monkeypatch, capsys):
+    """V5: one sample under alpha 0 written one 8-bit step off (channel 3: the alpha itself)."""
+    values = transparent_band(eight(4))
+    kind = extra(RGB, "unassalpha")
+    src = write(tmp_path / FOLDER, (stretched(values), kind))
+    values[15, 7, channel] ^= 1
+    altered = write(tmp_path / "altered", (stretched(values), kind), name="b.tif")
+    writes = _write_from(monkeypatch, src, altered)
+    before = md5(src)
+    done = convert(src)
+    out = capsys.readouterr().out
+    assert len(writes) == 1 and done["converted"] == 0 and md5(src) == before, out
+    assert "page 0 holds real 16-bit data" in out, out
+
+
+def test_the_pixel_gate_sees_a_cut_of_a_flat_border(tmp_path):
+    """ImageMagick's compare repeats the edge of the smaller picture: a page cut inside a flat
+    border is figure 0, exit 0. The sizes are read from the images compared."""
+    a = np.zeros((40, 60, 3), np.uint16)
+    a[2:20, 2:50] = 257 * 9
+    src = write(tmp_path / FOLDER, (a, RGB))
+    new = write(tmp_path / "cut", ((a[:30] // 257).astype(np.uint8), RGB), name="b.tif")
+    layout = ct._tiff_sample_layout(src)
+    assert ct._padded_pixels_status(src, new, layout) == ("pixel_mismatch", "page 0")
+    whole = write(tmp_path / "whole", ((a // 257).astype(np.uint8), RGB), name="b.tif")
+    assert ct._padded_pixels_status(src, whole, layout) is None
+
+
+@pytest.mark.parametrize("answer", [
+    SimpleNamespace(returncode=1, stdout="128 96\n128 96\n0\n", stderr=""),
+    SimpleNamespace(returncode=0, stdout="128 96\n0\n", stderr=""),
+    SimpleNamespace(returncode=0, stdout="128 96\n128 96\n", stderr=""),
+    SimpleNamespace(returncode=0, stdout="128 96\n128 96\nnan\n", stderr=""),
+    SimpleNamespace(returncode=0, stdout="128 96\n128 96\n-1.#IND\n", stderr=""),
+    SimpleNamespace(returncode=0, stdout="", stderr="0 (0)"),
+    subprocess.TimeoutExpired("magick", 1), FileNotFoundError("magick")])
+def test_a_compare_that_does_not_answer_is_a_failure(monkeypatch, answer):
+    """`-compare` exits 0 also when the images differ: only two equal sizes and a 0 pass."""
+    def run(cmd, *a, **k):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    monkeypatch.setattr(ct, "_run_captured", run)
+    layout = [{"cls": "rgb", "spp": 3, "alpha": (), "bits": "16 16 16", "fmt": "1"}]
+    assert ct._padded_pixels_status(Path("x.tif"), Path("y.tif"), layout) == (
+        "pixel_compare_failed", "page 0")
+    assert ct._padded_pixels_status(Path("x.tif"), Path("y.tif"), []) == (
+        "pixel_compare_failed", "no page")
+
+
+LAYOUTS = {"gray": (1, GRAY), "gray + alpha": (2, extra(GRAY, "unassalpha")),
+           "gray + IR": (2, extra(GRAY, "unspecified")), "RGB": (3, RGB),
+           "RGB + alpha": (4, extra(RGB, "unassalpha")), "RGB + IR": (4, extra(RGB, "unspecified")),
+           "RGB + alpha + IR": (5, extra(RGB, "unassalpha", "unspecified")),
+           "CMYK": (4, {"photometric": "separated", "planarconfig": "contig"}),
+           "CMYK + alpha": (5, extra({"photometric": "separated"}, "unassalpha"))}
+
+
+@pytest.mark.parametrize("kind", LAYOUTS)
+def test_every_sample_counts_in_both_compares(tmp_path, kind):
+    """Every channel, one sample moved by 1 of 65535, where the 4th sample is 0 and where it is
+    not: the gate of the conversion (against an 8-bit copy) and the proof of the purge (the page
+    alone) both say so; the page as it was passes both."""
+    samples, kw = LAYOUTS[kind]
+    values = transparent_band(eight(samples)) if samples > 1 else eight(samples)
+    copy = values.astype(np.uint8)
+    new = write(tmp_path / "copy", (copy if samples > 1 else copy[..., 0], kw), name="b.tif")
+    whole = write(tmp_path / FOLDER, (stretched(values), kw))
+    layout = ct._tiff_sample_layout(whole)
+    assert ct._unproven_page(whole, layout) == ""
+    twice = ct._page_is_compared_twice(layout[0])
+    assert ct._padded_pixels_status(whole, new, layout) is None
+    assert ct._page_is_padded(whole, 0, twice, 60) is True
+    for channel in range(samples):
+        for row in (15, 30):
+            a = stretched(values).copy().reshape(H, W, samples)
+            a[row, 7, channel] += 1 if a[row, 7, channel] < 65535 else -1
+            moved = write(tmp_path / FOLDER, (a if samples > 1 else a[..., 0], kw))
+            assert ct._padded_pixels_status(moved, new, layout) == ("pixel_mismatch", "page 0"), (
+                channel, row)
+            assert ct._page_is_padded(moved, 0, twice, 60) is False, (channel, row)
+
+
+# --- the files that ARE padded: converted, sample-exact, and their backups go ------------------
+
+def _thumb8(folder):
+    return write(folder, (stretched(eight(3)), RGB), (eight(3, 12, 16).astype(np.uint8), PREVIEW))
+
+
+def _opaque_premultiplied(folder):
+    values = eight(4)
+    values[..., 3] = 255
+    return write(folder, (stretched(values), extra(RGB, "assocalpha")))
+
+
+PADDED = {kind: (lambda f, n=n, kw=kw: write(
+    f, (stretched(transparent_band(eight(n)) if n > 1 else eight(n)), kw)))
+    for kind, (n, kw) in LAYOUTS.items()}
+PADDED["RGB + 8-bit thumbnail page"] = _thumb8
+PADDED["RGB + padded 16-bit preview"] = lambda f: write(
+    f, (stretched(eight(3)), RGB), (stretched(eight(3, 12, 16)), PREVIEW))
+PADDED["RGB + opaque premultiplied alpha"] = _opaque_premultiplied
+
+
+def exact(old, new):
+    """`new` (8 bits) holds every sample of `old` (v*257, or 8 bits already)."""
+    a, b = pages_of(old), pages_of(new)
+    return len(a) == len(b) and all(
+        x.shape == y.shape and y.dtype == np.uint8
+        and np.array_equal(x, y.astype(np.uint16) * 257 if x.dtype == np.uint16 else y)
+        for x, y in zip(a, b))
+
+
+def as_old_tiffs(src: Path) -> Path:
+    """The original the conversion kept in OLD_PADDED moved to OLD_TIFFs, the folder the wizard's
+    Delete and Restore judge (where it is when compress mode 0/9 ran before the conversion)."""
+    backup = src.parent / "OLD_TIFFs" / src.name
+    backup.parent.mkdir()
+    os.replace(src.parent / "OLD_PADDED" / src.name, backup)
+    return backup
+
+
+def purge(monkeypatch, folder):
+    monkeypatch.setattr(ct, "step_folder", lambda c, prompt: folder)
+    monkeypatch.setattr(ct, "_purge_confirm", lambda: True)
+    c = SimpleNamespace(config=ct.ToolConfig())
+    c.config.last_workers = 2
+    return ct.run_purge_old_tiffs(c)
+
+
+@pytest.mark.parametrize("kind", PADDED)
+def test_a_padded_file_is_still_converted_and_its_backup_goes(tmp_path, kind, monkeypatch, capsys):
+    """The controls: dev19 does all of this too."""
+    src = PADDED[kind](tmp_path / FOLDER)
+    before = md5(src)
+    assert convert(src) == {"converted": 1, "failed": []}, capsys.readouterr().out
+    backup = as_old_tiffs(src)
+    assert md5(backup) == before and exact(backup, src)
+    match, detail = ct._compare_tiff_metadata(backup, src)
+    assert match is True and detail.endswith("padded 16 -> 8-bit)"), detail
+    assert purge(monkeypatch, src.parent) is True
+    assert not backup.exists() and src.is_file(), capsys.readouterr().out
+
+
+# --- Delete OLD_TIFFs and Restore on what an earlier version converted (V12) -------------------
+
+def converted_by_dev19(src: Path, monkeypatch) -> Path:
+    """The pair 3.4.0-dev19 left: the conversion with the refusals of this round taken out (the
+    same write, the same tags), the original then in OLD_TIFFs. Returns the backup."""
+    with monkeypatch.context() as m:
+        m.setattr(ct, "_padded_pixels_status", lambda *a: None)
+        m.setattr(ct, "_unproven_page", lambda *a: "", raising=False)
+        assert convert(src)["converted"] == 1
+    return as_old_tiffs(src)
+
+
+LOST = {"V1 colour under alpha 0": (real_under_alpha0, 0),
+        "V1 gray under alpha 0": (real_gray_under_alpha0, 0),
+        "V2 preview page": (real_preview, 1)}
+
+
+@pytest.mark.parametrize("case", LOST)
+def test_the_backup_of_a_wrong_conversion_is_kept(tmp_path, case, monkeypatch, capsys):
+    """dev19: `IDENTICAL (..., padded 16 -> 8-bit)`, and the only full copy was deleted."""
+    make, page = LOST[case]
+    src = make(tmp_path / FOLDER)
+    before = md5(src)
+    backup = converted_by_dev19(src, monkeypatch)
+    assert not exact(backup, src), "the fixture must have lost something"
+    match, detail = ct._compare_tiff_metadata(backup, src)
+    assert match is False and detail.startswith(
+        f"REAL_16BIT (page {page} of this backup holds real 16-bit data, and the 8-bit copy only "
+        f"a rounding of it"), detail
+    capsys.readouterr()
+    assert purge(monkeypatch, src.parent) is False
+    out = capsys.readouterr().out
+    assert md5(backup) == before, out
+    assert "keep the backup (docs/known_issues.md)" in out, out
+    assert "1 backup(s) hold real 16-bit data" in out and "the only full copy" in out, out
+    assert "lost metadata" not in out and "edited after it was written" not in out, out
+
+
+@pytest.mark.parametrize("make", [signed, signed_gray])
+def test_the_backup_of_a_signed_conversion_is_kept(tmp_path, make, monkeypatch, capsys):
+    """F3: nothing here can judge signed samples, so nothing here may delete the backup."""
+    src = make(tmp_path / FOLDER)
+    before = md5(src)
+    backup = converted_by_dev19(src, monkeypatch)
+    match, detail = ct._compare_tiff_metadata(backup, src)
+    assert match is False and detail.startswith(
+        "REAL_16BIT (page 0 holds signed-integer samples: nothing here can prove"), detail
+    assert purge(monkeypatch, src.parent) is False
+    out = capsys.readouterr().out
+    assert md5(backup) == before and "the copy has 8 bits: the backup is kept" in out, out
+
+
+def restore_all(folder, monkeypatch):
+    """The wizard's Restore OLD_TIFFs, Overwrite = yes."""
+    monkeypatch.setattr(ct, "step_folder", lambda c, prompt="": folder)
+    monkeypatch.setattr(ct, "_ask_yes_no", lambda q, d=False, *a, **k: "elete" not in q)
+    return ct.run_undo_old_tiffs(cfg())
+
+
+@pytest.mark.parametrize("case", LOST)
+def test_restore_puts_the_original_back_over_a_wrong_conversion(tmp_path, case, monkeypatch,
+                                                                capsys):
+    """The remedy of docs/known_issues.md: such a copy is the backup minus something, like one
+    that lost a tag, so Overwrite replaces it (a plain refusal would have kept the bad copy)."""
+    src = LOST[case][0](tmp_path / FOLDER)
+    before = md5(src)
+    converted_by_dev19(src, monkeypatch)
+    restore_all(src.parent, monkeypatch)
+    out = capsys.readouterr().out
+    assert "OVERWRITE (its copy had lost 16-bit data): " + NAME in out, out
+    assert md5(src) == before
+
+
+@pytest.mark.parametrize("real", [False, True])
+def test_a_copy_edited_under_alpha_0_is_kept_by_both(tmp_path, real, monkeypatch, capsys):
+    """A copy that is not the backup reduced to 8 bits was edited: neither Delete nor Restore may
+    choose -- also when it lost 16-bit data as well."""
+    src = (real_under_alpha0 if real else PADDED["RGB + alpha"])(tmp_path / FOLDER)
+    if real:
+        backup = converted_by_dev19(src, monkeypatch)
+    else:
+        assert convert(src)["converted"] == 1
+        backup = as_old_tiffs(src)
+    values = pages_of(src)[0].copy()
+    values[15, 7, 0] ^= 64
+    with tifffile.TiffFile(str(src)) as t:          # same tags: only the strip's bytes change
+        page = t.pages[0]
+        offsets, counts, rows = page.dataoffsets, page.databytecounts, page.rowsperstrip
+        assert page.compression.value in (8, 32946)
+        predictor = page.predictor
+    strip = 15 // rows
+    block = values[strip * rows:(strip + 1) * rows]
+    if predictor == 2:
+        wide = block.astype(np.int16)
+        wide[:, 1:] -= block[:, :-1].astype(np.int16)
+        block = wide.astype(np.uint8)
+    data = zlib.compress(block.tobytes(), 9)
+    with open(src, "r+b") as f:
+        assert len(data) <= counts[strip], "the edited strip must fit where it was"
+        f.seek(offsets[strip])
+        f.write(data + b"\0" * (counts[strip] - len(data)))
+    assert np.array_equal(pages_of(src)[0], values)
+    edited = md5(src)
+    match, detail = ct._compare_tiff_metadata(backup, src)
+    assert match is False and detail.startswith("REAL_16BIT ("), detail
+    sentences = [str(s) for s in detail.differences]
+    assert "page 0 of the copy is not this backup reduced to 8 bits (edited?)" in sentences, detail
+    assert any("real 16-bit data" in s for s in sentences) is real, sentences
+    assert purge(monkeypatch, src.parent) is False and backup.is_file()
+    capsys.readouterr()
+    restore_all(src.parent, monkeypatch)
+    assert md5(src) == edited and "KEPT (" in capsys.readouterr().out
+
+
+def test_a_proof_that_cannot_run_keeps_the_backup(tmp_path, monkeypatch):
+    src = PADDED["RGB"](tmp_path / FOLDER)
+    assert convert(src)["converted"] == 1
+    backup = as_old_tiffs(src)
+    with monkeypatch.context() as m:
+        m.setattr(ct, "_compare_samples", lambda *a: None, raising=False)
+        match, detail = ct._compare_tiff_metadata(backup, src)
+        assert match is False and "page 0 could not be checked" in detail, detail
+
+    def boom(*a):
+        raise OSError("no magick")
+    monkeypatch.setattr(ct, "_compare_samples", boom, raising=False)
+    match, detail = ct._compare_tiff_metadata(backup, src)
+    assert match is False and "the samples could not be checked (no magick)" in detail, detail
+
+
+# --- docs/known_issues.md: the filter, on real files -------------------------------------------
+
+def test_the_known_issues_filter_finds_what_earlier_versions_converted(tmp_path, monkeypatch):
+    """Listed: the three kinds dev19 changed and an 8-bit thumbnail page (it cannot tell that one is
+    fine). Not listed: an ordinary padded file dev19 converted, one with an infrared channel, and the
+    same kinds converted by this version."""
+    text = (ROOT / "docs" / "known_issues.md").read_text(encoding="utf-8")
+    entry = text[text.index('### A 16-bit TIFF taken for "padded"'):]
+    cond = re.search(r'exiftool -r -ext tif -ext tiff -if "([^"]+)" -p', entry).group(1)
+    folder = tmp_path / FOLDER
+    made = {}
+    kinds = {"alpha": real_under_alpha0, "preview": real_preview, "signed": signed,
+             "thumb": _thumb8, "rgb": PADDED["RGB"], "ir": PADDED["RGB + IR"]}
+    for version, labels in (("3.4.0-dev19", list(kinds)), ("3.3.0", ["alpha"]),
+                            ("3.4.0-dev20", ["alpha", "thumb"])):
+        for label in labels:
+            make = kinds[label]
+            src = make(tmp_path / "one" / FOLDER)
+            with monkeypatch.context() as m:
+                m.setattr(tw, "TOOLKIT_VERSION", version)
+                m.setattr(ct, "_padded_pixels_status", lambda *a: None)
+                m.setattr(ct, "_unproven_page", lambda *a: "", raising=False)
+                assert convert(src)["converted"] == 1
+            folder.mkdir(exist_ok=True)
+            made[f"{label} {version}.tif"] = version != "3.4.0-dev20" and label not in ("rgb", "ir")
+            os.replace(src, folder / f"{label} {version}.tif")
+            shutil.rmtree(src.parent)
+    data = "\n".join(["-charset", "filename=utf8", "-r", "-ext", "tif", "-ext", "tiff",
+                      "-if", cond, "-p", "$FileName", str(folder)]) + "\n"
+    r = subprocess.run(["exiftool", "-@", "-"], input=data.encode("utf-8"), capture_output=True,
+                       timeout=120)
+    listed = sorted(r.stdout.decode("utf-8").splitlines())
+    assert listed == sorted(n for n, want in made.items() if want), (listed, r.stderr)

@@ -811,7 +811,7 @@ def test_the_padded_markers_go_back_before_the_pixel_gate(tmp_path, monkeypatch)
     monkeypatch.setattr(ct.tw, "subfile_marker_args", markers)
     monkeypatch.setattr(ct.tw, "finish_written_tiff", finish)
     monkeypatch.setattr(ct, "_padded_pixels_status",
-                        lambda a, b: order.append("pixels") or real_pixels(a, b))
+                        lambda *a: order.append("pixels") or real_pixels(*a))
     monkeypatch.setattr(ct, "_TIMEOUT_LOAD", 3)
     res = ct._process_single_padded(src, staging)
     assert res.status == "ok", res

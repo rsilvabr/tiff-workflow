@@ -179,7 +179,8 @@ Delete OLD_TIFFs uses (option 6), and one of three things happens:
 - it is a copy that lost metadata the backup holds and differs from it in nothing else (what
   [known_issues.md](known_issues.md) tells you to fix by restoring) -> `OVERWRITE (its copy had
   lost metadata)`. A keyword you only removed from the copy yourself, with no other change, reads
-  the same way: Restore puts it back;
+  the same way: Restore puts it back. An 8-bit copy of a backup with real 16-bit data is one too:
+  `OVERWRITE (its copy had lost 16-bit data)` (since 3.4.0-dev20);
 - anything else -- pixels that differ (retouched after it was compressed, or another photo),
   keywords, a rating or a caption a catalogue wrote into the copy, a value changed, a file that
   cannot be read or changed while it was compared -> `KEPT (differs from its backup: <reason>)`.
@@ -245,7 +246,9 @@ next to page 0 is allowed, and one removed when it held nothing of its own -- a 
 without the REDUCEDIMAGE marker counts as one too, by the rule `--generate-thumbnail` uses (since
 3.4.0-dev15: the backup of a camera TIFF rewritten with `--generate-thumbnail` was kept for ever);
 the padded
-conversion's 8-bit copy of a 16-bit backup may differ only in the depth and the sample values.
+conversion's 8-bit copy of a 16-bit backup may differ only in the depth and the sample values, and
+lets the backup go only when every page of the backup itself is proven padded (since 3.4.0-dev20;
+else `REAL_16BIT`: the backup is the only full copy, keep it).
 Anything else keeps the backup: `MISMATCH` with the reason. A copy that lost metadata (what
 compress wrote before 3.4.0-dev2, the padded conversion before 3.4.0-dev5) never lets its backup
 go -- it is the only full copy of those tags; the run says so and points to
@@ -303,8 +306,13 @@ temporary container, as in compress: a file whose IPTC was edited without updati
 `IPTCDigest` (exiftool: "IPTCDigest is not current") is refused there (`FAILED: metadata not
 carried: the tags cannot be read (...)`); `exiftool -IPTCDigest=new <file>` brings the digest up
 to date. Before replacing a file, the rewrite is compared with the
-original pixel by pixel (`magick compare -metric AE`, page 0) and kept only when they are
-identical; a file that holds real 16-bit data is skipped with a message, never rounded down.
+original sample by sample, on every page, and kept only when they are identical; a file that holds
+real 16-bit data is skipped with a message naming the page, never rounded down. Since 3.4.0-dev20
+that includes the colour under fully transparent pixels and a preview page of 16 bits, and a file
+whose samples the comparison cannot judge (signed, premultiplied transparency, Lab or YCbCr at 16
+bits) is skipped before anything is written. Diagnose itself looks at the first page only, so it can list a
+file as padded that the conversion then refuses. What earlier versions changed:
+[known_issues.md](known_issues.md).
 Each converted file gets one new `xmpMM:History` entry (`Action=converted`,
 `SoftwareAgent=tiff-workflow <version> (<link>)`,
 `Parameters=convert_tiff: 16-bit padded -> 8-bit ZIP (pixel-identical)`), after the entries it

@@ -232,7 +232,12 @@ starts it.
   `pixel_identical` (and the wizard's `_pages_identical`) cannot see the colour under alpha 0 nor
   a float sample moved by one ulp (audit round 46, D-5, documented): a file with a float page is
   therefore never rewritten (`tw.layout_has_float`: SKIP in every mode, `OK+SKIP-ZIP` in
-  copy-exif, `FLOAT_SAMPLES` in Delete OLD_TIFFs), and no writer changes the colour under alpha 0.
+  copy-exif, `FLOAT_SAMPLES` in Delete OLD_TIFFs), and no writer changes the colour under alpha 0
+  -- but the padded conversion's 16 -> 8 bits, which has gates of its own (round 54):
+  `_compare_samples` compares the colour with the alpha OFF and the alpha alone, on EVERY page, and
+  reads both sizes; `_unproven_page` is the closed list of what it can judge (unsigned, 8-bit, or
+  16-bit gray/RGB/CMYK; no signed, premultiplied, Lab, YCbCr), measured channel by channel -- a kind
+  is added to it only with that measurement.
   **The metadata gate** (audit round 36, owner's decision 45): every rewrite, in every mode, is
   compared with its source by `tw.tiff_metadata_diff` -- tiffraw for every tag of every page,
   ONE exiftool reading (`tw.METADATA_READING` through `tw.metadata_readings`, ONE exiftool
@@ -254,7 +259,9 @@ starts it.
   07/12/2026) -- a tag on a may-change list must still be there. The wizard's Delete OLD_TIFFs
   gate (`_compare_tiff_metadata`, also Restore's twin) uses the same function since round 40
   (`_metadata_gate`): no list but `PADDED_MAY_CHANGE`, and that one only for a pair whose depth
-  went 16 -> 8 with equal pixels (`_is_padded_copy`); `thumb_page=True` only for a thumbnail next
+  went 16 -> 8 (`_is_padded_copy`) -- and such a pair passes only with the proof that every 16-bit
+  page of the BACKUP is padded, from its own samples (`_padded_copy_problems`, verdict `REAL_16BIT`;
+  round 54); `thumb_page=True` only for a thumbnail next
   to page 0, and only when no page pair kept every pixel (equal pixels: every page is judged with
   its own tags, and that verdict is final); a removed thumbnail page only when it held nothing of
   its own. What the copy ADDS (ICC, SubfileType, and any value of a compared group, the same

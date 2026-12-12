@@ -513,7 +513,7 @@ def test_every_function_that_makes_aliases_releases_them():
         if isinstance(fn, ast.FunctionDef) and fn.name != "_magick_spec"
         and any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "_magick_spec"
                 for n in ast.walk(fn)))
-    assert len(callers) >= 4, callers
+    assert len(callers) >= 3, callers       # 4 until audit round 54: the padded pixel gate makes none
     unscoped = [name for name in callers if not hasattr(getattr(ct, name), "__wrapped__")]
     assert unscoped == [], f"_magick_spec called outside an alias scope: {unscoped}"
 

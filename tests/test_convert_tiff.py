@@ -368,8 +368,8 @@ class TestCompressPaddedFiles:
         fake_padded_metadata(monkeypatch, convert_tiff)
 
     def _fake_run(self, cmd, **kwargs):
-        if "compare" in [str(c) for c in cmd]:  # the pixel gate: an identical 8-bit rewrite
-            return SimpleNamespace(returncode=0, stdout="", stderr="0 (0)")
+        if "-compare" in [str(c) for c in cmd]:  # the pixel gate: an identical 8-bit rewrite
+            return SimpleNamespace(returncode=0, stdout="100 100\n100 100\n0\n", stderr="")
         if cmd[0] == "magick" and "-depth" in cmd:
             # Simulate 16->8 bit ZIP conversion producing a smaller output
             Path(cmd[-1]).write_bytes(b"z" * 100)
@@ -686,8 +686,8 @@ class TestRestoreSubfileTypesHonored:
     by tw.finish_written_tiff (Finished.markers)."""
 
     def _fake_run(self, cmd, **kwargs):
-        if "compare" in [str(c) for c in cmd]:  # the pixel gate: an identical 8-bit rewrite
-            return SimpleNamespace(returncode=0, stdout="", stderr="0 (0)")
+        if "-compare" in [str(c) for c in cmd]:  # the pixel gate: an identical 8-bit rewrite
+            return SimpleNamespace(returncode=0, stdout="100 100\n100 100\n0\n", stderr="")
         cmd = [str(c) for c in cmd]
         if cmd[0] == "exiftool":
             return _fake_exiftool_round28(kwargs) or SimpleNamespace(returncode=0, stdout="", stderr="")
@@ -923,13 +923,15 @@ class TestPaddedOutcome:
                           and n.args and isinstance(n.args[0], ast.Constant)):
                         found.add(n.args[0].value)
             elif fn.name == "_padded_pixels_status":
-                found |= {r.value.value for r in ast.walk(fn) if isinstance(r, ast.Return)
-                          and isinstance(r.value, ast.Constant) and isinstance(r.value.value, str)}
+                # since audit round 54 it returns (status, the page)
+                found |= {c.value for c in ast.walk(fn) if isinstance(c, ast.Constant)
+                          and c.value in ("pixel_mismatch", "pixel_compare_failed")}
         return found
 
     def test_every_status_the_gates_return_has_a_line(self):
         statuses = self._statuses() | set(convert_tiff._PADDED_FAILED_STATUSES)
-        assert {"multi_page_refused", "pixel_mismatch", "layout_changed"} <= statuses, statuses
+        assert {"multi_page_refused", "pixel_mismatch", "layout_changed",
+                "samples_not_judged"} <= statuses, statuses
         for status in sorted(statuses - {"ok"}):
             line = convert_tiff._padded_outcome(status, "boom 伊豆沼")
             assert line, f"{status}: the file would get no line"

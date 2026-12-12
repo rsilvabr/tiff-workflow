@@ -5,8 +5,9 @@ a file or printed something wrong. For each one: which versions wrote such files
 and what to do. Everything else that was fixed is in [bugs_fixed.md](bugs_fixed.md).
 
 Most of them are tags and metadata that a compressed file lost or gained next to its original.
-Five lost a photo (the first five below). Two changed pixel values: a signed, 32-bit integer or 16-bit float TIFF rewritten in another
-sample format, and a 32- or 64-bit float TIFF rewritten with its samples rounded.
+Five lost a photo. Three changed pixel values: a signed, 32-bit integer or 16-bit float TIFF
+rewritten in another sample format, a 32- or 64-bit float TIFF rewritten with its samples rounded,
+and a 16-bit TIFF taken for padded and rounded to 8 bits (the first one below).
 
 ## Find the files a version wrote
 
@@ -38,6 +39,45 @@ Not found this way: a file rewritten before v2.8.0, and the ZIP that `copy-exif 
 writes (it adds no history entry).
 
 ## The list, newest first
+
+### A 16-bit TIFF taken for "padded" was rounded to 8 bits -- before 3.4.0-dev20
+
+**What:** the wizard's "convert padded 16-bit files to 8-bit" (Diagnose, workflow 7, a Diagnose preset
+that converts) looked at the visible colour of the first page only. Three kinds of file that are not
+padded passed, were converted, and their history says `pixel-identical`:
+
+- a file with transparency (an alpha channel) that is padded where it can be seen and holds real
+  16-bit colour under fully transparent pixels: that colour was rounded;
+- a file whose first page is padded and whose preview page (marked as a reduced image, as a scanner
+  program writes it) holds real 16-bit data: the preview was rounded. The photo itself was not;
+- a file with signed 16-bit samples: every value moved, by up to 1.2% of the full scale.
+
+A page of ordinary 16-bit RGB or gray without transparency was always compared completely, and a file
+with an infrared page was always refused: those are not affected. The original went to `OLD_PADDED\`,
+where the wizard never deletes anything. But when the file had a 16-bit original in `OLD_TIFFs\` (compressed
+by mode 0 or 9 first), Delete OLD_TIFFs took the 8-bit copy for a complete one and deleted that
+original.
+
+**Which files:** the converted files that have an alpha channel, a second page or signed samples (in
+`cmd`):
+
+```
+exiftool -r -ext tif -ext tiff -if "$HistoryParameters =~ /16-bit padded/ and $HistorySoftwareAgent =~ /tiff-workflow ([0-2]\.|3\.[0-3]\.|3\.4\.0-dev1?[0-9] )/ and (($IFD0:ExtraSamples || '') =~ /ssociated/ or $IFD1:ImageWidth or ($SampleFormat || '') =~ /Signed/)" -p "$Directory/$FileName" "D:\Photos"
+```
+
+(tested on the three kinds converted by 3.4.0-dev19 and the first two by v3.3.0, listed, and on an
+ordinary padded file converted by them and the files 3.4.0-dev20 converts, not listed; `tests/test_audit_round54.py` runs it.) Listed
+although most are not affected: every file with a second page, so every one with an 8-bit thumbnail.
+Not listed: a file converted before v2.7, which wrote no history entry, and a signed file converted
+before 3.4.0-dev3, whose 8-bit copy says it is unsigned (its own entry below): look for the `OLD_PADDED\` folders.
+
+**What to do:** where the original is in `OLD_PADDED\` (or in `OLD_TIFFs\`), move it back over the
+8-bit file by hand, then run Diagnose on that folder and convert again with 3.4.0-dev20 or later: a file
+that is padded on every page is converted as before, any other is refused, with the reason, and stays
+as it is. Tags you added to the 8-bit file since are only in that one: copy them first. Where no original is left,
+nothing brings the 16-bit values back; the visible picture is unchanged, except in the signed files.
+Delete OLD_TIFFs now keeps the backup of such a copy (`REAL_16BIT ...`), and Restore with Overwrite
+puts it back (not over a signed one, which nothing here can judge: move that one by hand).
 
 ### compress `--generate-thumbnail` wrote a photo from the pixels of another one -- before 3.4.0-dev19
 

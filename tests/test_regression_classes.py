@@ -754,13 +754,14 @@ class TestFailClosedGates:
     @staticmethod
     def _padded_fake(dims_new=DIMS_OK, dims_orig=DIMS_OK,
                      pages_new=PAGES_OK, pages_orig=PAGES_OK,
-                     compare=SimpleNamespace(returncode=0, stdout="", stderr="0 (0)")):
+                     compare=SimpleNamespace(returncode=0, stdout="100 100\n100 100\n0\n",
+                                             stderr="")):
         """Fakes a successful 16 -> 8-bit conversion with configurable verification reads."""
         def fake_run(cmd, **kwargs):
             cmd = [str(c) for c in cmd]
             if cmd[0] == "exiftool":
                 return _fake_round28_exiftool(cmd, kwargs) or SimpleNamespace(returncode=0, stdout="", stderr="")
-            if "compare" in cmd:
+            if "-compare" in cmd:
                 return compare
             if "-depth" in cmd:
                 Path(cmd[-1]).write_bytes(b"z" * 100)   # smaller than the original
@@ -792,16 +793,23 @@ class TestFailClosedGates:
             ({"pages_new": IDENTIFY_FAILED}, "page_count_mismatch"),
             ({"pages_orig": IDENTIFY_GARBAGE}, "page_count_mismatch"),
             ({"pages_new": PAGES_TWO}, "page_count_mismatch"),
-            ({"compare": SimpleNamespace(returncode=1, stdout="", stderr="5120 (5120)")},
+            # `magick ... -compare` exits 0 when the images differ: the figure decides, and the
+            # two sizes (audit round 54)
+            ({"compare": SimpleNamespace(returncode=0, stdout="100 100\n100 100\n1.8e-07\n",
+                                         stderr="")}, "pixel_mismatch"),
+            ({"compare": SimpleNamespace(returncode=0, stdout="100 100\n100 99\n0\n", stderr="")},
              "pixel_mismatch"),
-            ({"compare": SimpleNamespace(returncode=2, stdout="", stderr="compare: unable")},
+            ({"compare": SimpleNamespace(returncode=1, stdout="100 100\n100 100\n0\n",
+                                         stderr="magick: unable")}, "pixel_compare_failed"),
+            ({"compare": SimpleNamespace(returncode=0, stdout="100 100\n0\n", stderr="")},
              "pixel_compare_failed"),
             ({"compare": SimpleNamespace(returncode=0, stdout="", stderr="")},
              "pixel_compare_failed"),
         ],
         ids=["new-dims-unreadable", "orig-dims-unreadable", "dims-garbage",
              "dims-differ", "new-pages-unreadable", "orig-pages-garbage", "pages-differ",
-             "pixels-differ", "compare-error", "compare-unparseable"],
+             "pixels-differ", "sizes-differ", "compare-error", "one-image-only",
+             "compare-unparseable"],
     )
     def test_padded_refuses_when_verification_is_unreadable(
         self, tmp_path, monkeypatch, kwargs, expected

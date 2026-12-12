@@ -130,7 +130,8 @@ def test_the_padded_conversion_writes_at_its_level(tmp_path, monkeypatch):
         raise FileNotFoundError("stop after the write's command line")
     monkeypatch.setattr(ct, "_run_captured", run)
     monkeypatch.setattr(ct, "_tiff_extra_pages_are_thumbnails", lambda p: True)
-    monkeypatch.setattr(ct, "_tiff_sample_layout", lambda p: [{"spp": 3}])
+    monkeypatch.setattr(ct, "_tiff_sample_layout", lambda p: [
+        {"cls": "rgb", "spp": 3, "alpha": (), "bits": "16 16 16", "fmt": "1"}])
     monkeypatch.setattr(ct, "_magick_keep_type_args", lambda layout: [])
     monkeypatch.setattr(ct, "PADDED_ZIP_LEVEL", 5)
     src = tmp_path / HOSTILE / "a.tif"
