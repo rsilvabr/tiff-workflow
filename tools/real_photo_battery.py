@@ -27,7 +27,8 @@ Fixtures (never modified -- everything is copied to a scratch folder first):
     <fixtures>/tiff_scan/*.tif a 2-page scan [image, reduced preview]
     <fixtures>/fuji_s3s5/<session>/   Fuji S3/S5 sessions: TIF + JPG and/or RAF
     <fixtures>/TIFF_tagless/S5Pro/    S5 Pro TIFFs without a single tag + their JPGs
-    <fixtures>/TIFF_scans_varied/     the uncompressed scans C17 names (C17_SCANS)
+    <fixtures>/TIFF_scans_varied/     the uncompressed scans C17 names (C17_SCANS) and the three
+                                      C21 makes padded (C21_SCAN, C21_PLAIN)
 
 A missing optional folder (raw_scan, tiff_scan, fuji_s3s5, TIFF_tagless, TIFF_scans_varied) skips its section
 and the report says so. On the owner's machine the fixtures live in E:\\TESTE.
@@ -1236,6 +1237,141 @@ def c20(fixtures, A1, tiff_scan):
           str(sorted(p.name for p in refused.iterdir())))
 
 
+#: C21 (audit round 56): the scans it makes padded, below TIFF_scans_varied: a SilverFast scan of three
+#: 16-bit pages (image, preview, infrared), and a plain gray and a plain RGB one.
+C21_SCAN = "rgb16_sfproft_linear__0005.tif"
+C21_PLAIN = ("gray16_epsongray18__fomapan400008.tif", "rgb16_epsonrgb18__img012.tif")
+
+
+def make_padded(p, pages=None):
+    """The 16-bit samples of an uncompressed TIFF made 8-bit data stretched to 16 bits, in place: the
+    high byte of each over its low one, in its strips alone. `pages`: only these. Everything else of
+    the real file stays as its program wrote it."""
+    raw = tw.tiffraw
+    s = raw.read_structure(str(p))
+    with open(p, "r+b") as f:
+        for i, page in enumerate(s.pages):
+            tag = {c: raw.numbers(page.tags[c], s.byteorder) for c in (258, 259, 273, 279)
+                   if c in page.tags}
+            if set(tag[258]) != {16} or (pages is not None and i not in pages):
+                continue
+            assert tag.get(259, (1,))[0] == 1, f"{p}: page {i} is compressed"
+            low, high = (0, 1) if s.byteorder == "<" else (1, 0)
+            for at, size in zip(tag[273], tag[279]):
+                for start in range(at, at + size, 1 << 24):
+                    f.seek(start)
+                    data = bytearray(f.read(min(1 << 24, at + size - start)))
+                    data[low::2] = data[high::2]
+                    f.seek(start)
+                    f.write(data)
+    return p
+
+
+def _every_sample_in_8_bits(old, new):
+    """Each page of `new` holds `old`'s samples in 8 bits: v * 257, or the same 8 bits (tifffile,
+    independent of ImageMagick and of the project)."""
+    tifffile = importlib.import_module("tifffile")
+    with tifffile.TiffFile(str(old)) as a, tifffile.TiffFile(str(new)) as b:
+        if len(a.pages) != len(b.pages):
+            return False
+        for p, q in zip(a.pages, b.pages):
+            x, y = p.asarray(), q.asarray()
+            if x.shape != y.shape or str(y.dtype) != "uint8" \
+                    or not (x == (y.astype("uint16") * 257 if x.dtype.itemsize == 2 else y)).all():
+                return False
+    return True
+
+
+def c21(fixtures, A1):
+    """Audit round 56: Diagnose (menu 7) and its padded conversion on real files made padded in place:
+    a Capture One export with its thumbnail page (read-only, `.TIF`), a three-page SilverFast scan with
+    its preview and its infrared page, a gray scan stored with the predictor, an RGB one; and what must
+    be refused: the export as it is, and the scan whose infrared page is real. In a folder and under
+    names with Japanese, [ ], { }, a space and %. Then Delete OLD_TIFFs, with the originals where it
+    looks for them, lets every one go."""
+    section(f"C21: padded TIFFs to 8 bits [{CURRENT_LANE}]")
+    varied = fixtures / "TIFF_scans_varied"
+    missing = [n for n in (C21_SCAN, *C21_PLAIN) if not (varied / n).is_file()]
+    if missing:
+        skips.append(f"C21 skipped [{CURRENT_LANE}]: TIFF_scans_varied lacks {', '.join(missing)}")
+        return
+    folder = LANE_DIR / "c21 伊豆沼 [FINAL] {1,2} 100%off"
+    build = LANE_DIR / "c21_build"
+    export = uncompressed(A1, build / "export.tif")
+    gray = make_padded(cp(varied / C21_PLAIN[0], build / "gray.tif"))
+    r = _exe(["magick", gray, "-compress", "zip", "-define", "tiff:predictor=2", build / "gray_p.tif"])
+    scan = [v.verdict for v in tw.tiffraw.sample_scan(str(build / "gray_p.tif"))] if not r.returncode else []
+    check("C21: the gray scan is stored with the predictor", scan == ["candidate"], str(scan))
+    good = [make_padded(cp(export, folder / "a [1] 50%off.TIF")),
+            make_padded(cp(varied / C21_SCAN, folder / "scan {1,2} (2).tif")),
+            cp(build / "gray_p.tif", folder / "0014_14 (2) [FINAL].tiff"),
+            make_padded(cp(varied / C21_PLAIN[1], folder / "夏 100%d.tif"))]
+    bad = [cp(export, folder / "real [2].tif"),
+           make_padded(cp(varied / C21_SCAN, folder / "real infrared {3}.tif"), pages=(0, 1))]
+    refs = {f: cp(f, LANE_DIR / "c21_ref" / f.name) for f in good}
+    sums = {f: md5(f) for f in (*good, *bad)}
+    os.chmod(good[0], 0o444)
+    asked, buf = [], io.StringIO()
+
+    def answer(prompt=""):
+        asked.append(prompt)
+        if "Compress padded files" in prompt:
+            return "y"
+        return "2" if "Workers" in prompt and CURRENT_LANE == "parallel" else \
+            "1" if "Workers" in prompt else ""
+    old = (convert_tiff.step_folder, convert_tiff.RICH_AVAILABLE, builtins.input)
+    t = time.time()
+    try:
+        convert_tiff.step_folder = lambda cfg, *a, **k: folder
+        convert_tiff.RICH_AVAILABLE, builtins.input = False, answer
+        convert_tiff.DIAGNOSE_CACHE, cache = False, convert_tiff.DIAGNOSE_CACHE
+        with redirect_stdout(buf):
+            convert_tiff.run_diagnose_tiffs(SimpleNamespace(config=convert_tiff.ToolConfig(),
+                                                            save_config=lambda: None))
+    finally:
+        convert_tiff.step_folder, convert_tiff.RICH_AVAILABLE, builtins.input = old
+        convert_tiff.DIAGNOSE_CACHE = cache
+    out = buf.getvalue()
+    (LOGS / f"{CURRENT_LANE}__c21.log").write_text(out + "\nPROMPTS:\n" + "\n".join(asked), encoding="utf-8")
+    print(f"   [c21] {time.time() - t:.0f}s", flush=True)
+    check("C21: 4 padded, 1 partly padded, 1 real", "Compressing 4 file(s)" in out
+          and "partly padded: pages 0 and 1 padded, page 2 real 16-bit" in out
+          and re.search(r"\] real 16-bit .*real \[2\]\.tif", out) is not None)
+    for f in good:
+        backup = f.parent / "OLD_PADDED" / f.name
+        check(f"C21: {f.name}: converted, the original whole in OLD_PADDED",
+              backup.is_file() and md5(backup) == sums[f] and md5(f) != sums[f])
+        check(f"C21: {f.name}: every sample of every page (tifffile)", _every_sample_in_8_bits(refs[f], f))
+        diff = tw.tiff_metadata_diff(str(refs[f]), str(f), may_change=tw.PADDED_MAY_CHANGE)
+        check(f"C21: {f.name}: every tag kept", diff == [], "; ".join(diff)[:300])
+    check("C21: the original keeps its read-only mark and its spelling",
+          not os.access(folder / "OLD_PADDED" / good[0].name, os.W_OK)
+          and good[0].name in os.listdir(folder))
+    markers = [[p.get(254) for p in tw.tiffraw.page_numbers(str(f), (254,))] for f in (refs[good[1]], good[1])]
+    check("C21: the scan's three page markers kept", markers[0] == markers[1] == [[0], [1], [4]], str(markers))
+    for f in bad:
+        check(f"C21: {f.name}: left as it was", md5(f) == sums[f])
+    left = sorted(p.name for p in folder.iterdir() if p.is_file())
+    check("C21: nothing is left beside the photos", left == sorted(f.name for f in sums), str(left))
+    # the conversion by itself, on the two it must never touch (an old verdict may name them)
+    buf, rich = io.StringIO(), convert_tiff.RICH_AVAILABLE
+    convert_tiff.RICH_AVAILABLE = False
+    with redirect_stdout(buf):
+        done = convert_tiff._compress_padded_files(bad, None, 2, SimpleNamespace(config=convert_tiff.ToolConfig()))
+    convert_tiff.RICH_AVAILABLE = rich
+    said = buf.getvalue()
+    check("C21: the conversion refuses a real photo and a real infrared page before it writes",
+          done == {"converted": 0, "failed": []} and "page 0 holds real 16-bit data" in said
+          and "page 2 holds real 16-bit data" in said and all(md5(f) == sums[f] for f in bad)
+          and sorted(p.name for p in folder.iterdir() if p.is_file()) == left, said[-300:])
+    os.rename(folder / "OLD_PADDED", folder / "OLD_TIFFs")
+    ok = _wizard(convert_tiff.run_purge_old_tiffs, folder, "c21_purge")
+    kept = sorted(p.name for p in (folder / "OLD_TIFFs").rglob("*") if p.is_file()) \
+        if (folder / "OLD_TIFFs").is_dir() else []
+    check("C21: Delete OLD_TIFFs lets the four originals go", ok is True and kept == [], str(kept))
+    check("C21: and leaves the photos", all(f.is_file() for f in sums))
+
+
 def run_checks_for_lane(lane, fixtures, A1, A2, raw_scan, tiff_scan):
     global CURRENT_LANE, LANE_DIR, LOGS
     CURRENT_LANE = lane
@@ -1277,6 +1413,7 @@ def run_checks_for_lane(lane, fixtures, A1, A2, raw_scan, tiff_scan):
     else:
         print("\n(no TIFF_scans_varied fixture: C17 skipped)")
         skips.append(f"C17 skipped [{lane}]: TIFF_scans_varied lacks {', '.join(C17_SCANS)}")
+    c21(fixtures, A1)
 
 
 def pick_tiff16(fixtures):

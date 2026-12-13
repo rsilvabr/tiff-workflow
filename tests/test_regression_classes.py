@@ -64,7 +64,7 @@ from tiff_workflow.wizard import (
 
 REPO = Path(__file__).resolve().parent.parent
 from backends import (BACKENDS, LANES, backend_cmd, fake_nothing_written_wrong,
-                      fake_padded_metadata, fake_purge_metadata,
+                      fake_padded_metadata, fake_purge_metadata, is_padded_temp,
                       run_backend,  # noqa: E402
                       stdin_bytes)
 
@@ -702,7 +702,7 @@ class TestFailClosedGates:
                 calls.append(cmd)
             is_old = "old" in Path(cmd[-1]).name
             fmt = cmd[cmd.index("-format") + 1] if "-format" in cmd else ""
-            if fmt == "%w %h":
+            if fmt == "%w %h\n":
                 return dims_old if is_old else dims_new
             if fmt == "%n\n":
                 return pages_old if is_old else pages_new
@@ -772,11 +772,10 @@ class TestFailClosedGates:
             if "null:" in cmd:
                 return SimpleNamespace(returncode=0, stdout="", stderr="")
             if "identify" in cmd:
-                is_tmp = "tmp8_" in Path(cmd[-1].rstrip("[0]")).name
+                is_tmp = is_padded_temp(cmd[-1])
                 fmt = cmd[cmd.index("-format") + 1]
                 if fmt.startswith("%[tiff:subfiletype]"):
-                    # Page-layout probe (_tiff_extra_pages_are_thumbnails / the SubfileType
-                    # restore). Answer "single page" so the parametrized cases below still
+                    # Page-layout probe (the SubfileType restore). Answer "single page" so the parametrized cases below still
                     # exercise the verification gate they were written for, instead of being
                     # short-circuited by this earlier -- and equally fail-closed -- check.
                     return SimpleNamespace(returncode=0, stdout="|100|100\n", stderr="")
@@ -871,6 +870,10 @@ class TestStagingIsolation:
     between its OLD_PADDED backup and its final move lost the file from the source folder.
     """
 
+    @pytest.fixture(autouse=True)
+    def _metadata_step(self, monkeypatch):
+        fake_padded_metadata(monkeypatch, convert_tiff)
+
     def test_staging_is_run_scoped_and_removed(self, tmp_path, monkeypatch):
         src = tmp_path / "photo.tif"
         src.write_bytes(b"x" * 2000)
@@ -889,27 +892,32 @@ class TestStagingIsolation:
         assert (other / "someone_elses.tif").read_bytes() == b"in flight", (
             "cleanup destroyed a concurrent run's staging file"
         )
-        leftovers = [p for p in temp_root.glob("compress_staging_*")]
+        assert src.read_bytes() == b"z" * 100, "nothing was converted"
+        leftovers = [p for p in temp_root.iterdir() if p != other]
         assert not leftovers, f"this run's staging was not cleaned up: {leftovers}"
 
-    def test_two_runs_use_different_staging_dirs(self, tmp_path, monkeypatch):
+    def test_two_runs_use_different_staged_names(self, tmp_path, monkeypatch):
+        """A folder of its own per run until audit round 56; now an id in each name, the shape the
+        sweeps know."""
         seen = []
 
         def spy(cmd, **kwargs):
             cmd = [str(c) for c in cmd]
             if "-depth" in cmd:
-                seen.append(Path(cmd[-1]).parent.name)
+                seen.append(Path(cmd[-1]).name)
             return TestFailClosedGates._padded_fake()(cmd, **kwargs)
 
         monkeypatch.setattr(subprocess, "run", spy)
         cfg = SimpleNamespace(config=ToolConfig())
         temp_root = tmp_path / "temp"
         for i in (1, 2):
-            src = tmp_path / f"photo{i}.tif"
+            src = tmp_path / str(i) / "photo.tif"
+            src.parent.mkdir()
             src.write_bytes(b"x" * 2000)
             _compress_padded_files([src], temp_root, workers=1, cfg=cfg)
 
-        assert len(seen) == 2 and seen[0] != seen[1], f"staging dir reused across runs: {seen}"
+        assert len(seen) == 2 and seen[0] != seen[1], f"a staged name reused across runs: {seen}"
+        assert all(is_padded_temp(n) and n.endswith("_photo.tif") for n in seen), seen
 
 
 # -- CLASS 5: destination collision ---------------------------------
@@ -1422,8 +1430,9 @@ class TestPaddedConversionRespectsPages:
 
         status = convert_tiff._process_single_padded(src, staging).status
 
-        assert status == "multi_page_refused", status
-        assert src.read_bytes() == before
+        # since audit round 56 for what it holds, not for its number of pages
+        assert status == "real_16bit", status
+        assert src.read_bytes() == before and list(staging.iterdir()) == []
 
     @requires_tools
     def test_thumbnail_pair_is_still_converted(self, tmp_path):
@@ -1441,19 +1450,6 @@ class TestPaddedConversionRespectsPages:
         assert read_subfiletypes(tmp8)[1].upper() in ("REDUCEDIMAGE", "REDUCED"), (
             "SubfileType markers were not restored after -depth 8"
         )
-
-    @requires_tools
-    def test_page_layout_classifier_matches_safemode(self, tmp_path):
-        ir = tmp_path / "ir.tif"
-        make_multipage_tiff(ir, [None, 1, 4])
-        thumb = tmp_path / "thumb.tif"
-        make_multipage_tiff(thumb, [None, 1])
-        single = tmp_path / "single.tif"
-        make_tiff(single)
-
-        assert convert_tiff._tiff_extra_pages_are_thumbnails(ir) is False
-        assert convert_tiff._tiff_extra_pages_are_thumbnails(thumb) is True
-        assert convert_tiff._tiff_extra_pages_are_thumbnails(single) is True
 
 
 class TestCopyExifExcludeFolders:

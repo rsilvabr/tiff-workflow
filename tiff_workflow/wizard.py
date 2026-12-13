@@ -95,7 +95,7 @@ import threading
 import time
 import uuid
 from collections import Counter
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -1370,23 +1370,34 @@ def _timeout_load(workers: int):
         _TIMEOUT_LOAD = 1
 
 
-#: Set when the running pool is stopped (Ctrl+C): a worker that reads a file itself asks it between
-#: two blocks (tw.tiffraw.sample_scan's `stop`). A new one for every pool.
-_pool_stop = threading.Event()
+#: The stop of the pool a worker thread belongs to (_run_pool gives it to each of its threads).
+_pool_local = threading.local()
 
 
-def _run_pool(items: list, work, workers: int, on_done, error_result, verb: str) -> None:
+def _stopping() -> bool:
+    """In a worker thread: its pool was stopped (Ctrl+C). A worker that reads a file itself asks it
+    between two blocks (tw.tiffraw.sample_scan's `stop`). False in any other thread."""
+    stop = getattr(_pool_local, "stop", None)
+    return stop is not None and stop.is_set()
+
+
+def _run_pool(items: list, work, workers: int, on_done, error_result, verb: str,
+              on_stop=None) -> None:
     """`work(item)` for every item on `workers` threads (Diagnose's check, the padded
     conversion). Each result is handed to `on_done(n, result)` on THIS thread as soon as it
     is in (n counts from 1); a work that raised is replaced by `error_result(item, exc)`.
     A progress line every 25 items. On Ctrl+C the items not started yet are cancelled
-    instead of all being run first, and _pool_stop tells the running ones."""
-    global _pool_stop
+    instead of all being run first, and _stopping tells the running ones. With `on_stop` the pool
+    then waits for those, and hands it every result nobody was given (the padded conversion: an 8-bit
+    file that will not land). A second Ctrl+C ends the wait."""
     total = len(items)
     t_start = time.time()
-    stop = _pool_stop = threading.Event()
+    stop = threading.Event()
     with _timeout_load(workers):
-        executor = concurrent.futures.ThreadPoolExecutor(max_workers=workers)
+        executor = concurrent.futures.ThreadPoolExecutor(
+            max_workers=workers, initializer=lambda: setattr(_pool_local, "stop", stop))
+        futures: Dict[Any, Any] = {}
+        given = set()
         try:
             futures = {executor.submit(work, item): item for item in items}
             pending, done = set(futures), 0
@@ -1403,6 +1414,7 @@ def _run_pool(items: list, work, workers: int, on_done, error_result, verb: str)
                     except Exception as e:
                         result = error_result(futures[future], e)
                     on_done(done, result)
+                    given.add(future)
                     if done % 25 == 0 and done < total:
                         spent = time.time() - t_start
                         _say(f"  {done}/{total} {verb} in {_fmt_duration(spent)} -- about "
@@ -1410,6 +1422,12 @@ def _run_pool(items: list, work, workers: int, on_done, error_result, verb: str)
         except BaseException:
             stop.set()
             executor.shutdown(wait=False, cancel_futures=True)
+            running = {f for f in futures if f not in given and not f.cancelled()} if on_stop else set()
+            while running:
+                ended, running = concurrent.futures.wait(running, timeout=0.2)
+                for future in ended:
+                    if not future.cancelled() and future.exception() is None:
+                        on_stop(future.result())
             raise
         else:
             executor.shutdown(wait=True)
@@ -3354,16 +3372,15 @@ def _rmse_value(output: str) -> Tuple[Optional[float], str]:
     return (float(match.group(1)) if match else None), output
 
 
-@_scoped_magick_aliases
 def _tiff_dimensions(path):
     """(width, height) of page 0; (None, None) when it cannot be read."""
     try:
         result = _run_captured(
-            ["magick", "identify", "-ping", "-format", "%w %h", f"{_magick_spec(path)}[0]"],
+            ["magick", "identify", "-ping", "-format", "%w %h\n", *_magick_plain(path)],
             _work_timeout(30, path), text=True
         )
         if result.returncode == 0:
-            parts = result.stdout.strip().split()
+            parts = result.stdout.split("\n", 1)[0].split()
             if len(parts) >= 2:
                 return int(parts[0]), int(parts[1])
         return None, None
@@ -4126,7 +4143,7 @@ def _file_verdict(path: Path, budget: Optional["_MemoryBudget"]) -> Tuple[str, s
     Raises _Unchecked where no verdict can be given."""
     try:
         with _SAMPLE_READERS:
-            scan = tw.tiffraw.sample_scan(tw.long_path(tw.full_path(str(path))), _pool_stop.is_set)
+            scan = tw.tiffraw.sample_scan(tw.long_path(tw.full_path(str(path))), _stopping)
     except tw.tiffraw.TiffDamaged as e:
         raise _Unchecked(f"ERROR: damaged, {e}") from None
     except tw.tiffraw.TiffRawError as e:
@@ -4195,6 +4212,15 @@ def _scope_parts(scope: Optional[str]) -> List[str]:
     return [p.lower() for p in re.split(r"[\\/]+", (scope or "").strip()) if p]
 
 
+def _is_temp_file_name(name: str) -> bool:
+    """A staged file or a temp sibling of this toolkit, by its name, as the backends leave them out:
+    since audit round 56 the padded conversion writes next to the photos. Not one whose id is digits
+    only: that is a photo with a date in front (tw.sweep_leftovers, condition 6)."""
+    m = tw.LEFTOVER_NAME_RE.search(name)
+    ids = re.search(r"([0-9a-f]{8})_([0-9a-f]{12})", m.group(0), re.I) if m else None
+    return ids is not None and not (ids.group(1) + ids.group(2)).isdigit()
+
+
 def _diagnose_targets(roots, scope: str = "", skip_names: str = "") -> List[Path]:
     """The TIFFs Diagnose checks under `roots`, sorted.
 
@@ -4204,7 +4230,8 @@ def _diagnose_targets(roots, scope: str = "", skip_names: str = "") -> List[Path
     `_EXPORT/TIFF16` keeps `<root>/2025/Shoot/_EXPORT/TIFF16/a.tif` and everything
     below it -- and everything under a root that already is such a folder. A name in
     the scope is exempt from the tool-output skip: the export marker is one of those
-    names, and a scope that names it must be able to enter it.
+    names, and a scope that names it must be able to enter it. The temporary files of this
+    toolkit are left out, and counted (_is_temp_file_name).
     `skip_names` is a ';'-separated list of file-name patterns (`*NXSTUDIO*`),
     case-insensitive.
     """
@@ -4212,6 +4239,7 @@ def _diagnose_targets(roots, scope: str = "", skip_names: str = "") -> List[Path
     skip_dirs = _TOOL_OUTPUT_PARTS - set(want)
     patterns = [p.lower() for p in _split_semicolons(skip_names)]
     found: List[Path] = []
+    leftovers: List[Path] = []
     roots = list(roots)
     # A photo library on a hard disk takes minutes to walk: report every few seconds.
     _say(f"Searching for TIFFs under {'; '.join(str(r) for r in roots)} ...", "dim")
@@ -4237,8 +4265,14 @@ def _diagnose_targets(roots, scope: str = "", skip_names: str = "") -> List[Path
                     continue
                 if any(fnmatch.fnmatchcase(low, p) for p in patterns):
                     continue
+                if _is_temp_file_name(name):
+                    leftovers.append(Path(dirpath) / name)
+                    continue
                 found.append(Path(dirpath) / name)
     _say(f"  Found {len(found)} TIFF(s) in {folders} folder(s) ({time.time() - t0:.0f}s)", "dim")
+    if leftovers:
+        _say(f"  Left out {len(leftovers)} temporary file(s) of this toolkit, of a run at work now or one "
+             f"that was killed: {leftovers[0]}", "dim")
     return sorted(found)
 
 
@@ -4335,7 +4369,7 @@ def _ask_line(prompt_text: str, default: str) -> str:
 
 
 def _usable_temp_dir(path, style: str) -> Optional[Path]:
-    """The temp folder `path`, made when it is missing; None -- the system temp folder -- when
+    """The temp folder `path`, made when it is missing; None -- next to each photo -- when
     no folder is given or it cannot be made (said on the screen, in `style`)."""
     if not path:
         return None
@@ -4343,7 +4377,7 @@ def _usable_temp_dir(path, style: str) -> Optional[Path]:
     try:
         temp_dir.mkdir(parents=True, exist_ok=True)
     except OSError as e:
-        _say(f"Cannot use temp dir {temp_dir}: {e} -- using system temp.", style)
+        _say(f"Cannot use temp dir {temp_dir}: {e} -- the 8-bit files are written next to the photos.", style)
         return None
     return temp_dir
 
@@ -4353,10 +4387,11 @@ def _ask_temp_dir() -> Optional[Path]:
     land (the check itself writes nothing: _diagnose_file). ONE question, the
     same on both screens (v3.1 phase 6, F3/F4: the Rich screen asked yes/no and then the
     path, the plain one the path under a question that read like yes/no -- so a "y" made a
-    folder named y in the current folder). A yes/no word is read as one: no = the system
-    temp folder, yes = asked for the path. A relative path is made absolute and shown before
-    it is used; None = the system temp folder."""
-    answer = _ask("\nTemp folder for converting padded files (Enter = the system temp folder)",
+    folder named y in the current folder). A yes/no word is read as one: no = none, yes = asked
+    for the path. A relative path is made absolute and shown before it is used; None = next to each
+    photo (the owner's decision, audit round 56: it was the system temp folder, which costs two
+    copies on the system's SSD)."""
+    answer = _ask("\nTemp folder for converting padded files (Enter = next to each photo)",
                   style="")
     if answer.lower() in _NO_WORDS:
         answer = ""
@@ -4653,7 +4688,7 @@ def _run_diagnose_journal(cfg, entry: Dict, title: str, unattended: bool = False
         _say(f"\nConverting {len(padded)} padded file(s) to 8-bit ZIP...", "cyan")
         # audit round 28: the check phase falls back to the system temp when the saved
         # temp_dir cannot be made; this phase re-read the saved value and ended in a
-        # traceback. Same fallback here.
+        # traceback. No folder saved, or none that can be made: next to the photos.
         temp_dir = _usable_temp_dir(d.get("temp_dir"), "yellow")
         done = _compress_padded_files(padded, temp_dir, workers, cfg)
         n = (done or {}).get("converted", 0) if isinstance(done, dict) else 0
@@ -4690,57 +4725,6 @@ def _run_diagnose_journal(cfg, entry: Dict, title: str, unattended: bool = False
     except OSError as e:
         _say(f"WARNING: could not write the report: {e}", "yellow")
     return 1 if (by_status["error"] or conv_failed) else 0
-
-
-def _tiff_extra_pages_are_thumbnails(tiff_path) -> Optional[bool]:
-    """The wizard's own tiff_has_only_subfile_pages (tiff_workflow/common.py).
-
-    True when every page beyond IFD0 is a thumbnail: tagged REDUCEDIMAGE/REDUCED AND
-    strictly smaller than the main image. False when any extra page is a real page
-    (scanner IR MASK, Photoshop layer, second photo). None when it cannot be determined.
-
-    audit round 16: an UNTAGGED page that is merely strictly smaller than page 0 used to
-    be excused here, and the padded-compress path then lossily down-converted it. The
-    purge-path classifier (_image_page_indices) has always required the tag -- being
-    wrong there deletes the last backup. The two classifiers now use the same rule, and
-    an untagged extra page refuses the lossy path (fail closed). Every thumbnail this
-    toolkit writes is tagged (Set-TiffThumbMarkers), so the strict rule still covers the
-    case it exists for.
-
-    MASK and PAGE are deliberately NOT accepted, exactly like the backends' safe_mode
-    calls: a full-size IR channel is a real page, not a preview.
-    """
-    try:
-        r = _run_captured(
-            ["magick", "identify", "-ping", "-format", "%[tiff:subfiletype]|%w|%h\n",
-             *_magick_plain(tiff_path)],
-            _work_timeout(30, tiff_path), text=True,
-        )
-        if r.returncode != 0 or not r.stdout:
-            return None
-        lines = [ln for ln in r.stdout.splitlines() if ln.strip()]
-    except Exception:
-        return None
-
-    if len(lines) <= 1:
-        return True
-
-    def _wh(parts):
-        try:
-            return int(parts[1]), int(parts[2])
-        except (IndexError, ValueError):
-            return 0, 0
-
-    main_w, main_h = _wh(lines[0].strip().split("|"))
-    for line in lines[1:]:
-        parts = line.strip().split("|")
-        w, h = _wh(parts)
-        # Same rule as _image_page_indices (audit round 16): tag AND strictly smaller -- the
-        # marked half of the one thumbnail rule (audit round 45).
-        if not tw.marked_thumbnail(parts[0].strip().upper() in tw.THUMBNAIL_PAGE_TYPES,
-                                   w, h, main_w, main_h):
-            return False
-    return True
 
 
 def _tiff_page_count(path) -> Optional[int]:
@@ -4883,11 +4867,100 @@ def _padded_pixels_status(orig: Path, new8: Path, layout: List[Dict]
     return None if layout else ("pixel_compare_failed", "no page")
 
 
+def _prove_padded(path: Path) -> Tuple[List[Dict], Optional[Tuple[str, Optional[str]]]]:
+    """(the sample layout, None) when EVERY 16-bit page of the file, as it is now, is proven to hold
+    8-bit data stretched to 16 bits; ([], (status, why)) when it is not, or cannot be said. The first
+    step of the conversion (audit round 56): nothing is written, and no tool that writes is started,
+    before it. The verdict of Diagnose and its cache authorise nothing.
+
+    The proof is tw.tiffraw.sample_scan's, which reads the samples itself; ImageMagick settles only a
+    page that is stored in a way not read there, and never one whose header does not fit its samples.
+    One page with real 16-bit data refuses the whole file. So does a file whose pages are not all
+    counted alike -- by the scan, by a strict reading of the directories (a chain that breaks ends
+    the scan without a word) and by ImageMagick, which writes the copy."""
+    def no(status: str, why: Optional[str] = None):
+        return [], (status, why)
+    cannot = tw.open_problem(path)
+    if cannot:
+        return no("page_layout_unreadable", cannot)
+    try:
+        scan = tw.tiffraw.sample_scan(tw.long_path(tw.full_path(str(path))), _stopping)
+        real = [i for i, p in enumerate(scan) if p.verdict in ("real", "lowzero")]
+        if real:
+            return no("real_16bit", f"{_pages_text(real)} {'hold' if len(real) > 1 else 'holds'}")
+        pages = len(tw.tiffraw.read_structure(str(path)).pages)
+    except tw.tiffraw.TiffDamaged as e:
+        return no("source_damaged", str(e))
+    except tw.tiffraw.TiffRawError as e:
+        return no("page_layout_unreadable", tw.one_line(str(e))[:200])
+    layout = _tiff_sample_layout(path)
+    if layout is None:
+        return no("layout_unreadable", tw.open_problem(path) or None)
+    # audit round 49 (rounds 45/46 notes): the backends' two source gates, here too -- a float
+    # page (float16 reads as 16-bit to magick; its compare cannot prove float values) is never
+    # rewritten, and a Deflate source that does not inflate is damaged, never "converted"
+    if _layout_is_float(layout) or tw.tiff_has_float_page(str(path)):
+        return no("float_refused")
+    try:
+        tw.tiffraw.check_deflate(str(path))
+    except tw.tiffraw.TiffDamaged as e:
+        return no("source_damaged", str(e))
+    except (tw.tiffraw.TiffRawError, OSError):
+        pass                    # a structure tiffraw does not read: no verdict (as compress)
+    # audit round 54 (F3): a page whose samples the pixel gate below cannot judge is refused
+    # before anything is written -- signed integers passed it and came out as int8, moved
+    unproven = _unproven_page(path, layout)
+    if unproven:
+        return no("samples_not_judged", unproven)
+    for i, p in enumerate(scan):
+        if p.verdict == "unfit":
+            return no("not_proven", f"page {i} does not fit its samples: {p.why}")
+    if not any(_is_16bit_page(p) for p in layout):
+        return no("not_16bit")      # an old verdict: the file is not what was diagnosed
+    by_magick = _tiff_page_count(path)
+    if by_magick is None:
+        return no("page_count_mismatch", tw.open_problem(path) or None)
+    if not len(scan) == pages == len(layout) == by_magick:
+        return no("not_proven", f"its pages are not counted alike: {len(scan)} here, {pages} in the "
+                                f"directories, {by_magick} by ImageMagick")
+    open_ = [i for i, p in enumerate(scan) if p.verdict in ("candidate", "unread")]
+    if len(open_) > _MAGICK_PAGES:
+        return no("not_proven", f"only ImageMagick can read {len(open_)} of its pages")
+    for i, p in enumerate(scan):
+        if (p.verdict == "other") == _is_16bit_page(layout[i]):
+            return no("not_proven", f"page {i}: its depth is not read alike ({p.why or p.verdict}, "
+                                    f"{layout[i]['bits']})")
+    for i in open_:
+        try:
+            if _page_by_magick(path, i, scan, layout, None) != "padded":
+                return no("real_16bit", f"page {i} holds")
+        except _Unchecked as e:
+            return no("proof_failed", re.sub("^ERROR: ", "", str(e)))
+    return layout, None
+
+
+def _second_witness(orig: Path, new8: Path) -> Tuple[Optional[Tuple[str, str]], str]:
+    """(None or (status, why) of a refusal, the pages ImageMagick alone has compared): our own reader
+    compares every sample of the WRITTEN file with the source (tw.tiffraw.compare_samples; audit
+    round 56). ImageMagick wrote the file, and its own compare reads both the same way, right or
+    wrong: a planar gray photo that came out as its alpha was RMSE 0 (round 54, B1 to B3)."""
+    try:
+        pages = tw.tiffraw.compare_samples(str(orig), str(new8), _stopping)
+    except tw.tiffraw.TiffRawError as e:
+        return ("second_compare_failed", tw.one_line(str(e))[:200]), ""
+    for i, p in enumerate(pages):
+        if p.same is False:
+            return ("samples_changed", f"page {i}: {p.why}"), ""
+    return None, "; ".join(f"page {i} ({p.why})" for i, p in enumerate(pages) if p.same is None)
+
+
 @dataclass(frozen=True)
 class PaddedResult:
     """What _process_single_padded did with one file. Only "ok" lands the 8-bit file `tmp8`
-    (_compress_padded_files does it); any other status leaves the original untouched, and a
-    `tmp8` it wrote is the caller's to drop."""
+    (_compress_padded_files does it); any other status leaves the original untouched, and no
+    `tmp8`: `left` is True when it could not be deleted. `seen`: the size and write time the
+    original had before it was read; without them nothing lands. `one_witness`: the pages only
+    ImageMagick has compared (_second_witness)."""
     name: str
     parent: Path
     status: str
@@ -4897,217 +4970,217 @@ class PaddedResult:
     exif_ok: bool = False
     error: Optional[str] = None
     tmp8: Optional[Path] = None
+    seen: Optional[Tuple[int, int]] = None
+    one_witness: str = ""
+    left: bool = False
 
 
-@_scoped_magick_aliases
+def _drop_temp(path: Path) -> bool:
+    """Delete an 8-bit file that does not land, and exiftool's temp file beside it: True when both
+    are gone. Tried for two seconds: a virus scanner, or an ImageMagick that was just stopped, can
+    hold a file a moment longer. It is deleted by its own name, and it has no other one: until audit
+    round 56 ImageMagick read it through a hard link, and a refused file stayed whole in the
+    link's folder in the root of the drive (round 54's m6)."""
+    for attempt in range(10):
+        if attempt:
+            time.sleep(0.2)
+        tw.remove_temp_file(str(path))
+        if all(tw.presence(f"{path}{end}") == "absent" for end in ("", "_exiftool_tmp")):
+            return True
+    return False
+
+
 def _process_single_padded(tiff_path, staging) -> PaddedResult:
-    """Convert one padded file to an 8-bit ZIP in `staging`, through every gate in order."""
+    """Convert one padded file to an 8-bit ZIP, through every gate in order: next to the photo, as
+    the temp sibling the landing then renames (`staging` None), or in the folder `staging`. Both
+    names have a shape the sweeps know. A file that is not "ok" is gone when this returns."""
+    run_id = tw.new_run_id()
+    tmp8 = Path(tw.new_temp_sibling_path(str(tiff_path), run_id) if staging is None
+                else staging / tw.staged_name(run_id, tiff_path.name))
+    result = None
+    try:
+        result = _convert_padded(tiff_path, tmp8)
+    finally:
+        gone = (result is not None and result.status == "ok") or _drop_temp(tmp8)
+    return result if gone else replace(result, left=True)
+
+
+def _convert_padded(tiff_path: Path, tmp8: Path) -> PaddedResult:
+    """Prove `tiff_path` padded, write its 8-bit ZIP as `tmp8`, and check that file."""
     name = tiff_path.name
     parent = tiff_path.parent
-    unique_id = uuid.uuid4().hex[:8]
-    # Bracket-free staging name (audit round 16): tmp8 feeds an ImageMagick OUTPUT spec
-    # (_magick_spec below), and no '[' escape exists on Windows -- a bracket in `name`
-    # would make magick write a different file than the one we verify and move.
-    tmp8 = staging / f"tmp8_{unique_id}_{name.replace('[', '(').replace(']', ')')}"
-    status = None
+    # before the first read of it: the landing compares again, right before the swap (F8)
+    seen = tw.file_identity(tiff_path)
 
     def res(status, error=None) -> PaddedResult:
-        return PaddedResult(name, parent, status, error=error, tmp8=tmp8)
+        return PaddedResult(name, parent, status, error=error, tmp8=tmp8, seen=seen)
 
-    # The conversion below rewrites the WHOLE file, and the verdict that brought it here may be an
-    # old one. On a scanner RGB+IR scan whose RGB is padded, that would down-convert an IR channel
-    # that may hold real 16-bit data. Refuse those files; a Capture
-    # One main+thumbnail pair is still converted (the thumbnail is already 8-bit).
-    # Fail-closed: an undeterminable page layout is refused too.
-    extras_ok = _tiff_extra_pages_are_thumbnails(tiff_path)
-    if extras_ok is not True:
-        status = "multi_page_refused" if extras_ok is False else "page_layout_unreadable"
-        return res(status, tw.open_problem(tiff_path) or None if extras_ok is None else None)
-
-    # audit round 28: magick reduces an all-neutral RGB page to one gray channel (and writes
-    # a neutral RGB+IR scan with half its samples), and the pixel gate below compares through
-    # magick's own decode, which cannot tell them apart. Read the layout first (fail closed),
-    # pin it with -type, and compare it again after the write.
-    src_layout = _tiff_sample_layout(tiff_path)
-    if src_layout is None:
-        return res("layout_unreadable", tw.open_problem(tiff_path) or None)
-    # audit round 49 (rounds 45/46 notes): the backends' two source gates, here too -- a float
-    # page (float16 reads as 16-bit to magick; its compare cannot prove float values) is never
-    # rewritten, and a Deflate source that does not inflate is damaged, never "converted"
-    if _layout_is_float(src_layout) or tw.tiff_has_float_page(str(tiff_path)):
-        return res("float_refused")
-    try:
-        tw.tiffraw.check_deflate(str(tiff_path))
-    except tw.tiffraw.TiffDamaged as e:
-        return res("source_damaged", str(e))
-    except (tw.tiffraw.TiffRawError, OSError):
-        pass                    # a structure tiffraw does not read: no verdict (as compress)
-    # audit round 54 (F3): a page whose samples the pixel gate below cannot judge is refused
-    # before anything is written -- signed integers passed it and came out as int8, moved
-    unproven = _unproven_page(tiff_path, src_layout)
-    if unproven:
-        return res("samples_not_judged", unproven)
-    if not any(_is_16bit_page(p) for p in src_layout):
-        return res("not_16bit")     # an old verdict: the file is not what was diagnosed
+    if seen is None:
+        return res("page_layout_unreadable", tw.open_problem(tiff_path) or None)
+    units = tw.path_units(str(tmp8))
+    if units > tw.MAGICK_MAX_PATH:
+        return res("temp_path_too_long", f"{units} characters, Windows allows {tw.MAGICK_MAX_PATH}")
+    src_layout, refused = _prove_padded(tiff_path)
+    if refused:
+        return res(*refused)
     type_args = _magick_keep_type_args(src_layout)
 
     try:
-        try:
-            result = _run_captured(
-                ["magick", *_magick_plain(tiff_path), "-depth", "8"] + type_args
-                + ["-compress", "zip"] + tw.zip_level_args(PADDED_ZIP_LEVEL)
-                + [tw.magick_path_spec(tmp8)],
-                _work_timeout(CONVERT_TIMEOUT_S, tiff_path)
-            )
-        except FileNotFoundError:
-            status = "magick_not_found"
-            return res(status)
-        except Exception as e:
-            status = "error"
-            return res(status, str(e))
+        result = _run_captured(
+            ["magick", *_magick_plain(tiff_path), "-depth", "8"] + type_args
+            + ["-compress", "zip"] + tw.zip_level_args(PADDED_ZIP_LEVEL)
+            + [tw.magick_path_spec(tmp8)],
+            _work_timeout(CONVERT_TIMEOUT_S, tiff_path)
+        )
+    except FileNotFoundError:
+        return res("magick_not_found")
+    except Exception as e:
+        return res("error", str(e))
+    if result.returncode != 0:
+        return res("magick_error")
+    if not tmp8.exists():
+        return res("missing")
 
-        if result.returncode != 0:
-            status = "magick_error"
-            return res(status)
-
-        if not tmp8.exists():
-            status = "missing"
-            return res(status)
-
-        # audit round 39 (R3a): the metadata goes through the compress rewrite's own path,
-        # tw.finish_written_tiff -- by value, the blocks magick carried exactly left as they are
-        # (crs:HealVersion), the page tags byte for byte (a scanner's private tags), the tags the
-        # writers invented deleted, the page markers and the History entry in the SAME command.
-        # The '%' route is tw.backup_tiff_metadata's container. Until dev4 an `-all:all` copy of
-        # its own lost all of that, and this file REPLACES its original.
-        # Every exiftool call of the step has a size-scaled timeout, as dev4's had (a hung
-        # exiftool is a failed step, never a worker stuck without a message; round 39, N-1).
-        exif_timeout = _work_timeout(60, tiff_path)
-        try:
-            facts = tw.tiff_facts(str(tiff_path), timeout=exif_timeout)
-            meta = tw.backup_tiff_metadata(str(tiff_path), str(tmp8), timeout=exif_timeout)
-        except tw.ToolError as e:
-            status = "metadata_not_carried"
-            return res(status, f"the tags cannot be read ({tw.one_line(str(e))[:200]})")
-        try:
-            # Min/MaxSampleValue written for 8 bits first, so the 16-bit values are not carried
-            lost = tw.padded_sample_values(str(tiff_path), str(tmp8))
-            # magick drops the per-page SubfileType markers on rewrite (a Capture One thumbnail
-            # came back stamped PAGE). None = the source's page count unreadable: the markers
-            # count as failed, which the gates below report after the page-count gate.
-            markers = tw.subfile_marker_args(str(tiff_path), facts.subfile_types,
-                                             _work_timeout(30, tiff_path))
-            done = tw.finish_written_tiff(str(tmp8), meta or str(tiff_path), markers,
-                                          _PADDED_HISTORY, src_iptc_times=facts.iptc_times,
-                                          src=str(tiff_path), src_present=facts.present,
-                                          timeout=exif_timeout)
-        finally:
-            tw.remove_quietly(meta)
-        # The History entry is the only record that this file held 16-bit samples: not
-        # written = treated like a failed copy (original preserved).
-        exif_ok = done.metadata and done.history
-        # A tag that cannot be carried: refused, never written without it -- the conversion
-        # replaces the original (decision 46, mode 8's rule). Not when the copy itself failed:
-        # the metadata gate below then says so (compress does the same).
-        lost = tuple(sorted(set(lost) | set(done.lost)))
-        if lost and done.metadata:
-            status = "tags_not_carried"
-            return res(status, " ".join(str(c) for c in lost))
-
-        # Integrity check: ensure the compressed file decodes and dimensions match
-        try:
-            verify_result = _run_captured(
-                ["magick", *_magick_plain(tmp8), "null:"],
-                _work_timeout(30, tmp8)
-            )
-            if verify_result.returncode != 0:
-                status = "integrity_error"
-                return res(status)
-
-            # This gate authorises replacing the original with a LOSSY 16 -> 8-bit conversion,
-            # so every branch fails CLOSED. Previously an unreadable identify (non-zero exit or
-            # unparseable output) fell through to status = "ok" and the original was replaced
-            # with nothing verified. The module's own readers since v3.3 (they had nested
-            # copies here): (None, None) / None when unreadable.
-            new_dims = _tiff_dimensions(tmp8)
-            orig_dims = _tiff_dimensions(tiff_path)
-            if None in new_dims or None in orig_dims:
-                status = "dimension_unreadable"
-                return res(status)
-            if new_dims != orig_dims:
-                status = "dimension_mismatch"
-                return res(status)
-
-            # Page-count parity: -depth 8 on a multi-page TIFF can drop pages, and the
-            # dimension check above only looks at page [0].
-            new_pages = _tiff_page_count(tmp8)
-            orig_pages = _tiff_page_count(tiff_path)
-            if new_pages is None or orig_pages is None or new_pages != orig_pages:
-                status = "page_count_mismatch"
-                return res(status)
-
-            # audit round 28: same samples per pixel, colour model and alpha kind on every
-            # page (the depth changes on purpose). See _tiff_sample_layout.
-            if _sample_layout_diff(src_layout, _tiff_sample_layout(tmp8), compare_bits=False):
-                status = "layout_changed"
-                return res(status)
-
-            # The page markers went back with the metadata (above), BEFORE the pixel gate, so the
-            # gates read the file exactly as it will land (v3.1 phase 6, W-O11). audit round 16:
-            # markers that could not be written are a refusal (WARN, original kept). Reported
-            # after the page-count and layout checks, so an unreadable page count surfaces as
-            # their own status.
-            if not done.markers:
-                status = "subfile_restore_failed"
-                return res(status)
-
-            # The metadata gate (audit round 39; compress's since round 36, decision 45): the
-            # 8-bit file read back by an independent reader against the original -- every tag
-            # of every page, every XMP/IPTC/EXIF/GPS/Photoshop/maker-note value. What the conversion may
-            # change is REWRITE_MAY_CHANGE + PADDED_MAY_CHANGE (owner's decision 3, 07/12/2026).
-            # Before the pixel gate and long before the swap: a difference keeps the original.
-            diff = tw.tiff_metadata_diff(str(tiff_path), str(tmp8),
-                                         may_change=tw.PADDED_MAY_CHANGE, timeout=exif_timeout)
-            if diff:
-                status = "metadata_not_carried"
-                why = "" if done.metadata else "metadata restore failed - "
-                return res(status, why + diff[0])
-
-            # The 8-bit rewrite must hold exactly the pixels of the original. Nothing above
-            # looks at pixels: the verdict that called the file "padded" may be a cached one
-            # (DIAGNOSE_CACHE), and a file that is really 16-bit must never be replaced by
-            # its 8-bit rounding. Every page, every sample (audit round 54).
-            pixels = _padded_pixels_status(tiff_path, tmp8, src_layout)
-            if pixels is not None:
-                status = pixels[0]
-                return res(*pixels)
-        except Exception as e:
-            status = "integrity_error"
-            return res(status, str(e))
-
-        size_orig = tiff_path.stat().st_size
-        size_zip = tmp8.stat().st_size
-        ratio = (1 - size_zip / size_orig) * 100 if size_orig > 0 else 0
-        status = "ok"
-        return PaddedResult(name, parent, status, size_orig, size_zip, ratio, exif_ok, None, tmp8)
+    # audit round 39 (R3a): the metadata goes through the compress rewrite's own path,
+    # tw.finish_written_tiff -- by value, the blocks magick carried exactly left as they are
+    # (crs:HealVersion), the page tags byte for byte (a scanner's private tags), the tags the
+    # writers invented deleted, the page markers and the History entry in the SAME command.
+    # The '%' route is tw.backup_tiff_metadata's container. Until dev4 an `-all:all` copy of
+    # its own lost all of that, and this file REPLACES its original.
+    # Every exiftool call of the step has a size-scaled timeout, as dev4's had (a hung
+    # exiftool is a failed step, never a worker stuck without a message; round 39, N-1).
+    exif_timeout = _work_timeout(60, tiff_path)
+    try:
+        facts = tw.tiff_facts(str(tiff_path), timeout=exif_timeout)
+        meta = tw.backup_tiff_metadata(str(tiff_path), str(tmp8), timeout=exif_timeout)
+    except tw.ToolError as e:
+        return res("metadata_not_carried", f"the tags cannot be read ({tw.one_line(str(e))[:200]})")
+    try:
+        # Min/MaxSampleValue written for 8 bits first, so the 16-bit values are not carried
+        lost = tw.padded_sample_values(str(tiff_path), str(tmp8))
+        # magick drops the per-page SubfileType markers on rewrite (a Capture One thumbnail
+        # came back stamped PAGE). None = the source's page count unreadable: the markers
+        # count as failed, which the gates below report after the page-count gate.
+        markers = tw.subfile_marker_args(str(tiff_path), facts.subfile_types,
+                                         _work_timeout(30, tiff_path))
+        done = tw.finish_written_tiff(str(tmp8), meta or str(tiff_path), markers,
+                                      _PADDED_HISTORY, src_iptc_times=facts.iptc_times,
+                                      src=str(tiff_path), src_present=facts.present,
+                                      timeout=exif_timeout)
     finally:
-        if status and status != "ok" and tmp8.exists():
-            try:
-                tmp8.unlink()
-            except Exception:
-                pass
+        tw.remove_quietly(meta)
+    # The History entry is the only record that this file held 16-bit samples: not
+    # written = treated like a failed copy (original preserved).
+    exif_ok = done.metadata and done.history
+    # A tag that cannot be carried: refused, never written without it -- the conversion
+    # replaces the original (decision 46, mode 8's rule). Not when the copy itself failed:
+    # the metadata gate below then says so (compress does the same).
+    lost = tuple(sorted(set(lost) | set(done.lost)))
+    if lost and done.metadata:
+        return res("tags_not_carried", " ".join(str(c) for c in lost))
+
+    # Integrity check: ensure the compressed file decodes and dimensions match
+    try:
+        verify_result = _run_captured(
+            ["magick", *_magick_plain(tmp8), "null:"],
+            _work_timeout(30, tmp8)
+        )
+        if verify_result.returncode != 0:
+            return res("integrity_error")
+
+        # This gate authorises replacing the original with a LOSSY 16 -> 8-bit conversion,
+        # so every branch fails CLOSED. Previously an unreadable identify (non-zero exit or
+        # unparseable output) fell through to status = "ok" and the original was replaced
+        # with nothing verified. The module's own readers since v3.3 (they had nested
+        # copies here): (None, None) / None when unreadable.
+        new_dims = _tiff_dimensions(tmp8)
+        orig_dims = _tiff_dimensions(tiff_path)
+        if None in new_dims or None in orig_dims:
+            return res("dimension_unreadable")
+        if new_dims != orig_dims:
+            return res("dimension_mismatch")
+
+        # Page-count parity: -depth 8 on a multi-page TIFF can drop pages, and the
+        # dimension check above only looks at page [0].
+        new_pages = _tiff_page_count(tmp8)
+        orig_pages = _tiff_page_count(tiff_path)
+        if new_pages is None or orig_pages is None or new_pages != orig_pages:
+            return res("page_count_mismatch")
+
+        # audit round 28: magick reduces an all-neutral RGB page to one gray channel (and writes a
+        # neutral RGB+IR scan with half its samples), and its own compare cannot tell them apart:
+        # same samples per pixel, colour model and alpha kind on every page (the depth changes
+        # on purpose). See _tiff_sample_layout.
+        if _sample_layout_diff(src_layout, _tiff_sample_layout(tmp8), compare_bits=False):
+            return res("layout_changed")
+
+        # The page markers went back with the metadata (above), BEFORE the pixel gate, so the
+        # gates read the file exactly as it will land (v3.1 phase 6, W-O11). audit round 16:
+        # markers that could not be written are a refusal (WARN, original kept). Reported
+        # after the page-count and layout checks, so an unreadable page count surfaces as
+        # their own status.
+        if not done.markers:
+            return res("subfile_restore_failed")
+
+        # The metadata gate (audit round 39; compress's since round 36, decision 45): the
+        # 8-bit file read back by an independent reader against the original -- every tag
+        # of every page, every XMP/IPTC/EXIF/GPS/Photoshop/maker-note value. What the conversion may
+        # change is REWRITE_MAY_CHANGE + PADDED_MAY_CHANGE (owner's decision 3, 07/12/2026).
+        # Before the pixel gate and long before the swap: a difference keeps the original.
+        diff = tw.tiff_metadata_diff(str(tiff_path), str(tmp8),
+                                     may_change=tw.PADDED_MAY_CHANGE, timeout=exif_timeout)
+        if diff:
+            why = "" if done.metadata else "metadata restore failed - "
+            return res("metadata_not_carried", why + diff[0])
+
+        # The 8-bit rewrite must hold exactly the samples of the original, on every page, and two
+        # witnesses say so: ImageMagick's compare (audit round 54) and our own reader, which did
+        # not write the file (round 56).
+        pixels = _padded_pixels_status(tiff_path, tmp8, src_layout)
+        if pixels is not None:
+            return res(*pixels)
+        refused, one_witness = _second_witness(tiff_path, tmp8)
+        if refused:
+            return res(*refused)
+        size_zip = tmp8.stat().st_size
+    except Exception as e:
+        return res("integrity_error", str(e))
+    size_orig = seen[0]             # not asked again: a photo that is gone now keeps its copy (_KeptCopy)
+    ratio = (1 - size_zip / size_orig) * 100 if size_orig > 0 else 0
+    return PaddedResult(name, parent, "ok", size_orig, size_zip, ratio, exif_ok, None, tmp8, seen,
+                        one_witness)
 
 
-def _land_padded_conversion(tmp8: Path, final_dst: Path, backup_path: Path):
+class _KeptCopy(str):
+    """An error of _land_padded_conversion that leaves the 8-bit file where it is: the photo is gone,
+    or cannot be read, and that file may be the only copy of it (owner's decision 42)."""
+
+
+def _photo_changed(final_dst: Path, seen: Optional[Tuple[int, int]], tmp8: Path) -> Optional[str]:
+    """None while the photo is the one that was converted (tw.source_state: its size and write time),
+    else why nothing lands (audit round 56; F8)."""
+    state = tw.source_state(str(final_dst), *(seen or (None, None)))
+    if state == "same":
+        return None
+    if state == "changed":
+        return "the photo was changed while it was converted — it stays as it is, the 8-bit file is dropped"
+    what = "the photo is not there any more" if state == "gone" else "the photo cannot be read now"
+    return _KeptCopy(f"{what} — its 8-bit copy is kept: {tmp8}")
+
+
+def _land_padded_conversion(tmp8: Path, final_dst: Path, backup_path: Path,
+                            seen: Optional[Tuple[int, int]]):
     """Put the verified 8-bit file at `final_dst` and keep the original as `backup_path`.
-    Returns (error_or_None, note_or_None); on an error the original is in its place.
+    Returns (error_or_None, note_or_None); on an error the original is in its place (a _KeptCopy:
+    and `tmp8` too, or what became of it).
 
     audit round 28 -- the irreversible step comes last (jxl-photo's rule, the one rounds
     25-26 applied to the backends):
-      1. the converted file is brought NEXT TO the photo first, under a temp name
-         (<name>.<8 hex>_<12 hex>.tif, which every backend skips as a leftover); from
-         another volume that is a copy, size-checked -- a kill here leaves the original
-         untouched and only that sibling behind;
+      1. the converted file is NEXT TO the photo, under a temp name
+         (<name>.<8 hex>_<12 hex>.tif, which every backend skips as a leftover): it was written
+         there (audit round 56), or it is brought there from the temp folder the user named --
+         from another volume that is a copy, compared byte by byte; a kill here leaves the
+         original untouched and only that sibling behind;
       2. the original gets a second name in OLD_PADDED/ -- a HARD LINK, nothing is copied
          or moved, so the photo never leaves its place;
       3. the sibling is renamed over the photo (os.replace: one atomic rename).
@@ -5116,20 +5189,29 @@ def _land_padded_conversion(tmp8: Path, final_dst: Path, backup_path: Path):
     instead, and only the instant between the two renames leaves the place empty.
     Never shutil.move: on a locked file it falls back to copy + delete and left a full
     copy in OLD_PADDED/ while reporting the backup as failed.
+
+    `seen`: the photo as it was read. It is compared right before steps 2 and 3: a photo saved
+    again in the meantime stays (_photo_changed).
     """
-    sibling = Path(tw.new_temp_sibling_path(str(final_dst), tw.new_run_id()))
-    try:
+    sibling = tmp8
+    if tmp8.parent != final_dst.parent:
+        sibling = Path(tw.new_temp_sibling_path(str(final_dst), tw.new_run_id()))
         try:
-            os.replace(str(tmp8), str(sibling))
-        except OSError:
-            size = tmp8.stat().st_size
-            shutil.copyfile(str(tmp8), str(sibling))
-            if sibling.stat().st_size != size:
-                raise OSError("size mismatch after copy") from None
-            tmp8.unlink(missing_ok=True)
-    except Exception as e:
-        sibling.unlink(missing_ok=True)
-        return f"could not bring the converted file next to the original ({e}) — original preserved", None
+            try:
+                os.replace(str(tmp8), str(sibling))
+            except OSError:
+                shutil.copyfile(str(tmp8), str(sibling))
+                if not tw.same_file_bytes(str(tmp8), str(sibling)):
+                    raise OSError("the copy is not the converted file") from None
+                tmp8.unlink(missing_ok=True)
+        except Exception as e:
+            sibling.unlink(missing_ok=True)
+            return f"could not bring the converted file next to the original ({e}) — original preserved", None
+    changed = _photo_changed(final_dst, seen, sibling)
+    if changed:
+        if not isinstance(changed, _KeptCopy):
+            _drop_temp(sibling)
+        return changed, None
 
     # audit round 28 (review): Windows refuses to rename over -- or to unlink -- a READ-ONLY
     # file, and a hard link shares the attribute with the original. A read-only original (a
@@ -5162,16 +5244,27 @@ def _land_padded_conversion(tmp8: Path, final_dst: Path, backup_path: Path):
     except OSError:
         pass
     if linked:
+        changed = _photo_changed(final_dst, seen, sibling)
         try:
-            os.replace(str(sibling), str(final_dst))
+            if changed is None:
+                os.replace(str(sibling), str(final_dst))
         except OSError as e:
-            try:
-                backup_path.unlink()
-            except OSError:
-                pass
-            sibling.unlink(missing_ok=True)
-            _read_only_again(final_dst)
-            return f"could not move the converted file into place ({e}) — original preserved", None
+            changed = f"could not move the converted file into place ({e}) — original preserved"
+        if changed is not None:
+            # the link goes -- unless the photo was deleted or replaced in this very moment: then
+            # it is the last name of what was converted
+            if not tw.is_last_name(str(backup_path)):
+                try:
+                    backup_path.unlink()
+                except OSError:
+                    pass
+                _read_only_again(final_dst)
+            else:
+                _read_only_again(backup_path)
+                changed = type(changed)(f"{changed} (the original is OLD_PADDED/{backup_path.name})")
+            if not isinstance(changed, _KeptCopy):
+                _drop_temp(sibling)
+            return changed, None
         _read_only_again(backup_path)
         return None, None
 
@@ -5182,10 +5275,11 @@ def _land_padded_conversion(tmp8: Path, final_dst: Path, backup_path: Path):
         _read_only_again(final_dst)
         return f"backup to OLD_PADDED failed ({e}) — original preserved", None
     try:
-        os.replace(str(sibling), str(final_dst))
+        # the place is empty now: whatever another program puts there in this moment stays
+        tw.move_file_to_empty(str(sibling), str(final_dst))
     except OSError as e:
         try:
-            os.replace(str(backup_path), str(final_dst))
+            tw.move_file_to_empty(str(backup_path), str(final_dst))
             restored = " — original restored"
             _read_only_again(final_dst)
         except OSError:
@@ -5198,13 +5292,14 @@ def _land_padded_conversion(tmp8: Path, final_dst: Path, backup_path: Path):
 
 
 # A conversion that should have replaced the file and did not: listed as failed. A refusal
-# (real 16-bit data, a multi-page scan, a bigger ZIP) is the gate doing its job, not a failure.
+# (real 16-bit data, a page nobody can judge, a bigger ZIP) is the gate doing its job, not a failure.
 _PADDED_FAILED_STATUSES = ("magick_not_found", "error", "magick_error", "missing",
                            "page_layout_unreadable", "subfile_restore_failed",
                            "integrity_error", "dimension_mismatch", "dimension_unreadable",
                            "page_count_mismatch", "pixel_compare_failed",
                            "layout_unreadable", "layout_changed", "metadata_not_carried",
-                           "source_damaged")
+                           "source_damaged", "proof_failed", "second_compare_failed",
+                           "samples_changed", "temp_path_too_long")
 
 
 def _padded_outcome(status: str, error: Optional[str]) -> Optional[Tuple[str, str]]:
@@ -5218,12 +5313,26 @@ def _padded_outcome(status: str, error: Optional[str]) -> Optional[Tuple[str, st
         return "    FAILED: magick error", "red"
     if status == "missing":
         return "    FAILED: output missing", "red"
-    if status in ("multi_page_refused", "page_layout_unreadable"):
-        reason = ("multi-page TIFF with non-thumbnail pages (scanner IR / layers): the "
-                  "conversion takes a photo and its thumbnails"
-                  if status == "multi_page_refused"
-                  else "page layout unreadable" + (f": {error}" if error else ""))
-        return f"    SKIPPED: {reason} -- original preserved", "yellow"
+    if status == "temp_path_too_long":
+        return (f"    FAILED: the path of its temporary file next to it is too long ({error}) -- "
+                "original preserved; name a temp folder with a short path", "red")
+    if status == "real_16bit":
+        return (f"    SKIPPED: {error or 'the file holds'} real 16-bit data -- original preserved, "
+                "nothing written", "yellow")
+    if status == "not_proven":
+        return f"    SKIPPED: {error} -- original preserved, nothing written", "yellow"
+    if status == "page_layout_unreadable":
+        return (f"    FAILED: page layout unreadable{': ' + error if error else ''} -- original "
+                "preserved, nothing written", "red")
+    if status == "proof_failed":
+        return (f"    FAILED: its pages could not be checked ({error}) -- original preserved, nothing "
+                "written", "red")
+    if status == "samples_changed":
+        return (f"    FAILED: the 8-bit file does not hold the samples of the original ({error}) -- "
+                "original preserved", "red")
+    if status == "second_compare_failed":
+        return (f"    FAILED: the 8-bit file could not be compared with the original ({error}) -- "
+                "original preserved", "red")
     if status == "float_refused":
         return ("    SKIPPED: floating-point samples -- the pixel compare cannot prove them; "
                 "original preserved", "yellow")
@@ -5243,8 +5352,8 @@ def _padded_outcome(status: str, error: Optional[str]) -> Optional[Tuple[str, st
         return ("    SKIPPED: no page holds 16-bit samples, nothing to convert -- original "
                 "preserved", "yellow")
     if status == "pixel_mismatch":
-        return (f"    SKIPPED: the 8-bit version is not pixel-identical -- {error or 'this file'} "
-                "holds real 16-bit data; original preserved", "yellow")
+        return (f"    SKIPPED: the 8-bit version is not pixel-identical ({error or 'this file'}) -- "
+                "original preserved", "yellow")
     # audit round 39: the metadata gate (compress's ERROR (metadata not carried ...)) and the
     # tags nothing can carry (compress's SKIP (private tags ... would be lost))
     if status == "metadata_not_carried":
@@ -5259,6 +5368,24 @@ def _padded_outcome(status: str, error: Optional[str]) -> Optional[Tuple[str, st
     return None
 
 
+@contextlib.contextmanager
+def _ctrl_c_held():
+    """Ctrl+C waits until the block is done, and then comes: a landing is a few renames, and one cut
+    in the middle left the 8-bit file beside the photo and a second name of it in OLD_PADDED/."""
+    came: List[int] = []
+    try:
+        previous = signal.signal(signal.SIGINT, lambda number, frame: came.append(number))
+    except ValueError:              # not the main thread: nothing to hold
+        yield
+        return
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, previous if previous is not None else signal.default_int_handler)
+    if came:
+        raise KeyboardInterrupt
+
+
 def _finalize_padded(n: int, total: int, result: PaddedResult, failed: list) -> bool:
     """One file of the padded conversion, on the caller's thread: its line, then, for an
     "ok" whose ZIP is smaller, the original to OLD_PADDED/ and the 8-bit file into its place
@@ -5268,6 +5395,12 @@ def _finalize_padded(n: int, total: int, result: PaddedResult, failed: list) -> 
     size_orig, size_zip, ratio = result.size_orig, result.size_zip, result.ratio
     exif_ok, error_msg, tmp8 = result.exif_ok, result.error, result.tmp8
     final_dst = parent / name
+
+    def not_landed(why: str, drop: bool = True) -> bool:
+        failed.append((final_dst, why))
+        if drop and tmp8 is not None and not _drop_temp(tmp8):
+            _say(f"    Could not delete the temporary file {tmp8}", "yellow")
+        return False
     if status in _PADDED_FAILED_STATUSES:
         failed.append((final_dst, status + (f": {error_msg}" if error_msg else "")))
 
@@ -5277,28 +5410,34 @@ def _finalize_padded(n: int, total: int, result: PaddedResult, failed: list) -> 
         line = _padded_outcome(status, error_msg)
         if line:
             _say(*line)
+        if result.left:
+            _say(f"    Could not delete the temporary file {tmp8}", "yellow")
         return False
     if tmp8 is None or size_orig is None or size_zip is None or ratio is None:
         # An "ok" always carries its 8-bit file and the sizes; without them nothing lands.
         _say("    FAILED: the conversion did not report its 8-bit file — original preserved", "red")
-        failed.append((final_dst, "the conversion did not report its 8-bit file"))
-        if tmp8 is not None:
-            tmp8.unlink(missing_ok=True)
-        return False
+        return not_landed("the conversion did not report its 8-bit file")
     if not exif_ok:
         # Do NOT overwrite original if EXIF was lost
         _say("    FAILED: EXIF copy or History entry failed — original preserved", "red")
-        failed.append((final_dst, "EXIF copy or History entry failed"))
-        tmp8.unlink(missing_ok=True)
-        return False
+        return not_landed("EXIF copy or History entry failed")
+
+    if size_zip < size_orig:
+        # before the line that says OK, and before the folder is made
+        changed = _photo_changed(final_dst, result.seen, tmp8)
+        if changed:
+            _say(f"    FAILED: {changed}", "red")
+            return not_landed(changed, drop=not isinstance(changed, _KeptCopy))
 
     _say(["    ", ("OK", "green"), f" {_format_size(size_orig)} -> {_format_size(size_zip)} "
           f"({ratio:.1f}% smaller, EXIF preserved)"])
 
     if size_zip >= size_orig:
         _say("    SKIPPED (ZIP larger than original)", "dim")
-        tmp8.unlink(missing_ok=True)
+        _drop_temp(tmp8)
         return False
+    if result.one_witness:
+        _say(f"    Compared by ImageMagick alone: {result.one_witness}", "dim")
 
     # Back up the original to OLD_PADDED/ and replace it (lossy 16 -> 8-bit).
     # audit round 28: the irreversible step comes last. The original used to go
@@ -5325,19 +5464,46 @@ def _finalize_padded(n: int, total: int, result: PaddedResult, failed: list) -> 
             backup_path = backup_dir / f"{final_dst.stem}_v{v}{final_dst.suffix}"
     except Exception as e:
         _say(f"    FAILED: backup to OLD_PADDED failed ({e}) — original preserved", "red")
-        failed.append((final_dst, f"backup to OLD_PADDED failed ({e})"))
-        tmp8.unlink(missing_ok=True)
-        return False
-    err, note = _land_padded_conversion(tmp8, final_dst, backup_path)
+        return not_landed(f"backup to OLD_PADDED failed ({e})")
+    err, note = _land_padded_conversion(tmp8, final_dst, backup_path, result.seen)
     if err:
         _say(f"    FAILED: {err}", "red")
-        failed.append((final_dst, err))
-        tmp8.unlink(missing_ok=True)
-        return False
+        try:
+            backup_dir.rmdir()          # only when it is empty
+        except OSError:
+            pass
+        return not_landed(err, drop=not isinstance(err, _KeptCopy))
     if note:
         _say(f"    {note}", "yellow")
     _say(f"    Original backed up: OLD_PADDED/{backup_path.name}", "dim")
     return True
+
+
+def _conversion_bytes(path: Path, pixels: int) -> int:
+    """The memory one conversion takes: the compare of its largest page, `pixels` (of page 0) at
+    least, and the decode of the other pages, which ImageMagick holds while it writes the file --
+    and, for a name with [ ] or { }, while it compares, of both files."""
+    try:
+        pages = [p[256][0] * p[257][0] for p in tw.tiffraw.page_numbers(str(path), (256, 257))]
+    except (tw.tiffraw.TiffRawError, OSError, KeyError, IndexError):
+        pages = []                  # it will be refused
+    largest = max([pixels, *pages])
+    others = max(0, sum(pages) - largest)
+    return largest * tw.COMPARE_BYTES_PER_PIXEL + others * 2 * tw.CONVERT_BYTES_PER_PIXEL
+
+
+def _sweep_before_conversion(files: List[Path], temp_dir: Optional[Path]) -> None:
+    """What a killed run left beside the files this run converts, as the backends sweep it: removed
+    only on tw.sweep_leftovers' six conditions (an hour old, the photo there, ...); in a temp folder
+    the user named reported, never removed. And the old temp files of the toolkit in %TEMP%, the
+    alias folders of a wizard that ended."""
+    def log(text, level=""):
+        _say(f"  {text}", "yellow" if level == "WARN" else "dim")
+    run_id = tw.new_run_id()
+    tw.report_swept(log, tw.sweep_leftovers([(str(f), str(f)) for f in files], run_id, False), False)
+    tw.report_temp_sweep(log, False, {os.path.dirname(os.path.abspath(str(f))) for f in files})
+    if temp_dir is not None:
+        tw.report_staged_leftovers(log, str(temp_dir), run_id)
 
 
 def _compress_padded_files(padded_files: list, temp_dir: Optional[Path], workers: int, cfg: "ConfigManager"):
@@ -5348,33 +5514,41 @@ def _compress_padded_files(padded_files: list, temp_dir: Optional[Path], workers
     Uses parallel processing with ThreadPoolExecutor. Returns {"converted": n} -- the
     files actually replaced (a non-empty dict, so `if _compress_padded_files(...)` holds),
     and "failed": [(path, reason)] for every file that should have been converted and was
-    not (refusals such as real 16-bit data or a multi-page scan are not failures).
+    not (refusals such as real 16-bit data are not failures).
+
+    `temp_dir`: the folder the user named for the 8-bit files until they land; None (also a saved
+    preset's `"temp_dir": null`) = next to each photo, so the landing is a rename and nothing of a
+    photo is written to another disk (the owner's decision, audit round 56; it was %TEMP%).
+    Every temporary name holds an id of its own: another run's files are never touched.
     """
     converted = 0
     failed: List[Tuple[Path, str]] = []
-    if temp_dir is None:
-        temp_dir = Path(tempfile.gettempdir())
-    # Run-scoped staging dir. A shared "compress_staging" meant the cleanup below wiped
-    # every file in it, including another concurrent run's in-flight output -- if that run
-    # was between the OLD_PADDED backup and the final move, the file vanished from the
-    # source folder. Same reasoning as $runStagingId in compress_tiff_zip.py.
-    staging = temp_dir / f"compress_staging_{uuid.uuid4().hex}"
-    staging.mkdir(parents=True, exist_ok=True)
+    if temp_dir is not None:
+        temp_dir.mkdir(parents=True, exist_ok=True)
+    _sweep_before_conversion(padded_files, temp_dir)
 
     # Same per-file memory budget as Diagnose: the workers asked for run, and a huge scan
     # waits for room instead of sizing every worker for itself.
     budget, pixels = _memory_budget(padded_files, tw.COMPARE_BYTES_PER_PIXEL, "8-bit conversion")
 
     def _process_one(tiff_path):
-        if budget is None:
-            return _process_single_padded(tiff_path, staging)
-        need = pixels.get(os.path.normcase(os.path.abspath(tiff_path)),
-                          tw.UNKNOWN_IMAGE_PIXELS) * tw.COMPARE_BYTES_PER_PIXEL
-        held = budget.acquire(need)
+        need = 0 if budget is None else _conversion_bytes(tiff_path, pixels.get(
+            os.path.normcase(os.path.abspath(tiff_path)), tw.UNKNOWN_IMAGE_PIXELS))
+        held = budget.acquire(need) if budget is not None else 0
         try:
-            return _process_single_padded(tiff_path, staging)
+            result = _process_single_padded(tiff_path, temp_dir)
         finally:
-            budget.release(held)
+            if budget is not None:
+                budget.release(held)
+        if _stopping():
+            _drop_unlanded(result)          # nobody will land it
+        return result
+
+    def _drop_unlanded(result):
+        # never the 8-bit copy of a photo that is gone (_KeptCopy)
+        if result.status == "ok" and result.tmp8 is not None \
+                and tw.presence(str(result.parent / result.name)) == "file":
+            _drop_temp(result.tmp8)
 
     # Each file is finished -- printed, backed up, moved into place -- AS SOON AS its
     # conversion is done. The pool used to convert every file first and only then print
@@ -5382,16 +5556,15 @@ def _compress_padded_files(padded_files: list, temp_dir: Optional[Path], workers
     # file held on the staging disk until the end.
     def _finalize(done, result):
         nonlocal converted
-        if _finalize_padded(done, len(padded_files), result, failed):
-            converted += 1
+        with _ctrl_c_held():
+            if _finalize_padded(done, len(padded_files), result, failed):
+                converted += 1
 
     # audit round 16: a worker that raised gets no tmp8 -- _finalize may unlink that slot,
     # and the SOURCE path there risked deleting the original.
     _run_pool(padded_files, _process_one, workers, _finalize,
-              lambda f, e: PaddedResult(f.name, f.parent, "error", error=str(e)), "done")
-
-    # Safe to wipe wholesale: the directory belongs to this run only.
-    shutil.rmtree(staging, ignore_errors=True)
+              lambda f, e: PaddedResult(f.name, f.parent, "error", error=str(e)), "done",
+              on_stop=_drop_unlanded)
 
     return {"converted": converted, "failed": failed}
 

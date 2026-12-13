@@ -14,7 +14,48 @@ This document tracks critical and significant bug fixes applied to the TIFF Work
 
 ## v3.4.0-dev23 - Audit round 56: the padded conversion proves every page first
 
-Tests: `tests/test_audit_round56.py`. First the leftovers of round 55b (its checker's m1 to m5).
+Tests: `tests/test_audit_round56.py`; section C21 of `tools/real_photo_battery.py`. (F7 and F8 of the padded design, m6 of
+round 54.) The leftovers of round 55b (its checker's m1 to m5) come last.
+
+### HIGH - ImageMagick wrote the 8-bit file of a padded photo and was its only witness
+**Issue:** what ImageMagick reads wrong it reads wrong on both sides, and every compare says 0: rounds 54 and 55 found four kinds
+of file it wrote wrong that way, one after the other, and a list of the known ones is no proof that there is no fifth.
+- **Fix:** `tiffraw.compare_samples` reads the WRITTEN file and the source itself, after ImageMagick's compare of every page
+  pair, which stays: a 16-bit sample must be 257 times the 8-bit one, an 8-bit one the same, with the predictor undone, planar or not,
+  MinIsWhite turned around. One difference is `FAILED: the 8-bit file does not hold the samples of the original`, and so is a page of the new file that cannot be read.
+- **Only ImageMagick still compares** pages stored as LZW, PackBits, JPEG or tiles, Deflate with FillOrder 2 or another predictor, samples
+  of several depths, and palette, Lab and YCbCr pages (only 8-bit ones reach this point). The line names them.
+- **Measured:** 12,000 random files of known samples from two writers (1 to 3 pages, gray, RGB and CMYK with 0 to 2 extra channels, six
+  storages, strips in any order, shared, longer than their rows), through whole conversions: 6,196 converted, every sample right for two
+  readers that are not ImageMagick, none of the files 3.4.0-dev22 converted refused, and 1,805 converted that it refused. For 45 MP it takes 0.3 s more than 3.4.0-dev22, 7.5 s when the file is stored with the predictor.
+- **Files:** `tiff_workflow/tiffraw.py` (`compare_samples`), `wizard.py` (`_second_witness`)
+
+### MEDIUM - an old verdict cost a whole conversion, and a scan with all pages padded was refused (F7)
+**Issue:** the conversion wrote the 8-bit file and let the last gate find that the photo holds real 16-bit data: 28 s and 127 MB
+for 45 MP. And it refused any file whose extra pages are no thumbnails, because nothing looked at them.
+- **Fix:** `_prove_padded`, before anything is written: `sample_scan` must prove every 16-bit page padded, ImageMagick settles
+  only a `candidate` or an `unread` page, and a page that does not fit its samples refuses the file. The question about the
+  number of pages is gone (`_tiff_extra_pages_are_thumbnails`). In its place: the scan, the strict reading of the directories,
+  exiftool and ImageMagick must count the same pages, so a file whose second directory is broken stays refused.
+
+### MEDIUM - the 8-bit file went through %TEMP%, and a refused one could stay on the photo's drive (m6 of round 54)
+**Issue:** with no temp folder named, the file was written to the system's disk and copied to the photo's. Its checks read it through a
+hard link when the folder or the name had `[ ]` or `{ }`; the refused file was deleted before that link, which was then its
+last name: the whole file stayed in `X:\magick_alias_*`, and each later run said it might be a photo.
+- **Fix:** it is written as a temp sibling of the photo (`tw.new_temp_sibling_path`; in a folder the user names as a staged
+  file, `tw.staged_name`), the shapes `sweep_leftovers` knows, and the conversion sweeps before it starts. Nothing reads it through a link.
+  `_drop_temp` deletes it, with exiftool's temp file beside it, after every refusal, error and Ctrl+C. A landing in progress is finished first
+  (`_ctrl_c_held`). Diagnose leaves files of these shapes out.
+- **Killed at each step** (eight, read-only or not) and at 120 random moments of real runs (720 photos): each photo whole, the
+  original under its name or in `OLD_PADDED/`; 341 files left beside photos, all of a shape the sweep knows, and gone after the next
+  run, all but one, which we take for the output of an ImageMagick the kill had missed. 60 real Ctrl+C: no file left.
+
+### LOW - a photo saved again while it was converted was replaced (F8)
+**Issue:** nothing compared the photo with what had been read. The new version went to `OLD_PADDED/`, and the 8-bit file of the old one took its place.
+- **Fix:** `tw.source_state` before the original gets its second name and again before the rename. Changed: the photo stays and the 8-bit
+  file goes. Gone, or not readable: the 8-bit file is kept and named (owner's decision 42).
+- **Also:** the copy from a temp folder on another volume is compared byte by byte (its size only until now), and where no hard
+  link can be made the second rename never replaces a file that appeared in the photo's place.
 
 ### LOW - a made-up file of a megabyte held Diagnose for minutes, and Ctrl+C waited for it (m1)
 **Issue:** pages can share one huge strip table, or one list of 65,535 depths, and each page read it whole: 3,000 pages,
@@ -28,8 +69,8 @@ of the memory only. Ctrl+C was seen when the next file ended, and the program en
 ### LOW - `ERROR: damaged` for a TIFF whose uncompressed strips have another size in the table than their rows (m2)
 **Issue:** 3.4.0-dev22 asked for the exact size. libtiff computes the size of a page's one strip when the table says 0, too little
 or more than the file holds, and reads only the rows of a strip that is longer. 3.4.0-dev21 judged and converted such files right.
-- **Fix:** the same two rules (`_PageReader.strips`), for uncompressed strips only. "Longer" ends where another row, or another
-  sample per pixel, would fit: such a page does not fit its samples. Several strips with one that is too short, and
+- **Fix:** the same two rules (`_PageReader.strips`), for uncompressed strips only. Where what is too much (512 bytes at least) is exactly
+  more rows or more samples per pixel, or more than the rows themselves, the page does not fit its samples. Several strips with one that is too short, and
   a Deflate strip of another size, stay errors: libtiff refuses the first too.
 
 ### LOW - a page whose header does not fit its samples was judged by ImageMagick (m4)

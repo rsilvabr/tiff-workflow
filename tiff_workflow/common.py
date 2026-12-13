@@ -2703,9 +2703,8 @@ class ThumbSafe(NamedTuple):
 def marked_thumbnail(marked, w, h, main_w, main_h):
     """The MARKED half of the thumbnail rule, from facts the caller read: a page marked
     REDUCEDIMAGE (`marked`) and strictly smaller than page 0 (`main_w` x `main_h`) on both
-    sides. The wizard's purge (_image_page_indices) and padded conversion
-    (_tiff_extra_pages_are_thumbnails) ask this alone; --generate-thumbnail asks the whole rule
-    (thumbnail_page_refusal)."""
+    sides. The wizard's purge (_image_page_indices) asks this alone; --generate-thumbnail asks the
+    whole rule (thumbnail_page_refusal)."""
     return bool(marked) and main_w > 0 and main_h > 0 and 0 < w < main_w and 0 < h < main_h
 
 

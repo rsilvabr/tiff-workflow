@@ -223,9 +223,10 @@ what to do instead.
 ### Photos with `[ ]` in their name
 
 ImageMagick reads `[ ]` and `{ }` in the name of a file as a pattern: for `a[1].tif` it can open `a1.tif`.
-Restore, Delete OLD_TIFFs and the padded conversion therefore give it another name of the
+Restore and Delete OLD_TIFFs therefore give it another name of the
 same file, a hard link, while they check such a photo. (Until 3.4.0-dev21 they did it for `[ ]` in the name of a
-folder too, where ImageMagick takes it as it is, and so did Diagnose, which needs no link any more.) Since 3.4.0-dev18 the link is on the photo's own
+folder too, where ImageMagick takes it as it is. Diagnose needs no link since 3.4.0-dev22, the padded conversion
+none since 3.4.0-dev23.) Since 3.4.0-dev18 the link is on the photo's own
 drive, so nothing is copied: when the photos are on another drive than `%TEMP%` you may see a hidden
 folder `magick_alias_...` in that drive's root while the wizard works. It is removed when the wizard
 ends; one that a killed wizard left is removed by the next run. **Keep nothing in a folder called
@@ -298,11 +299,11 @@ seconds per photo), and the other pages were not looked at.
 | `PADDED` | every 16-bit page is 8-bit data (8-bit thumbnail pages do not matter) | **yes** |
 | `partly padded: page 0 padded, page 2 real 16-bit` | a page holds real 16-bit data, an infrared page for example | never |
 | `padded, but not converted: <reason>` | 8-bit data, but the conversion refuses the file: a kind that ImageMagick writes wrong, or that cannot be checked afterwards | never |
-| `not judged: <reason>` | only ImageMagick could read the page, and it reads that kind wrong | never |
+| `not judged: <reason>` | only ImageMagick could read the page, and it reads that kind wrong; or the page does not fit its samples: it does not say how many channels it has, or holds another number of strips or bytes than it says | never |
 | `real 16-bit` | no page is padded | never |
 | `real 16-bit (the low byte of every sample of page 0 is 0)` | 8-bit data times 256. Turned into 8 bits its white would become brighter, so it is only named | never |
 | `8-bit (not 16-bit)`, `16-bit signed-integer` ... | no page has ordinary 16-bit samples | never |
-| an error | the file cannot be read, or is damaged: a strip that does not inflate, has another size or lies outside the file | never |
+| an error | the file cannot be read, or is damaged: a strip that does not inflate, has too few bytes or lies outside the file | never |
 
 Photoshop's own 8 to 16 bits conversion does not give the same byte twice; such a file counts as real 16-bit.
 
@@ -324,26 +325,44 @@ Two questions narrow the search before anything is checked:
 `OLD_TIFFs/`, `OLD_PADDED/`, `ZIP/`, `Logs/` and `converted_zip/` are skipped below the
 root in every case.
 
-When padded files are found, the workflow offers to rewrite them as 8-bit ZIP (originals
-backed up to `OLD_PADDED/`). The tags are written as compress writes them (since 3.4.0-dev5:
-every tag of every page, the XMP, the exact EXIF), and before the pixels the rewrite's tags
-are read back against the original's: a difference is `FAILED: metadata not carried: ...`,
-and a tag that cannot be carried `SKIPPED: tags ... cannot be carried to the 8-bit file`; the
-original stays either way. Only the depth and the sample values that describe it may change
-(`MaxSampleValue` 65535 becomes 255). In a folder whose path has a `%`, the tags go through a
-temporary container, as in compress: a file whose IPTC was edited without updating its
-`IPTCDigest` (exiftool: "IPTCDigest is not current") is refused there (`FAILED: metadata not
-carried: the tags cannot be read (...)`); `exiftool -IPTCDigest=new <file>` brings the digest up
-to date. Before replacing a file, the rewrite is compared with the
-original sample by sample, on every page, and kept only when they are identical; a file that holds
-real 16-bit data is skipped with a message naming the page, never rounded down. Since 3.4.0-dev20
-that includes the colour under fully transparent pixels and a preview page of 16 bits, and a file
-whose samples the comparison cannot judge (signed, premultiplied transparency, Lab or YCbCr at 16
-bits) is skipped before anything is written. So is a file of a kind that ImageMagick writes wrong: the ones
-that compress refuses ([README_compress_tiff_zip.md](README_compress_tiff_zip.md)). Since 3.4.0-dev22 Diagnose asks the
-same question first and does not offer such a file. One kind is still listed as padded and then skipped: a scan whose
-extra pages are not thumbnails (an infrared page), although every page of it is padded. What earlier versions changed:
-[known_issues.md](known_issues.md).
+When padded files are found, the workflow offers to rewrite them as 8-bit ZIP. What happens to each file:
+
+1. **It is proven first.** Every 16-bit page of the file, as it is now, must hold 8-bit data only; the verdict in
+   the list, or in the cache, is not enough. One page with real 16-bit data refuses the whole file: `SKIPPED: page 2
+   holds real 16-bit data -- original preserved, nothing written`. A scan whose pages are all padded is converted,
+   with its preview and its infrared page (since 3.4.0-dev23; until then any file whose extra pages are not thumbnails was skipped).
+2. **The 8-bit file is written next to the photo**, as `<photo>.<8 characters>_<12 characters>.tif`, and nothing of the
+   photo goes to another disk (since 3.4.0-dev23, also for a preset saved before; it was `%TEMP%`). The question
+   "Temp folder for converting padded files" takes another folder: the file then waits there, and is copied next to
+   the photo when that folder is on another drive. The photo's drive needs room for the 8-bit file, about twice its size while it is written.
+3. **Its tags and its samples are compared with the original's.** The tags are written as compress writes them (every tag of
+   every page, the XMP, the exact EXIF); a difference is `FAILED: metadata not carried: ...`, and a tag that cannot be
+   carried `SKIPPED: tags ... cannot be carried to the 8-bit file`. Only the depth and the sample values that describe it
+   may change (`MaxSampleValue` 65535 becomes 255). The samples are compared twice, on every page and in every
+   channel, the colour under fully transparent pixels too: by ImageMagick, and by the wizard itself, which reads both files without it
+   (since 3.4.0-dev23: ImageMagick writes the file, and what it reads wrong it reads wrong on both sides). The
+   wizard cannot read pages stored as LZW, PackBits, JPEG or tiles, and palette, Lab and YCbCr pages; for these
+   ImageMagick is the only one: `Compared by ImageMagick alone: page 0 (the original: compression 5)`.
+4. **Then it takes the photo's place**, by one rename; the original is in `OLD_PADDED\` before that (a second name of the
+   same file: nothing is copied). A photo that was changed, moved or deleted while it was converted is left alone:
+   `FAILED: the photo was changed while it was converted ...`. If it is gone, its 8-bit copy is kept and named.
+
+Skipped, with the reason, and never changed: a file of a kind that ImageMagick writes wrong (the ones that compress refuses,
+[README_compress_tiff_zip.md](README_compress_tiff_zip.md)) or whose samples the comparison cannot judge (signed, premultiplied
+transparency, Lab or YCbCr at 16 bits); a file with a broken directory, or whose pages are not counted alike by the
+wizard and ImageMagick. Diagnose asks nearly the same questions and does not offer such a file. A photo whose path
+has more than 233 characters needs a temp folder with a short path: the file next to it would pass Windows' 259.
+What earlier versions changed: [known_issues.md](known_issues.md).
+
+Ctrl+C ends the conversion in a few seconds: a file that is being put in its place is finished, the others stay as they
+were, and their 8-bit files are deleted. If the wizard is killed (the task manager, a power cut), the photo is
+still whole, under its own name or in `OLD_PADDED\`, and an 8-bit file can stay beside it. The next conversion or compress run over that photo removes
+it when it is more than an hour old; Diagnose leaves such files out. In a temp folder that you named they are only
+reported: delete them yourself.
+
+In a folder whose path has a `%`, the tags go through a temporary container, as in compress: a file whose IPTC was edited
+without updating its `IPTCDigest` (exiftool: "IPTCDigest is not current") is refused there (`FAILED: metadata not
+carried: the tags cannot be read (...)`); `exiftool -IPTCDigest=new <file>` brings the digest up to date.
 Each converted file gets one new `xmpMM:History` entry (`Action=converted`,
 `SoftwareAgent=tiff-workflow <version> (<link>)`,
 `Parameters=convert_tiff: 16-bit padded -> 8-bit ZIP (pixel-identical)`), after the entries it
@@ -367,8 +386,7 @@ only counts the files and never converts.
 Workflow 7 asks one more question for this: **"Repeat/preset: also convert the padded files
 it finds?"** (default no, label `[report only]`). Answered yes (label `[converts padded]`), the
 repeat or preset runs the same conversion as the menu right after the check, unattended
-too: every file pixel-verified, scanner files with real extra pages refused, the original
-moved to `OLD_PADDED/`. The report adds `Converted to 8-bit now: N of M`. A preset saved by
+too: every page of every file proven first, the original kept in `OLD_PADDED/`. The report adds `Converted to 8-bit now: N of M`. A preset saved by
 an earlier version has no answer and only reports.
 
 Diagnose remembers each verdict (real 16-bit, padded, partly padded, not 16-bit) with the file's size

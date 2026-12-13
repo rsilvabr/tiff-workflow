@@ -14,7 +14,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from tiff_workflow import wizard as ct  # noqa: E402
-from backends import fake_padded_metadata  # noqa: E402
+from backends import fake_padded_metadata, is_padded_temp  # noqa: E402
 
 HOSTILE = "伊豆沼 [FINAL] 50% x"
 
@@ -59,7 +59,7 @@ def test_an_identify_that_fails_never_replaces_the_original(tmp_path, monkeypatc
     kind, whose = which.split("-")
 
     def fails(fmt, cmd):
-        on_new = "tmp8_" in cmd[-1]          # the 8-bit file is staged as tmp8_<id>_<name>
+        on_new = is_padded_temp(cmd[-1])
         right_kind = fmt.startswith("%n") if kind == "pages" else fmt.startswith("%w")
         return right_kind and (on_new if whose == "new" else not on_new)
     monkeypatch.setattr(subprocess, "run", _fake_run(fails))

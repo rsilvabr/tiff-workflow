@@ -803,7 +803,7 @@ def test_the_wizard_counts_no_pages_of_a_twin(tmp_path, how):
     try:
         assert ct._tiff_page_count(p) is None
         assert ct._tiff_page_geometry(p) is None
-        assert ct._tiff_extra_pages_are_thumbnails(p) is None
+        assert ct._tiff_dimensions(p) == (None, None)
     finally:
         if how != "gone":
             give_back()

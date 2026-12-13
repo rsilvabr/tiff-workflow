@@ -21,6 +21,7 @@ here: the backends run on the standard library, Python 3.9.
 import os
 import struct
 import zlib
+from itertools import zip_longest
 from typing import NamedTuple, Optional
 
 #: Values larger than this are not loaded: the tag keeps its offset and size.
@@ -729,9 +730,11 @@ class _PageReader:
 
         The sizes of uncompressed strips, as libtiff takes them (audit round 56, m2): the one strip of
         a page has the size of its rows, whatever the table says, when that is 0, too small, missing or
-        past the end of the file; and of a strip that is a little longer than its rows -- a writer that
-        rounds it up -- only the rows are read. "A little" is less than one more row, or one more
-        sample per pixel, would take: from there on the page does not fit its samples (_Unfit)."""
+        past the end of the file; and of a strip that is longer than its rows -- a writer that rounds
+        it up -- only the rows are read. But where what is too much is exactly more rows, or more
+        samples per pixel, or is more than the rows themselves (and than a block of 4 KiB), the page
+        does not fit its samples (_Unfit). Fewer than 512 bytes are a rounding whatever they fit: in
+        strips of a few bytes they fit something by chance."""
         offsets = self.table(self.tables[0])
         counts = self.table(self.tables[1]) if self.sizes_given else iter((0,))
         for i, (at, count) in enumerate(zip(offsets, counts)):
@@ -742,8 +745,9 @@ class _PageReader:
                 if alone and (count < size or at + count > self.file_size):
                     count = size
                 if count > size and at + count <= self.file_size:
-                    if count != whole and count - size >= min(
-                            self.row, self.width * self.bytes * rows):
+                    more, channel = count - size, self.width * self.bytes * rows
+                    if count != whole and more >= 512 and (
+                            more % self.row == 0 or more % channel == 0 or more >= max(size, 4096)):
                         raise _Unfit(f"a strip has {count} bytes, and its rows {size}")
                     count = size
             if at + count > self.file_size:
@@ -790,6 +794,43 @@ class _PageReader:
         if test.padded:
             return ("candidate", "the predictor") if test.differences else ("padded", "")
         return "lowzero", ""
+
+    def bands(self, rows):
+        """The picture from its top down, `rows` rows at a time, for compare_samples: [the 8-bit values
+        of each plane] (one plane where the samples of a pixel lie together). Of a 16-bit page the
+        8-bit values its samples are 257 times; None where a sample is no such value. After prepare()."""
+        planes = [self.rows_of(p, rows) for p in range(self.samples if self.planar else 1)]
+        for band in zip_longest(*planes, fillvalue=b""):     # each to the end of its last strip
+            if self.bytes == 2:
+                if any(data[0::2] != data[1::2] for data in band):
+                    yield None
+                    return
+                band = [data[0::2] for data in band]
+            yield list(band)
+
+    def rows_of(self, plane, rows):
+        """The samples of one plane, `rows` whole rows at a time, the predictor undone."""
+        size = rows * self.row
+        low_first = self.bo == "<"
+
+        def samples(data):
+            if self.one(266, 1) == 2:           # uncompressed only: prepare() refuses Deflate
+                data = data.translate(_TURNED_BITS)
+            if self.predicted:
+                data = _undo_predictor(data, self.row, 1 if self.planar else self.samples,
+                                       8 * self.bytes, low_first)
+            return data
+        parts, have = [], 0
+        for strip in self.strips(plane):
+            for data in self.samples_of(*strip):
+                parts.append(data)
+                have += len(data)
+                while have >= size:
+                    data = b"".join(parts)
+                    yield samples(data[:size])
+                    parts, have = [data[size:]], have - size
+        if have:
+            yield samples(b"".join(parts))
 
 
 def _stored(f, at, count, chunk, idx):
@@ -849,6 +890,127 @@ def _could_be_padded(low, high):
         if (((a >> shift) & byte | borrow) - ((b >> shift) & byte)) | one != borrow | one:
             return False
     return True
+
+
+# --- the written file against its source, sample by sample (audit round 56) --------------------------
+
+class PageWitness(NamedTuple):
+    """What compare_samples says of one page pair: `same` True (every sample compared, and equal),
+    False (one differs, or the new page cannot be read here although the original's can), or None: the
+    original's page is not read here, or has a colour model whose samples change; `why` says it."""
+    same: Optional[bool]
+    why: str = ""
+
+
+#: The bytes of one band of rows of the written file: what is compared at a time (one row at least).
+_BAND = 1 << 18
+#: The colours whose samples are written as they are: gray, RGB, CMYK. A palette page gets other
+#: numbers, and YCbCr and Lab another colour.
+_PLAIN_COLOURS = (0, 1, 2, 5)
+_TURNED_BITS = bytes(int(f"{i:08b}"[::-1], 2) for i in range(256))
+_TURNED_VALUES = bytes(range(255, -1, -1))
+
+
+def compare_samples(src, dst, stop=None):
+    """[PageWitness] for every page of `src`: does `dst`, the 8-bit TIFF written from it, hold every
+    sample? A 16-bit sample must be 257 times the 8-bit one, an 8-bit sample the same. The second
+    witness of the padded conversion: ImageMagick writes the file and is the witness of its
+    own compare, and it reads some files wrong the same way on both sides (audit rounds 54 and 55).
+
+    Read here: what sample_scan reads -- strips, uncompressed or Deflate --, the predictor undone.
+    Both files are read to the end of every strip, the checksums of Deflate included. Gray with 0 =
+    white whose copy says 0 = black must have every value turned around. ImageMagick writes Deflate
+    strips of 8 bits: a new page stored in any other way is a difference, not a page left out.
+
+    Raises TiffRawError when the two do not have the same pages or cannot be read, TiffDamaged where a
+    strip is not whole, TiffStopped."""
+    out = []
+    try:
+        with open(src, "rb") as a, open(dst, "rb") as b:
+            pages = []
+            for f in (a, b):
+                f.seek(0, os.SEEK_END)
+                size = f.tell()
+                room = _Room(size)
+                pages.append([_PageReader(f, bo, big, entries, size, i, room, stop) for i, (bo, big, entries)
+                              in enumerate(_page_entries(f, size, _SCAN_TAGS))])
+            if len(pages[0]) != len(pages[1]) or not pages[0]:
+                raise TiffRawError(f"{len(pages[0])} page(s) and {len(pages[1])}")
+            for old, new in zip(*pages):
+                out.append(_compare_page(old, new))
+            return out
+    except OSError as e:
+        raise TiffRawError(f"cannot read {src} or {dst}: {e}") from e
+    except struct.error as e:
+        raise TiffRawError(f"cannot parse {src} or {dst}: {e}") from e
+
+
+def _compare_page(old, new):
+    colours = []
+    for page, name, depths, same in ((old, "the original", (8, 16), None), (new, "the new file", (8,), False)):
+        page.width, page.height = page.one(256, 0), page.one(257, 0)
+        bits = set(page.values(258, 1))
+        if len(bits) > 1 or not bits & set(depths) or set(page.values(339, 1)) != {1}:
+            return PageWitness(same, f"{name}: {'/'.join(map(str, sorted(bits)))}-bit samples")
+        try:
+            why = page.prepare(*bits)
+        except TiffDamaged:
+            raise
+        except TiffRawError as e:
+            why = str(e)
+        if why:
+            return PageWitness(same, f"{name}: {why}")
+        colours.append(page.one(262, 1))
+    if (old.width, old.height, old.samples) != (new.width, new.height, new.samples):
+        return PageWitness(False, "another size or number of channels")
+    turned = colours == [0, 1] and old.samples == 1
+    if not turned and (colours[0] != colours[1] or colours[0] not in _PLAIN_COLOURS):
+        return PageWitness(None, f"another colour model ({colours[0]}, {colours[1]})")
+    rows = max(1, _BAND // (old.width * old.samples))
+    bands = [page.bands(rows) for page in (old, new)]
+    for left, right in zip_longest(*bands, fillvalue=()):       # each to the end of its last strip
+        if left is None:
+            return PageWitness(False, "the original is not padded")
+        if turned:
+            left = [plane.translate(_TURNED_VALUES) for plane in left]
+        if len(left) != len(right):         # one is planar, the other is not
+            n = old.samples
+            whole, planes = (left[0], right) if len(left) == 1 else (right[0], left)
+            left, right = [whole[i::n] for i in range(n)], planes
+        if left != right:
+            return PageWitness(False, "a sample differs")
+    return PageWitness(True)
+
+
+def _undo_predictor(data, row, step, bits, low_first):
+    """`data` (whole rows of `row` bytes, samples of `bits` bits, the next one of the same channel
+    `step` samples on) with the horizontal predictor undone: each sample becomes the sum of all
+    before it in its row. The sums are made by doubling, on a whole row at a time: a long integer
+    with every other sample in a lane of twice its width, so that no sum runs into the next one."""
+    if bits == 16 and not low_first:
+        swapped = bytearray(data)
+        swapped[0::2], swapped[1::2] = data[1::2], data[0::2]
+        data = bytes(swapped)
+    lane = 2 * bits
+    n = row * 8 // bits
+    mask = int.from_bytes((b"\xff\0" if bits == 8 else b"\xff\xff\0\0") * (n // 2 + 1), "little") \
+        & ((1 << (row * 8)) - 1)
+    out = []
+    for at in range(0, len(data), row):
+        x = int.from_bytes(data[at:at + row], "little")
+        even, odd = x & mask, (x >> bits) & mask
+        by = step
+        while by < n:
+            if by & 1:
+                even, odd = (even + (odd << lane * ((by + 1) // 2))) & mask, \
+                            (odd + (even << lane * (by // 2))) & mask
+            else:
+                even = (even + (even << lane * (by // 2))) & mask
+                odd = (odd + (odd << lane * (by // 2))) & mask
+            by *= 2
+        # an odd number of samples: the last lane of `odd` lies past the row
+        out.append(((even | odd << bits) & ((1 << (row * 8)) - 1)).to_bytes(row, "little"))
+    return b"".join(out)
 
 
 def append_tags(path, page_index, tags, src_byteorder):

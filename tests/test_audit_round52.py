@@ -176,6 +176,8 @@ def test_f4_no_photo_of_another_volume_is_copied_to_temp(other_volume, monkeypat
     copied = copies_into_temp(monkeypatch)
     assert ct._diagnose_file(b).status == "padded"
     assert ct._process_single_padded(b, staging).status == "ok"
+    assert folders == []        # since audit round 56 the conversion needs no alias either
+    assert ct._pages_identical(b, b, [(0, 0)]) == (True, "")        # the purge gate's compare does
     assert tw.is_read_only(str(backup)) is True
     assert ct._compare_tiff_metadata(backup, a)[0] is True
     assert tw.is_read_only(str(backup)) is True and tw.is_read_only(str(a)) is True

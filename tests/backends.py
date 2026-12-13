@@ -170,8 +170,12 @@ def fake_padded_metadata(monkeypatch, ct, metadata=True, markers=True, history=T
     """The wizard's padded conversion with its metadata step replaced (audit round 39): the
     reads, the copy (tw.finish_written_tiff) and the gate (tw.tiff_metadata_diff) of the
     common module, which a test that fakes `subprocess.run` cannot serve. The answers are the
-    arguments; `calls` (a list) records each step's name in order."""
+    arguments; `calls` (a list) records each step's name in order. The two steps that read the
+    samples themselves (audit round 56: the proof before the write, the second witness after it)
+    say yes: the files of such a test hold no samples."""
     tw = ct.tw
+    monkeypatch.setattr(ct, "_prove_padded", lambda p: (ct._tiff_sample_layout(p), None))
+    monkeypatch.setattr(ct, "_second_witness", lambda orig, new8: (None, ""))
 
     def note(name):
         if calls is not None:
@@ -187,3 +191,10 @@ def fake_padded_metadata(monkeypatch, ct, metadata=True, markers=True, history=T
     monkeypatch.setattr(tw, "tiff_metadata_diff", lambda *a, **k: note("diff") or list(diff))
     # the purge gate's other half (round 40, M-2) reads the files too: nothing added
     monkeypatch.setattr(ct, "_copy_additions", lambda *a, **k: [])
+
+
+def is_padded_temp(path):
+    """Is it the 8-bit file of the padded conversion before it lands: a staged name or a temp
+    sibling (audit round 56; it was `tmp8_<id>_<name>`)?"""
+    from tiff_workflow import common as tw
+    return bool(tw.LEFTOVER_NAME_RE.search(Path(path).name))

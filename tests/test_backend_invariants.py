@@ -555,12 +555,11 @@ class TestAuditRound39PaddedGates:
                 Path(cmd[-1].replace("%%", "%")).write_bytes(b"8BIT")
             return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-        def land(tmp8, final_dst, backup_path):
+        def land(tmp8, final_dst, backup_path, seen):
             events.append("swap")
-            return real_land(tmp8, final_dst, backup_path)
+            return real_land(tmp8, final_dst, backup_path, seen)
         real_land = ct._land_padded_conversion
         monkeypatch.setattr(ct, "RICH_AVAILABLE", False)
-        monkeypatch.setattr(ct, "_tiff_extra_pages_are_thumbnails", lambda p: True)
         monkeypatch.setattr(ct, "_tiff_sample_layout", lambda p: [
             {"cls": "rgb", "spp": 3, "alpha": (), "bits": "16 16 16", "fmt": "1"}])
         monkeypatch.setattr(ct, "_run_captured", run_captured)
@@ -592,7 +591,7 @@ class TestAuditRound39PaddedGates:
         ev = padded.events
         assert ev == ["magick", "facts", "sample_values", "finish", "diff", "pixels", "swap"], ev
         assert padded.seen["may_change"] is tw.PADDED_MAY_CHANGE, padded.seen
-        assert padded.seen["src"] == str(padded.photo) and "tmp8_" in padded.seen["dst"]
+        assert padded.seen["src"] == str(padded.photo) and tw.LEFTOVER_NAME_RE.search(Path(padded.seen["dst"]).name)
         assert padded.photo.read_bytes() == b"8BIT"
 
     def test_a_difference_never_reaches_the_pixels_or_the_swap(self, padded, capsys):

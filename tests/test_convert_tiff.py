@@ -47,7 +47,6 @@ from tiff_workflow.wizard import (
     _diagnose_file,
     _magick_spec,
     _work_timeout,
-    _tiff_extra_pages_are_thumbnails,
     find_folders_by_pattern,
     run_purge_old_tiffs,
     run_undo_old_tiffs,
@@ -503,7 +502,7 @@ class TestComparePageCount:
             if fmt == "%n\n":
                 old = "old" in cmd[-1]
                 return SimpleNamespace(returncode=0, stdout=("2\n2\n" if old else "1\n"), stderr="")
-            if fmt == "%w %h":
+            if fmt == "%w %h\n":
                 return SimpleNamespace(returncode=0, stdout="100 100", stderr="")
             return SimpleNamespace(returncode=0, stdout="", stderr="")
 
@@ -518,7 +517,7 @@ class TestComparePageCount:
             if cmd[0] == "exiftool" and _fake_exiftool_round28(kwargs):
                 return _fake_exiftool_round28(kwargs)
             fmt = cmd[cmd.index("-format") + 1] if "-format" in cmd else ""
-            if fmt == "%w %h":
+            if fmt == "%w %h\n":
                 return SimpleNamespace(returncode=0, stdout="100 100", stderr="")
             if fmt == "%n\n":
                 return SimpleNamespace(returncode=0, stdout="1\n", stderr="")
@@ -730,39 +729,6 @@ class TestRestoreSubfileTypesHonored:
         assert (tmp_path / "OLD_PADDED" / "photo.tif").read_bytes() == b"x" * 2000
 
 
-class TestExtraPagesClassifier:
-    """audit round 16: an untagged page that is merely smaller than page 0 was excused
-    as a thumbnail here while the purge-path classifier (_image_page_indices) requires
-    the REDUCEDIMAGE tag. Both now use tag AND strictly-smaller."""
-
-    def _identify(self, monkeypatch, stdout):
-        def fake_run(cmd, **kwargs):
-            return SimpleNamespace(returncode=0, stdout=stdout, stderr="")
-        monkeypatch.setattr(subprocess, "run", fake_run)
-
-    def test_untagged_smaller_page_refused(self, monkeypatch):
-        self._identify(monkeypatch, "|4000|3000\n|400|300\n")
-        assert _tiff_extra_pages_are_thumbnails(Path("x.tif")) is False
-
-    def test_tagged_reduced_smaller_page_accepted(self, monkeypatch):
-        self._identify(monkeypatch, "|4000|3000\nREDUCEDIMAGE|400|300\n")
-        assert _tiff_extra_pages_are_thumbnails(Path("x.tif")) is True
-
-    def test_tagged_but_fullsize_page_refused(self, monkeypatch):
-        self._identify(monkeypatch, "|4000|3000\nREDUCEDIMAGE|4000|3000\n")
-        assert _tiff_extra_pages_are_thumbnails(Path("x.tif")) is False
-
-    def test_single_page_accepted(self, monkeypatch):
-        self._identify(monkeypatch, "|4000|3000\n")
-        assert _tiff_extra_pages_are_thumbnails(Path("x.tif")) is True
-
-    def test_unreadable_returns_none(self, monkeypatch):
-        def fake_run(cmd, **kwargs):
-            return SimpleNamespace(returncode=1, stdout="", stderr="boom")
-        monkeypatch.setattr(subprocess, "run", fake_run)
-        assert _tiff_extra_pages_are_thumbnails(Path("x.tif")) is None
-
-
 class TestFindFoldersExcludesOldPadded:
     """audit round 16: AutoFind walked into OLD_PADDED/ and reprocessed the backups."""
 
@@ -910,25 +876,23 @@ class TestPaddedOutcome:
         for fn in tree.body:
             if not isinstance(fn, ast.FunctionDef):
                 continue
-            if fn.name == "_process_single_padded":
+            if fn.name in ("_convert_padded", "_prove_padded"):
                 for n in ast.walk(fn):
-                    if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "status"
-                                                         for t in n.targets):
-                        found |= {c.value for c in ast.walk(n.value)
-                                  if isinstance(c, ast.Constant) and isinstance(c.value, str)}
-                    elif (isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "res"
-                          and n.args and isinstance(n.args[0], ast.Constant)):
+                    if (isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+                            and n.func.id in ("res", "no") and n.args
+                            and isinstance(n.args[0], ast.Constant)):
                         found.add(n.args[0].value)
-            elif fn.name == "_padded_pixels_status":
+            elif fn.name in ("_padded_pixels_status", "_second_witness"):
                 # since audit round 54 it returns (status, the page)
                 found |= {c.value for c in ast.walk(fn) if isinstance(c, ast.Constant)
-                          and c.value in ("pixel_mismatch", "pixel_compare_failed")}
+                          and c.value in ("pixel_mismatch", "pixel_compare_failed", "samples_changed",
+                                          "second_compare_failed")}
         return found
 
     def test_every_status_the_gates_return_has_a_line(self):
         statuses = self._statuses() | set(convert_tiff._PADDED_FAILED_STATUSES)
-        assert {"multi_page_refused", "pixel_mismatch", "layout_changed",
-                "samples_not_judged"} <= statuses, statuses
+        assert {"real_16bit", "not_proven", "proof_failed", "pixel_mismatch", "layout_changed",
+                "samples_changed", "second_compare_failed", "samples_not_judged"} <= statuses, statuses
         for status in sorted(statuses - {"ok"}):
             line = convert_tiff._padded_outcome(status, "boom 伊豆沼")
             assert line, f"{status}: the file would get no line"

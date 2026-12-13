@@ -21,8 +21,8 @@ HOSTILE = "伊豆沼 [FINAL] 50% x"
 
 
 def test_padded_extra_pages_that_cannot_be_classified_are_refused(tmp_path, monkeypatch):
-    """V3: `if extras_ok is not True` -> `if extras_ok is False` (an unreadable page layout
-    converted) failed no test. The file is refused before anything reads or writes it."""
+    """A file whose pages cannot be read is refused before anything else reads or writes it (since
+    audit round 56 by the proof of its samples; it was the classifier of its extra pages)."""
     folder = tmp_path / HOSTILE
     folder.mkdir()
     src = folder / "0014_14 (2).tif"
@@ -30,7 +30,6 @@ def test_padded_extra_pages_that_cannot_be_classified_are_refused(tmp_path, monk
     staging = tmp_path / "stg"
     staging.mkdir()
     reached = []
-    monkeypatch.setattr(ct, "_tiff_extra_pages_are_thumbnails", lambda p: None)
     monkeypatch.setattr(ct, "_tiff_sample_layout", lambda p: reached.append(p) or ["RGB"])
     result = ct._process_single_padded(src, staging)
     assert result.status == "page_layout_unreadable", result.status

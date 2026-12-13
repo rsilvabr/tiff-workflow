@@ -254,9 +254,11 @@ class _Kill(BaseException):
 
 def _fake_padded_result(staging_holder):
     def fake(tiff_path, staging):
+        staging = staging or tiff_path.parent
         tmp8 = staging / f"tmp8_{tiff_path.name.replace('[', '(').replace(']', ')')}"
         tmp8.write_bytes(b"z" * 100)
-        return ct.PaddedResult(tiff_path.name, tiff_path.parent, "ok", 2000, 100, 95.0, True, None, tmp8)
+        return ct.PaddedResult(tiff_path.name, tiff_path.parent, "ok", 2000, 100, 95.0, True, None, tmp8,
+                               ct.tw.file_identity(tiff_path))
     return fake
 
 

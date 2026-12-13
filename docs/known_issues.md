@@ -268,7 +268,10 @@ says `pixel-identical`:
   this list says more.
 
 A page of ordinary 16-bit RGB or gray without transparency was always compared completely, and a file
-with an infrared page was always refused: those are not affected. The original went to `OLD_PADDED\`,
+with an infrared page was always refused: those are not affected. (Since 3.4.0-dev23 a file with an infrared page
+is converted when every page is proven padded, and a second reader compares every sample. Before that version, a photo that another
+program saved again in the seconds of its conversion was replaced by the 8-bit file of its old version: the new one is in
+`OLD_PADDED\`.) The original went to `OLD_PADDED\`,
 where the wizard never deletes anything. But when the file had a 16-bit original in `OLD_TIFFs\` (compressed
 by mode 0 or 9 first), Delete OLD_TIFFs took the 8-bit copy for a complete one and deleted that
 original.

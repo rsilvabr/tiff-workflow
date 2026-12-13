@@ -576,12 +576,18 @@ def test_the_padded_conversion_refuses_a_float_source(tmp_path):
 def test_the_padded_conversion_refuses_a_damaged_deflate_source(tmp_path):
     """Round 45's note: the conversion never checked its Deflate source (compress does since
     round 45, D-3): magick decodes such a file with exit 0, other pixels, silently."""
-    from test_audit_round45 import deflate_tiff
-    src = deflate_tiff(tmp_path / ROUTES["pct"])
+    import tiffgen
+    from test_audit_round55b import DEFLATE, flipped, padded
+    src = tmp_path / ROUTES["pct"] / "p.tif"
+    src.parent.mkdir(parents=True)
+    tiffgen.write(src, padded(**DEFLATE))       # padded: a real one is refused for that first
+    b = bytearray(src.read_bytes())
+    flipped(b)
+    src.write_bytes(b)
     before = md5(src)
     staging = tmp_path / "stg"
     staging.mkdir()
     r = ct._process_single_padded(src, staging)
-    assert r.status == "source_damaged" and "does not inflate" in (r.error or ""), r
+    assert r.status == "source_damaged" and "a strip" in (r.error or ""), r
     assert md5(src) == before and not r.tmp8.exists()
     assert "source_damaged" in ct._PADDED_FAILED_STATUSES

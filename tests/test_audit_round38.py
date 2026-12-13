@@ -364,7 +364,8 @@ def test_padded_never_renames_onto_an_old_padded_name_it_cannot_read(tmp_path, c
     earlier = make_tiff(cam / "OLD_PADDED", "p (1).tif", seed=2)
     tmp8 = make_tiff(tmp_path / "stg [x]", "p (1).tif", seed=3)
     o_md5, e_md5 = md5(original), md5(earlier)
-    r = convert_tiff.PaddedResult("p (1).tif", cam, "ok", 1000, 10, 99.0, True, None, tmp8)
+    r = convert_tiff.PaddedResult("p (1).tif", cam, "ok", 1000, 10, 99.0, True, None, tmp8,
+                                  tw.file_identity(original))
     failed = []
     deny_read(earlier)
     try:

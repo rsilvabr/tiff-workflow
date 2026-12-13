@@ -14,7 +14,14 @@ the [GitHub Releases page](https://github.com/rsilvabr/tiff-workflow/releases).
 
 Development version, not published (tag only). Audit round 56: the padded conversion proves every page first.
 
-- Diagnose reads a TIFF whose uncompressed strips are a little longer than their rows, or whose one strip has a wrong size in the table, as other programs do: 3.4.0-dev22 called it `ERROR: damaged`
+- **The conversion of padded 16-bit files to 8 bits proves every page of the file before it writes anything.** Until now it wrote the whole 8-bit file first, and the last check refused it. `SKIPPED: page 2 holds real 16-bit data -- original preserved, nothing written`. What Diagnose said of the file before is not enough
+- **A scan whose pages are all padded is converted, with its preview and its infrared page.** It was skipped ("multi-page TIFF with non-thumbnail pages")
+- **The 8-bit file is compared with the original by two readers**: ImageMagick, which wrote it, and now also the wizard itself, sample by sample. Where only ImageMagick can (LZW, tiles, palette pages ...), the line says so
+- **Changed: the 8-bit file is written next to the photo, not in `%TEMP%`**, also by a preset saved before. Nothing of the photo is written to another disk any more. A temp folder you name still works; one on another drive is checked byte by byte when its file is copied back
+- A photo that is changed while it is converted stays as it is (`FAILED: the photo was changed while it was converted`); the new version used to go to `OLD_PADDED\`
+- Ctrl+C during the conversion leaves no 8-bit file behind, and a refused file leaves none in a `magick_alias_...` folder in the root of the drive (since 3.4.0-dev18, for a photo or a temp folder with `[ ]` or `{ }` in its name). What a killed run left beside a photo is removed by the next run, after an hour; Diagnose does not take it for a photo
+- A photo with `[ ]` or `{ }` in its name is converted without a hard link
+- Diagnose reads a TIFF whose uncompressed strips are longer than their rows, or whose one strip has a wrong size in the table, as other programs do: 3.4.0-dev22 called it `ERROR: damaged`
 - A file that does not say how many channels it has, or whose header does not fit what it holds, is `not judged: page 0 does not fit its samples: ...`: it could be listed as padded while it held real 16-bit data (the conversion refused it)
 - Ctrl+C stops Diagnose at once, also in the middle of a large file, and no made-up file can hold it for minutes any more
 

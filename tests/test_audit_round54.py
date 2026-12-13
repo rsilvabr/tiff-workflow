@@ -280,7 +280,7 @@ def test_the_pixel_gate_sees_every_page(tmp_path, page, monkeypatch, capsys):
     done = convert(src)
     out = capsys.readouterr().out
     assert len(writes) == 1 and done["converted"] == 0 and md5(src) == before, out
-    assert f"not pixel-identical -- page {page} holds real 16-bit data" in out, out
+    assert f"not pixel-identical (page {page})" in out, out
 
 
 @pytest.mark.parametrize("channel", [0, 1, 2, 3])
@@ -296,7 +296,7 @@ def test_the_pixel_gate_sees_under_alpha_0(tmp_path, channel, monkeypatch, capsy
     done = convert(src)
     out = capsys.readouterr().out
     assert len(writes) == 1 and done["converted"] == 0 and md5(src) == before, out
-    assert "page 0 holds real 16-bit data" in out, out
+    assert "not pixel-identical (page 0)" in out, out
 
 
 def test_the_pixel_gate_sees_a_cut_of_a_flat_border(tmp_path):
@@ -439,12 +439,20 @@ def test_a_padded_file_is_still_converted_and_its_backup_goes(tmp_path, kind, mo
 
 # --- Delete OLD_TIFFs and Restore on what an earlier version converted (V12) -------------------
 
+def without_this_round(m):
+    """The conversion as dev19 had it: no gate of this round, nor the proof before the write and the
+    second witness of audit round 56."""
+    m.setattr(ct, "_padded_pixels_status", lambda *a: None)
+    m.setattr(ct, "_unproven_page", lambda *a: "", raising=False)
+    m.setattr(ct, "_prove_padded", lambda p: (ct._tiff_sample_layout(p), None), raising=False)
+    m.setattr(ct, "_second_witness", lambda *a: (None, ""), raising=False)
+
+
 def converted_by_dev19(src: Path, monkeypatch) -> Path:
     """The pair 3.4.0-dev19 left: the conversion with the refusals of this round taken out (the
     same write, the same tags), the original then in OLD_TIFFs. Returns the backup."""
     with monkeypatch.context() as m:
-        m.setattr(ct, "_padded_pixels_status", lambda *a: None)
-        m.setattr(ct, "_unproven_page", lambda *a: "", raising=False)
+        without_this_round(m)
         assert convert(src)["converted"] == 1
     return as_old_tiffs(src)
 
@@ -592,8 +600,7 @@ def test_the_known_issues_filter_finds_what_earlier_versions_converted(tmp_path,
             src = make(tmp_path / "one" / FOLDER)
             with monkeypatch.context() as m:
                 m.setattr(tw, "TOOLKIT_VERSION", version)
-                m.setattr(ct, "_padded_pixels_status", lambda *a: None)
-                m.setattr(ct, "_unproven_page", lambda *a: "", raising=False)
+                without_this_round(m)
                 assert convert(src)["converted"] == 1
             folder.mkdir(exist_ok=True)
             made[f"{label} {version}.tif"] = version != "3.4.0-dev20" and label not in (
@@ -833,7 +840,9 @@ def test_min_is_white_with_an_extra_sample_is_not_converted(tmp_path, case, caps
     assert looks_padded(src), "the fixture must look padded"
     staging = tmp_path / "st"
     staging.mkdir()
-    assert ct._process_single_padded(src, staging).status == "samples_not_judged"
+    # since audit round 56 a real photo is refused for that, before the question how it is written
+    status = "real_16bit" if "real 16-bit" in str(case) else "samples_not_judged"
+    assert ct._process_single_padded(src, staging).status == status
     assert list(staging.iterdir()) == []
     assert convert(src) == {"converted": 0, "failed": []} and md5(src) == before
     (line,) = [ln for ln in capsys.readouterr().out.splitlines() if "SKIPPED" in ln]
@@ -915,10 +924,15 @@ def test_planar_gray_with_an_extra_sample_is_not_converted(tmp_path, case, capsy
         assert looks_padded(src), "the fixture must look padded"
     staging = tmp_path / "st"
     staging.mkdir()
-    assert ct._process_single_padded(src, staging).status == "samples_not_judged"
+    # since audit round 56 a real photo is refused for that, before the question how it is written
+    status = "real_16bit" if "real 16-bit" in str(case) else "samples_not_judged"
+    assert ct._process_single_padded(src, staging).status == status
     assert list(staging.iterdir()) == []
     assert convert(src) == {"converted": 0, "failed": []} and md5(src) == before
     (line,) = [ln for ln in capsys.readouterr().out.splitlines() if "SKIPPED" in ln]
+    if status == "real_16bit":
+        assert "page 0 holds real 16-bit data" in line, line
+        return
     assert line.strip() == (
         f"SKIPPED: page {page} is gray with an alpha or another extra channel, stored one channel "
         f"after the other (PlanarConfiguration 2): ImageMagick writes only the last channel, not "

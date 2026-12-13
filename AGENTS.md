@@ -40,8 +40,8 @@ starts it.
   by `_run_journal`, the same runner as Repeat last. A Diagnose journal
   (kind `diagnose`, settings in `diagnose`, no commands) is REPORT ONLY unless its
   settings carry `convert_padded: true` (an explicit workflow-7 answer, default no);
-  then `_run_diagnose_journal` calls `_compress_padded_files`, whose pixel gate
-  (`_padded_pixels_status`) and OLD_PADDED backup are what make that safe unattended.
+  then `_run_diagnose_journal` calls `_compress_padded_files`, whose proof before the write
+  (`_prove_padded`), two witnesses after it and OLD_PADDED backup are what make that safe unattended.
   The verdict (round 55b, `_file_verdict`) comes from the samples of EVERY page, read by `tiffraw.sample_scan`:
   two equal bytes per sample in every channel, left at the first 64 KiB that prove a page real. It never says
   "padded" of what it did not read to the end: a page with the predictor whose differences could be padded is a
@@ -49,8 +49,20 @@ starts it.
   (`_page_by_magick` -> `_page_is_padded`: the plain name, one decode, colour and extra samples apart) -- after
   `_unproven_page`, for it reads some kinds wrong. Only `padded` is offered; a file the conversion would refuse is
   `refused`, with the reason (its samples ARE padded: the WRITE is wrong). Damage is an error, never a verdict.
-  The verdict and the cache (`"v": 2`, saved every 30 s; `refused` and errors never in it) authorise nothing: the
-  conversion proves each file itself.
+  `unfit` = the header does not fit the samples (round 56: no SamplesPerPixel, another number of strips or depths):
+  not judged, and NEVER given to ImageMagick, which goes by the same header. A strip table is read only where it has
+  as many entries as the page needs, and the tables of all pages together can have the file's bytes (`_Room`). The sizes
+  of uncompressed strips are taken as libtiff takes them (`_PageReader.strips`). The verdict and the cache (`"v": 2`,
+  saved every 30 s; `refused` and errors never in it) authorise nothing: the conversion proves each file itself.
+  **The padded conversion** (round 56) in order: `tw.file_identity`; `_prove_padded` -- EVERY 16-bit page padded, as the
+  file is now, the pages counted alike by the scan, `read_structure`, exiftool and ImageMagick -- before anything is
+  written; the write to a temp sibling NEXT TO THE PHOTO (the owner's decision; a folder the user names gets a
+  staged name); the metadata gate; the two witnesses; `tw.source_state` before the link and again before the rename.
+  **Two witnesses**: ImageMagick's compare of every page pair, and `tiffraw.compare_samples`, which reads the WRITTEN
+  file and the source itself. ImageMagick is the writer, and reads what it wrote wrong the same way twice (rounds 54, 55):
+  never take one of the two away, and never let the second say "not read here" without the line naming the page
+  (`PaddedResult.one_witness`). Nothing in the conversion reads through an alias (round 54's m6: a refused file stayed
+  in the alias folder). `_drop_temp` deletes what does not land; a landing runs with Ctrl+C held (`_ctrl_c_held`).
 - `tiff_workflow/compress_tiff_zip.py` -- TIFF -> ZIP/Deflate, modes 0-9 (`--mode` is
   required since v3.1; the legacy mode is gone), backups in `OLD_TIFFs/`, thumbnails,
   `--exclude-folders` / `--include-folders`, `--recompress-zip` (v3.2: a ZIP without a
@@ -83,7 +95,8 @@ starts it.
   main chain of IFDs and the bytes of their tags (`read_structure`, `canonical`; `page_numbers`: a few
   tags of every page, without judging the rest, round 55), the Deflate
   check of every strip (`check_deflate`, the first half of `tw.zip_integrity` since round 37), the samples of every
-  16-bit page (`sample_scan`, round 55b: what Diagnose asks), and `append_tags`, which adds tags to a file THIS run
+  16-bit page (`sample_scan`, round 55b: what Diagnose asks), every sample of a written file against its source
+  (`compare_samples`, round 56: the second witness of the padded conversion), and `append_tags`, which adds tags to a file THIS run
   wrote (a new IFD at the end, flushed, then one pointer swapped, then the file READ BACK --
   anything but "what it said plus the new tags" puts the pointer back and refuses; never an
   original; an offset tag, also one typed LONG, is in `POINTER_TAGS` and never appended). No import
@@ -220,12 +233,12 @@ starts it.
   after writing it (`--recompress-zip`'s size gate) must not have a leftover landed.
   A file that takes its original's place keeps the original's modification time
   (`_keep_source_times`, set after the last write onto it; owner's decision 15/11/2026):
-  jxl-photo's smart sync re-encodes every master whose TIFF looks newer.
+  jxl-photo's smart sync re-encodes every master whose TIFF looks newer. (The wizard's padded conversion does not.)
 - **Gates that authorise destroying data fail CLOSED**: a timeout, a non-zero
   exit or unparseable output is a failure, never a pass (`zip_integrity`,
   `tiff_page_count`, `pixel_identical`, `tiff_sample_layout`,
   `backup_tiff_metadata`; in the wizard `_compare_tiff_metadata`,
-  `_process_single_padded`). Ask what a gate can actually OBSERVE: a decode
+  `_prove_padded`, `_convert_padded`). Ask what a gate can actually OBSERVE: a decode
   check cannot see a missing page (round 12), nor a Deflate strip damaged in its middle (round 37:
   `zip_integrity` inflates every strip with tiffraw first). The sample layout includes
   SampleFormat (`class/spp/bits/format/alpha`, round 37: magick writes int16 as uint16, uint32 as
@@ -234,7 +247,7 @@ starts it.
   page kept" is Safe Mode's `tw.tiff_has_only_subfile_pages` (a marker OR smaller: MULTI
   otherwise); "is a thumbnail that may be dropped" is `tw.thumbnail_page_refusal` (tiffraw, no
   magick): marked REDUCEDIMAGE and smaller than page 0 on both sides (`tw.marked_thumbnail`,
-  also the wizard's `_image_page_indices` and the padded conversion), or unmarked, not a MASK,
+  also the wizard's `_image_page_indices`), or unmarked, not a MASK,
   smaller and at most `tw.THUMBNAIL_UNMARKED_MAX_SIDE` (a safety constant, never a setting) on
   its long side -- and holding no tag outside `tw.THUMBNAIL_PAGE_OWN` (the one list, also the
   purge's for a thumbnail page it removed or regenerated). `--generate-thumbnail` drops a page

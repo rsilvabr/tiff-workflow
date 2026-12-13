@@ -496,7 +496,7 @@ def test_a_read_that_fails_is_never_nothing_wrong(tmp_path, monkeypatch, capsys,
 def test_the_conversion_refuses_a_file_it_cannot_read_once(tmp_path, monkeypatch):
     """p1 of round 54: `except (TiffRawError, OSError): pass`. A real 16-bit photo with an opaque
     alpha was then converted to its alpha."""
-    planes = np.random.default_rng(55).integers(0, 65536, (2, 33, 41))
+    planes = np.random.default_rng(55).integers(0, 256, (2, 33, 41)) * 257      # padded: see round 56
     planes[1] = 65535
     files, _folder = folder_of(tmp_path, {"w": [tiffgen.page(planes, BLACK, 16, [ALPHA], planar=2)]})
     staging = tmp_path / "st"

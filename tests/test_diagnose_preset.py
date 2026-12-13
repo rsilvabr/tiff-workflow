@@ -519,7 +519,7 @@ def test_every_function_that_makes_aliases_releases_them():
         if isinstance(fn, ast.FunctionDef) and fn.name != "_magick_spec"
         and any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "_magick_spec"
                 for n in ast.walk(fn)))
-    assert callers == ["_pages_identical", "_tiff_dimensions"]      # the purge gate reads by page
+    assert callers == ["_pages_identical"]      # the purge gate reads by page
     unscoped = [name for name in callers if not hasattr(getattr(ct, name), "__wrapped__")]
     assert unscoped == [], f"_magick_spec called outside an alias scope: {unscoped}"
 
@@ -864,7 +864,8 @@ def test_conversion_replaces_each_file_as_it_finishes(tmp_path, monkeypatch, cap
             seen_backup_before_next.append(first_backup.exists())
         tmp8 = staging / f"tmp8_{tiff_path.name}"
         tmp8.write_bytes(b"z" * 100)
-        return ct.PaddedResult(tiff_path.name, tiff_path.parent, "ok", 2000, 100, 95.0, True, None, tmp8)
+        return ct.PaddedResult(tiff_path.name, tiff_path.parent, "ok", 2000, 100, 95.0, True, None, tmp8,
+                               ct.tw.file_identity(tiff_path))
     monkeypatch.setattr(ct, "_process_single_padded", fake_single)
 
     done = ct._compress_padded_files(srcs, tmp_path / "staging", workers=1, cfg=_cfg())
