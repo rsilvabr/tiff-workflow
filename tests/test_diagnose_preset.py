@@ -674,7 +674,7 @@ def _concurrency_probe(monkeypatch, sizes, delay=0.15):
         return False
     monkeypatch.setattr(ct, "_page_is_padded", fake_magick_step)
     monkeypatch.setattr(ct, "_layout_to_convert", lambda path: ([{"spp": 3, "cls": "rgb"}], ""))
-    monkeypatch.setattr(ct.tw.tiffraw, "sample_scan", lambda path: [ct.tw.tiffraw.PageSamples(
+    monkeypatch.setattr(ct.tw.tiffraw, "sample_scan", lambda path, stop: [ct.tw.tiffraw.PageSamples(
         "unread", sizes[Path(path).name], 1, "compression 5")])
     return state
 

@@ -362,7 +362,6 @@ DAMAGE = {"a strip outside the file": ({}, outside, "a strip lies outside the fi
           "outside, LZW": ({"compression": 5}, outside, "a strip lies outside the file"),
           "outside, tiles": ({"tile": (16, 16)}, None, "a strip lies outside the file"),
           "cut short": ({}, sized(-2, -1), "a strip has"),
-          "too long": ({}, sized(2, 0), "a strip has more than"),
           "does not inflate": (DEFLATE, flipped, "a strip"),
           "does not inflate, predictor": (PREDICTED, flipped, "a strip"),
           "no end": (DEFLATE, sized(-6, 0), "has no end"),
@@ -630,7 +629,7 @@ CLAIMS = {
     "300 pages of one strip": ((100_000, 1, 1, [8], [200_000], 1, ZEROS, 300), "padded"),
     "a strip that inflates to 50 MB for a page of 2,000 bytes": (
         (1000, 1, 1, [8], [len(BOMB)], 8, BOMB), "damaged"),
-    "4 billion rows in one strip": ((1000, 2**32 - 1, 1, [8], [2000], 1, ZEROS), "unread"),
+    "4 billion rows in one strip": ((1000, 2**32 - 1, 1, [8], [2000], 1, ZEROS), "unfit"),
     "4 exabytes of samples": ((2**31, 2**31, 2**31, [8], [200_000], 1, ZEROS), "damaged"),
 }
 

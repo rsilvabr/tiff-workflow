@@ -1370,29 +1370,45 @@ def _timeout_load(workers: int):
         _TIMEOUT_LOAD = 1
 
 
+#: Set when the running pool is stopped (Ctrl+C): a worker that reads a file itself asks it between
+#: two blocks (tw.tiffraw.sample_scan's `stop`). A new one for every pool.
+_pool_stop = threading.Event()
+
+
 def _run_pool(items: list, work, workers: int, on_done, error_result, verb: str) -> None:
     """`work(item)` for every item on `workers` threads (Diagnose's check, the padded
     conversion). Each result is handed to `on_done(n, result)` on THIS thread as soon as it
     is in (n counts from 1); a work that raised is replaced by `error_result(item, exc)`.
     A progress line every 25 items. On Ctrl+C the items not started yet are cancelled
-    instead of all being run first."""
+    instead of all being run first, and _pool_stop tells the running ones."""
+    global _pool_stop
     total = len(items)
     t_start = time.time()
+    stop = _pool_stop = threading.Event()
     with _timeout_load(workers):
         executor = concurrent.futures.ThreadPoolExecutor(max_workers=workers)
         try:
             futures = {executor.submit(work, item): item for item in items}
-            for done, future in enumerate(concurrent.futures.as_completed(futures), 1):
-                try:
-                    result = future.result()
-                except Exception as e:
-                    result = error_result(futures[future], e)
-                on_done(done, result)
-                if done % 25 == 0 and done < total:
-                    spent = time.time() - t_start
-                    _say(f"  {done}/{total} {verb} in {_fmt_duration(spent)} -- about "
-                         f"{_fmt_duration(spent / done * (total - done))} left", "cyan")
+            pending, done = set(futures), 0
+            nth = {future: n for n, future in enumerate(futures)}
+            while pending:
+                # a short timeout: on Windows a wait on a lock cannot be interrupted, and Ctrl+C
+                # was seen when the next file ended, a minute later (audit round 56, m1)
+                ready, pending = concurrent.futures.wait(
+                    pending, timeout=0.2, return_when=concurrent.futures.FIRST_COMPLETED)
+                for future in sorted(ready, key=nth.__getitem__):
+                    done += 1
+                    try:
+                        result = future.result()
+                    except Exception as e:
+                        result = error_result(futures[future], e)
+                    on_done(done, result)
+                    if done % 25 == 0 and done < total:
+                        spent = time.time() - t_start
+                        _say(f"  {done}/{total} {verb} in {_fmt_duration(spent)} -- about "
+                             f"{_fmt_duration(spent / done * (total - done))} left", "cyan")
         except BaseException:
+            stop.set()
             executor.shutdown(wait=False, cancel_futures=True)
             raise
         else:
@@ -4103,14 +4119,14 @@ def _file_verdict(path: Path, budget: Optional["_MemoryBudget"]) -> Tuple[str, s
     padded    every 16-bit page is proven padded, and the conversion would write it right: the one
               status that is offered for conversion
     refused   the same samples, but the conversion refuses the file; or a page that only ImageMagick
-              could judge and that it reads wrong
+              could judge and that it reads wrong; or one whose header does not fit its samples
     partly    a page is padded and another holds real 16-bit data
     real      no page is padded
     other     no page has 16-bit whole-number samples
     Raises _Unchecked where no verdict can be given."""
     try:
         with _SAMPLE_READERS:
-            scan = tw.tiffraw.sample_scan(tw.long_path(tw.full_path(str(path))))
+            scan = tw.tiffraw.sample_scan(tw.long_path(tw.full_path(str(path))), _pool_stop.is_set)
     except tw.tiffraw.TiffDamaged as e:
         raise _Unchecked(f"ERROR: damaged, {e}") from None
     except tw.tiffraw.TiffRawError as e:
@@ -4120,9 +4136,12 @@ def _file_verdict(path: Path, budget: Optional["_MemoryBudget"]) -> Tuple[str, s
     if not scan:
         return "other", _depth_by_magick(path), ()
     pages = [p.verdict for p in scan]
-    open_ = [i for i, v in enumerate(pages) if v in ("candidate", "unread")]
+    open_ = [i for i, v in enumerate(pages) if v in ("candidate", "unread", "unfit")]
     refusal = ""
-    if len(open_) > _MAGICK_PAGES:
+    if "unfit" in pages:        # never ImageMagick: it goes by the same header (audit round 56, m4)
+        i = pages.index("unfit")
+        refusal = f"page {i} does not fit its samples: {scan[i].why}"
+    elif len(open_) > _MAGICK_PAGES:
         refusal = f"only ImageMagick can read {len(open_)} of its pages"
     elif open_ or ("padded" in pages and not {"real", "lowzero"} & set(pages)):
         layout, refusal = _layout_to_convert(path)
@@ -5201,8 +5220,7 @@ def _padded_outcome(status: str, error: Optional[str]) -> Optional[Tuple[str, st
         return "    FAILED: output missing", "red"
     if status in ("multi_page_refused", "page_layout_unreadable"):
         reason = ("multi-page TIFF with non-thumbnail pages (scanner IR / layers): the "
-                  "diagnosis only looked at page 0, so converting the whole file could "
-                  "down-convert pages that were never checked"
+                  "conversion takes a photo and its thumbnails"
                   if status == "multi_page_refused"
                   else "page layout unreadable" + (f": {error}" if error else ""))
         return f"    SKIPPED: {reason} -- original preserved", "yellow"

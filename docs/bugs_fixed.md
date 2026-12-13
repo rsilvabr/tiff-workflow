@@ -12,6 +12,35 @@ This document tracks critical and significant bug fixes applied to the TIFF Work
 > that way now. Rounds 8-14 shipped after v2.2 and make up **v2.3**. Rounds 15-16 make up **v2.4**,
 > rounds 17-22 **v2.5**.
 
+## v3.4.0-dev23 - Audit round 56: the padded conversion proves every page first
+
+Tests: `tests/test_audit_round56.py`. First the leftovers of round 55b (its checker's m1 to m5).
+
+### LOW - a made-up file of a megabyte held Diagnose for minutes, and Ctrl+C waited for it (m1)
+**Issue:** pages can share one huge strip table, or one list of 65,535 depths, and each page read it whole: 3,000 pages,
+39 s; 7,000, minutes. The entry of round 55b said that what a file claims moves the work no more; that was true
+of the memory only. Ctrl+C was seen when the next file ended, and the program ended when the running ones were done.
+- **Fix:** a strip table is read only where it has as many entries as the page needs, and the tables and the directories of
+  all pages together can have the bytes of the file (`_Room`): 0.2 s for the same files. `sample_scan` asks `stop` between two
+  blocks, and `_run_pool` looks for Ctrl+C five times a second.
+- **Files:** `tiff_workflow/tiffraw.py`, `wizard.py` (`_run_pool`)
+
+### LOW - `ERROR: damaged` for a TIFF whose uncompressed strips have another size in the table than their rows (m2)
+**Issue:** 3.4.0-dev22 asked for the exact size. libtiff computes the size of a page's one strip when the table says 0, too little
+or more than the file holds, and reads only the rows of a strip that is longer. 3.4.0-dev21 judged and converted such files right.
+- **Fix:** the same two rules (`_PageReader.strips`), for uncompressed strips only. "Longer" ends where another row, or another
+  sample per pixel, would fit: such a page does not fit its samples. Several strips with one that is too short, and
+  a Deflate strip of another size, stay errors: libtiff refuses the first too.
+
+### LOW - a page whose header does not fit its samples was judged by ImageMagick (m4)
+**Issue:** without SamplesPerPixel, or with another number of strips or depths than it needs, the page went to
+ImageMagick, which goes by the same header: a planar RGB photo without the tag was read as its red
+channel, and was `PADDED` when that one was, whatever the others held. The conversion refused it (`layout_changed`).
+- **Fix:** a verdict of its own, `unfit`: `not judged: page 0 does not fit its samples: ...`, never offered, ImageMagick not
+  asked. A gray page without the tag fits (TIFF 6.0 asks for none).
+- **Also:** tests for the two lines nothing pinned (m5: a page ImageMagick cannot read is an error; the number of the cache
+  format), and the conversion's SKIPPED line no longer says that Diagnose looked at page 0 only (m3).
+
 ## v3.4.0-dev22 - Audit round 55b: Diagnose reads the samples itself, every page of them
 
 Tests: `tests/test_audit_round55b.py`. (F4 to F6 and F10 of the padded design.)
@@ -29,7 +58,7 @@ real 16-bit gray photo with an opaque alpha that is stored planar, of which Imag
 - **Refused:** a file whose samples are padded but that `_unproven_page` (the conversion's own question) refuses: it is
   the write that is wrong, and no test of the samples can see that. Diagnose says why.
 - **Damage** is an error, never a verdict and never cached: a strip that does not inflate, has another size than its page
-  says or lies outside the file. What a file claims moves neither the memory nor the work: the strip tables are streamed,
+  says or lies outside the file. What a file claims does not move the memory: the strip tables are streamed,
   and strips that share their bytes are `unread`.
 - **Measured** against tifffile: every page of the 160 real TIFFs, and 512,339 pages of 320,000 random files of known
   samples (strips and tiles, five compressions, the predictor, II and MM, BigTIFF, planar, 1 to 7 samples, FillOrder 2): no wrong

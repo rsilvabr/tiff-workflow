@@ -10,6 +10,16 @@ the [GitHub Releases page](https://github.com/rsilvabr/tiff-workflow/releases).
 
 ---
 
+## v3.4.0-dev23
+
+Development version, not published (tag only). Audit round 56: the padded conversion proves every page first.
+
+- Diagnose reads a TIFF whose uncompressed strips are a little longer than their rows, or whose one strip has a wrong size in the table, as other programs do: 3.4.0-dev22 called it `ERROR: damaged`
+- A file that does not say how many channels it has, or whose header does not fit what it holds, is `not judged: page 0 does not fit its samples: ...`: it could be listed as padded while it held real 16-bit data (the conversion refused it)
+- Ctrl+C stops Diagnose at once, also in the middle of a large file, and no made-up file can hold it for minutes any more
+
+---
+
 ## v3.4.0-dev22
 
 Development version, not published (tag only). Audit round 55b: Diagnose reads the samples itself, every page of them.
