@@ -64,6 +64,11 @@ def _real16(path: Path) -> Path:
     return path
 
 
+def real_verdict(path, *a, **k):
+    """Stands for the check of one file."""
+    return ct.DiagnoseResult(path, "real", "real 16-bit", ("real",))
+
+
 def _sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -186,7 +191,7 @@ class TestJournal:
         monkeypatch.setattr(ct.Path, "resolve", lambda self, strict=False: (
             ct.Path(r"\\server\share\elsewhere") if str(self) == str(tmp_path) else real_resolve(self, strict)))
         monkeypatch.setattr(ct, "_memory_capped_pool_workers", lambda req, *a, **k: req)
-        monkeypatch.setattr(ct, "_is_real_16bit", lambda *a, **k: (True, 0.5, "real 16-bit"))
+        monkeypatch.setattr(ct, "_diagnose_file", real_verdict)
         answers = iter([str(tmp_path), "_EXPORT/TIFF16", "*NXSTUDIO*", "3", "", "n"])
         monkeypatch.setattr("builtins.input", lambda *a, **k: next(answers))
         cfg = _cfg()
@@ -199,7 +204,7 @@ class TestJournal:
         for p in t.values():
             _touch(p)
         monkeypatch.setattr(ct, "_memory_capped_pool_workers", lambda req, *a, **k: req)
-        monkeypatch.setattr(ct, "_is_real_16bit", lambda *a, **k: (True, 0.5, "real 16-bit"))
+        monkeypatch.setattr(ct, "_diagnose_file", real_verdict)
         answers = iter([str(tmp_path), "_EXPORT/TIFF16", "*NXSTUDIO*", "3", "", "n"])
         monkeypatch.setattr("builtins.input", lambda *a, **k: next(answers))
         cfg = _cfg()
@@ -271,12 +276,12 @@ class TestRun:
         assert {v["status"] for v in cache.values()} == {"padded", "real"}
 
         checked = []
-        real_check = ct._is_real_16bit
+        real_check = ct._diagnose_file
 
         def spy(path, *a, **k):
             checked.append(Path(path).name)
             return real_check(path, *a, **k)
-        monkeypatch.setattr(ct, "_is_real_16bit", spy)
+        monkeypatch.setattr(ct, "_diagnose_file", spy)
 
         assert ct._run_journal(_cfg(), entry, "Preset: padded", unattended=True) == 0
         assert checked == [], "unchanged files were checked again"
@@ -302,7 +307,7 @@ class TestRun:
     def test_dry_run_checks_nothing(self, home, monkeypatch):
         t = _tree(home)
         _padded(t["padded"])
-        monkeypatch.setattr(ct, "_is_real_16bit",
+        monkeypatch.setattr(ct, "_diagnose_file",
                             lambda *a, **k: pytest.fail("a dry run checked a file"))
         rc = ct._run_journal(_cfg(), _entry(_settings(home)), "Preset: padded",
                              unattended=True, dry_run=True)
@@ -378,7 +383,7 @@ class TestCacheServesTheConversion:
         assert ct._run_journal(_cfg(), _entry(_settings(home)), "Preset: padded",
                                unattended=True) == 0
 
-        monkeypatch.setattr(ct, "_is_real_16bit",
+        monkeypatch.setattr(ct, "_diagnose_file",
                             lambda *a, **k: pytest.fail("the menu re-checked a cached file"))
         # folder, scope, skip names, workers, temp dir, preset converts?, convert now?
         answers = iter([str(home), "_EXPORT/TIFF16", "*NXSTUDIO*", "2", "", "n", "y"])
@@ -397,7 +402,7 @@ class TestCacheSurvivesAnInterruption:
         for k in ("padded", "real", "nx"):
             _padded(t[k])
         settings = {**_settings(home, skip=""), "workers": 1}
-        real_check = ct._is_real_16bit
+        real_check = ct._diagnose_file
         seen = []
 
         def stop_on_third(path, *a, **k):
@@ -405,7 +410,7 @@ class TestCacheSurvivesAnInterruption:
             if len(seen) == 3:
                 raise KeyboardInterrupt
             return real_check(path, *a, **k)
-        monkeypatch.setattr(ct, "_is_real_16bit", stop_on_third)
+        monkeypatch.setattr(ct, "_diagnose_file", stop_on_third)
 
         with pytest.raises(KeyboardInterrupt):
             ct._run_journal(_cfg(), _entry(settings), "Preset: padded", unattended=True)
@@ -417,7 +422,7 @@ class TestCacheSurvivesAnInterruption:
         t = _tree(home)
         for k in ("padded", "real", "nx"):
             _padded(t[k])
-        monkeypatch.setattr(ct, "_CACHE_SAVE_EVERY", 1)
+        monkeypatch.setattr(ct, "_CACHE_SAVE_S", 0)
         sizes = []
         real_save = ct._save_diagnose_cache
         monkeypatch.setattr(ct, "_save_diagnose_cache",
@@ -466,15 +471,15 @@ class TestBracketAliasesAreReleased:
         monkeypatch.setattr(ct.os, "link", copy_not_link)
         return alias_dir, made
 
-    def test_diagnose_check_leaves_no_alias(self, tmp_path, monkeypatch):
+    def test_diagnose_check_makes_no_alias(self, tmp_path, monkeypatch):
+        """Since audit round 55b it makes none (one per file until 3.4.0-dev21)."""
         alias_dir, made = self._setup(tmp_path, monkeypatch)
         a = _padded(tmp_path / "250118_Shoot [FINAL]" / "_EXPORT" / "TIFF16" / "a.tif")
         b = _real16(tmp_path / "250118_Shoot [FINAL]" / "_EXPORT" / "TIFF16" / "b.tif")
 
-        assert ct._is_real_16bit(a)[2].startswith("padded")
-        assert ct._is_real_16bit(b)[0] is True
-        assert list(alias_dir.iterdir()) == [], "alias copies were left in %TEMP%"
-        assert len(made) == 2, f"one alias per file, not one per magick call: {len(made)}"
+        assert ct._diagnose_file(a).status == "padded"
+        assert ct._diagnose_file(b).status == "real"
+        assert list(alias_dir.iterdir()) == [] and made == []
 
     def test_padded_conversion_leaves_no_alias(self, tmp_path, monkeypatch):
         alias_dir, _ = self._setup(tmp_path, monkeypatch)
@@ -490,14 +495,15 @@ class TestBracketAliasesAreReleased:
         _compare_tiff_metadata, so the decorator wrapped one of them and Delete OLD_TIFFs
         kept every alias copy until the run ended. Nothing tested the purge gate's aliases."""
         folder = tmp_path / "190815_Film_伊豆沼 [FINAL] 50%"
-        new = _padded(folder / "p 1.tif")
-        old = folder / "OLD_TIFFs" / "p 1.tif"
+        _padded(folder / "p 1.tif").rename(folder / "p [1].tif")
+        new = folder / "p [1].tif"
+        old = folder / "OLD_TIFFs" / "p [1].tif"
         old.parent.mkdir()
         shutil.copyfile(new, old)
         alias_dir, made = self._setup(tmp_path, monkeypatch)
         ok, detail = ct._compare_tiff_metadata(old, new)
         assert ok, detail
-        assert made, "precondition: the '[FINAL]' folder sends magick through aliases"
+        assert made, "precondition: the '[1]' in the name sends magick through aliases"
         assert list(alias_dir.iterdir()) == [], "alias copies were left in %TEMP%"
 
 
@@ -513,7 +519,7 @@ def test_every_function_that_makes_aliases_releases_them():
         if isinstance(fn, ast.FunctionDef) and fn.name != "_magick_spec"
         and any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "_magick_spec"
                 for n in ast.walk(fn)))
-    assert len(callers) >= 3, callers       # 4 until audit round 54: the padded pixel gate makes none
+    assert callers == ["_pages_identical", "_tiff_dimensions"]      # the purge gate reads by page
     unscoped = [name for name in callers if not hasattr(getattr(ct, name), "__wrapped__")]
     assert unscoped == [], f"_magick_spec called outside an alias scope: {unscoped}"
 
@@ -638,7 +644,7 @@ def test_size_read_reports_its_batches(tmp_path, capsys, monkeypatch):
 
 def test_checks_report_time_left(tmp_path, capsys, monkeypatch):
     monkeypatch.setattr(ct, "RICH_AVAILABLE", False)
-    monkeypatch.setattr(ct, "_is_real_16bit", lambda *a, **k: (True, 0.5, "real 16-bit"))
+    monkeypatch.setattr(ct, "_diagnose_file", real_verdict)
     files = [tmp_path / f"{i}.tif" for i in range(60)]
     ct._diagnose_pool(files, 1)
     out = capsys.readouterr().out
@@ -649,13 +655,14 @@ def test_checks_report_time_left(tmp_path, capsys, monkeypatch):
 # --- v2.7.1: memory is budgeted per file, not by the largest file of the batch ---
 
 
-def _concurrency_probe(monkeypatch, delay=0.15):
+def _concurrency_probe(monkeypatch, sizes, delay=0.15):
+    """Files whose one page only ImageMagick can settle: {name: pixels}."""
     import threading
     import time as _t
     state = {"now": 0, "peak": 0, "with_big": []}
     lock = threading.Lock()
 
-    def fake_check(path, *a, **k):
+    def fake_magick_step(path, *a, **k):
         with lock:
             state["now"] += 1
             state["peak"] = max(state["peak"], state["now"])
@@ -664,24 +671,26 @@ def _concurrency_probe(monkeypatch, delay=0.15):
         _t.sleep(delay)
         with lock:
             state["now"] -= 1
-        return True, 0.5, "real 16-bit"
-    monkeypatch.setattr(ct, "_is_real_16bit", fake_check)
+        return False
+    monkeypatch.setattr(ct, "_page_is_padded", fake_magick_step)
+    monkeypatch.setattr(ct, "_layout_to_convert", lambda path: ([{"spp": 3, "cls": "rgb"}], ""))
+    monkeypatch.setattr(ct.tw.tiffraw, "sample_scan", lambda path: [ct.tw.tiffraw.PageSamples(
+        "unread", sizes[Path(path).name], 1, "compression 5")])
     return state
 
 
 def test_small_files_use_every_worker_and_a_huge_one_runs_alone(tmp_path, monkeypatch):
     monkeypatch.setattr(ct, "RICH_AVAILABLE", False)
-    state = _concurrency_probe(monkeypatch)
     small = [tmp_path / f"s{i}.tif" for i in range(12)]
     big = tmp_path / "big.tif"
     files = small[:6] + [big] + small[6:]
     bpp = ct.tw.COMPARE_BYTES_PER_PIXEL
-    pixels = {os.path.normcase(os.path.abspath(f)): 30_000_000 for f in small}
-    pixels[os.path.normcase(os.path.abspath(big))] = 220_000_000
+    state = _concurrency_probe(monkeypatch, {**{f.name: 30_000_000 for f in small},
+                                             big.name: 220_000_000})
     # room for 4 small checks at once, but not for the big one next to anything
     budget = ct._MemoryBudget(4 * 30_000_000 * bpp)
 
-    results = ct._diagnose_pool(files, 4, budget=budget, pixels=pixels)
+    results = ct._diagnose_pool(files, 4, budget=budget)
 
     assert len(results) == len(files)
     assert state["peak"] == 4, f"small files did not use every worker: {state['peak']}"
@@ -690,13 +699,15 @@ def test_small_files_use_every_worker_and_a_huge_one_runs_alone(tmp_path, monkey
 
 
 def test_budget_releases_when_a_check_fails(tmp_path, monkeypatch):
+    _concurrency_probe(monkeypatch, {f"{i}.tif": 1000 for i in range(5)})
+
     def boom(*a, **k):
         raise RuntimeError("magick died")
-    monkeypatch.setattr(ct, "_is_real_16bit", boom)
+    monkeypatch.setattr(ct, "_page_is_padded", boom)
     monkeypatch.setattr(ct, "RICH_AVAILABLE", False)
     budget = ct._MemoryBudget(10**9)
     files = [tmp_path / f"{i}.tif" for i in range(5)]
-    results = ct._diagnose_pool(files, 2, budget=budget, pixels={})
+    results = ct._diagnose_pool(files, 2, budget=budget)
     assert all(r.detail.startswith("ERROR") for r in results)
     assert budget.used == 0
 
@@ -762,7 +773,8 @@ def test_budget_line_names_typical_and_largest(tmp_path, monkeypatch, capsys):
 
 def test_depth_probe_pings_and_scales_its_timeout(tmp_path, monkeypatch):
     """A 782 MB film scan on a busy hard disk timed out the depth probe at a fixed
-    30 s: `identify` without -ping decodes the whole image."""
+    30 s: `identify` without -ping decodes the whole image. Since audit round 55b only a file that
+    is no TIFF is asked for its depth."""
     big = tmp_path / "scan.tif"
     with open(big, "wb") as f:
         f.seek(800 * 2**20 - 1)
@@ -774,7 +786,7 @@ def test_depth_probe_pings_and_scales_its_timeout(tmp_path, monkeypatch):
         return SimpleNamespace(returncode=0, stdout="8", stderr="")
     monkeypatch.setattr(ct, "_run_captured", fake)
     monkeypatch.setattr(ct, "_TIMEOUT_LOAD", 4)
-    ct._is_real_16bit(big)
+    ct._diagnose_file(big)
     cmd, timeout = seen[0]
     assert cmd[:3] == ["magick", "identify", "-ping"], cmd
     assert timeout > 30 + 800 * ct.TIMEOUT_S_PER_MB, timeout

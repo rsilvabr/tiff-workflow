@@ -125,6 +125,16 @@ def pages_of(path):
                 for p, a in ((p, p.asarray()) for p in t.pages)]
 
 
+def looks_padded(path):
+    """What Diagnose asked until 3.4.0-dev21, of page 0 alone, its alpha on: the page against itself
+    reduced to 8 bits and brought back. Since audit round 55b Diagnose reads the samples itself."""
+    page = [*tw.magick_input(str(path), 0).arguments(), "-depth", "16"]
+    r = subprocess.run(["magick", "-quiet", "(", *page, ")", "(", "+clone", "-depth", "8", "-depth",
+                        "16", ")", "-metric", "RMSE", "-compare", "-format", "%[distortion]", "info:"],
+                       capture_output=True, text=True, timeout=120)
+    return r.stdout.strip() == "0"
+
+
 def convert(src: Path):
     """The wizard's conversion of one file, landing included."""
     return ct._compress_padded_files([src], src.parent.parent / "temp folder", workers=1, cfg=cfg())
@@ -173,7 +183,7 @@ def test_a_file_it_would_change_is_not_converted(tmp_path, case, capsys):
     make, why = CHANGED_FOR_REAL[case]
     src = make(tmp_path / FOLDER)
     before = md5(src)
-    assert ct._is_real_16bit(src)[2].startswith("padded"), "the fixture must look padded"
+    assert looks_padded(src), "the fixture must look padded"
     done = convert(src)
     out = capsys.readouterr().out
     assert done == {"converted": 0, "failed": []}, out
@@ -651,9 +661,8 @@ def test_thumbnails_and_the_wizard_say_why_a_photo_cannot_be_opened(tmp_path, ho
         assert ct._compare_tiff_metadata(photo, good)[1].endswith(f"the backup cannot be opened, {why}")
         assert ct._compare_tiff_metadata(good, photo)[1].endswith(f"the copy cannot be opened, {why}")
         if how == "denied":     # a long path with [ ] in it is read through the wizard's alias
-            real, _rmse, detail = ct._is_real_16bit(photo)
-            assert not real and detail == f"cannot be opened: {why}"
-            assert ct._diagnose_status(real, detail) == "error"
+            result = ct._diagnose_file(photo)
+            assert (result.status, result.detail) == ("error", f"cannot be opened: {why}")
     finally:
         give_back()
 
@@ -821,7 +830,7 @@ def test_min_is_white_with_an_extra_sample_is_not_converted(tmp_path, case, caps
     make, page = NEGATIVE[case]
     src = make(tmp_path / FOLDER)
     before = md5(src)
-    assert ct._is_real_16bit(src)[2].startswith("padded"), "the fixture must look padded"
+    assert looks_padded(src), "the fixture must look padded"
     staging = tmp_path / "st"
     staging.mkdir()
     assert ct._process_single_padded(src, staging).status == "samples_not_judged"
@@ -903,7 +912,7 @@ def test_planar_gray_with_an_extra_sample_is_not_converted(tmp_path, case, capsy
     src = make(tmp_path / FOLDER)
     before = md5(src)
     if "infrared" not in case:          # ImageMagick's answer is not the same in every run then
-        assert ct._is_real_16bit(src)[2].startswith("padded"), "the fixture must look padded"
+        assert looks_padded(src), "the fixture must look padded"
     staging = tmp_path / "st"
     staging.mkdir()
     assert ct._process_single_padded(src, staging).status == "samples_not_judged"

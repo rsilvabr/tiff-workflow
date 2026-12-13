@@ -205,10 +205,10 @@ def test_one_rmse_reading():
 
 
 @requires_tools
-def test_both_gates_read_the_rmse_through_one_function(tmp_path, monkeypatch):
+def test_the_purge_gate_reads_the_rmse_through_one_function(tmp_path, monkeypatch):
     """v3.1 phase 7 (W3): the purge gate (a page compare) and the Diagnose round trip each
-    parsed `magick compare` with a copy of the same regex; now both call _rmse_value, so a fix
-    to the reading reaches both. A double that says "they differ" must turn both verdicts."""
+    parsed `magick compare` with a copy of the same regex; _rmse_value since then, and the purge
+    gate alone since audit round 55b. A double that says "they differ" must turn the verdict."""
     def build(out):
         _magick("-size", "96x64", "gradient:red-blue", "-depth", "8", "-depth", "16",
                 "-type", "TrueColor", "-compress", "none", out)
@@ -216,13 +216,11 @@ def test_both_gates_read_the_rmse_through_one_function(tmp_path, monkeypatch):
     new = old.parent.parent / old.name
     shutil.copyfile(old, new)
     assert ct._compare_tiff_metadata(old, new)[0], "precondition: a copy passes the gate"
-    assert ct._is_real_16bit(new)[0] is False, "precondition: the file is padded"
     seen = []
     monkeypatch.setattr(ct, "_rmse_value", lambda out: seen.append(out) or (7.0, "7 (0.0001)"))
     ok, detail = ct._compare_tiff_metadata(old, new)
     assert not ok and "PIXEL_DIFF" in detail, detail
-    assert ct._is_real_16bit(new)[:2] == (True, 7.0)
-    assert len(seen) == 2
+    assert len(seen) == 1
 
 
 # --- #3: UTF-8 IPTC through the '%' container ---------------------------------------
@@ -527,11 +525,12 @@ def test_unattended_refuses_mode_8_without_the_switch(tmp_path, calls):
     assert ct._run_journal(_preset_cfg(), entry, "Preset: off", unattended=True) == 0
 
 
-def test_diagnose_status_ignores_the_word_padded_in_a_path():
-    detail = r"magick identify failed: unable to open G:\padded_scans\x.tif"
-    assert ct._diagnose_status(False, detail) == "error"
-    assert ct._diagnose_status(False, "padded 8-bit (round-trip RMSE=0)") == "padded"
-    assert ct._diagnose_status(False, "8-bit (not 16-bit)") == "other"
+def test_the_status_ignores_the_word_padded_in_a_path(tmp_path):
+    """The status is a field since audit round 55b: no text is searched for it."""
+    f = tmp_path / "padded 8-bit" / "x.tif"
+    f.parent.mkdir()
+    f.write_bytes(b"II*\0junk" * 40)
+    assert ct._diagnose_file(f).status == "error"
 
 
 requires_cli = pytest.mark.skipif(shutil.which("magick") is None or shutil.which("exiftool") is None,
@@ -632,8 +631,7 @@ def test_a_temp_folder_with_brackets_works(tmp_path):
     the check writes no file (and has no temp folder); the conversion still stages there."""
     from test_regression_classes import make_multipage_tiff
     src = make_multipage_tiff(tmp_path / "padded.tif", [None], padded=True)
-    real, _rmse, verdict = ct._is_real_16bit(src)[:3]
-    assert real is False and verdict.startswith("padded 8-bit"), (real, verdict)   # not "ERROR: ..."
+    assert ct._diagnose_file(src).status == "padded"
     staging = tmp_path / "staging [y]"
     staging.mkdir()
     res = ct._process_single_padded(src, staging)

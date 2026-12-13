@@ -1,6 +1,7 @@
 """tiffraw -- a TIFF reader of the standard library only: the directories and the bytes of
-their tags, the Deflate check of every strip, and one way to ADD tags to a TIFF this run
-wrote (audit round 36).
+their tags, the Deflate check of every strip, the samples of a 16-bit page (is it 8-bit data
+stretched to 16?, audit round 55b), and one way to ADD tags to a TIFF this run wrote (audit
+round 36).
 
 Why it exists: the gates of the backends used to judge a rewritten TIFF through the same
 tools that wrote it. ImageMagick and exiftool both drop what they do not know (a scanner's
@@ -210,38 +211,44 @@ def page_numbers(path, codes, last=None):
         with open(path, "rb") as f:
             f.seek(0, os.SEEK_END)
             file_size = f.tell()
-            f.seek(0)
-            head = f.read(16)
-            bo = {b"II": "<", b"MM": ">"}.get(head[:2])
-            magic = struct.unpack(bo + "H", head[2:4])[0] if bo and len(head) >= 8 else 0
-            if magic not in (42, 43) or (magic == 43 and len(head) < 16):
-                return []
-            big = magic == 43
-            offset = struct.unpack(bo + ("Q" if big else "I"), head[8:16] if big else head[4:8])[0]
-            pages: list = []
-            seen = set()
-            while (offset or not pages) and offset not in seen:
-                if last is not None and len(pages) > last:
-                    break
-                if len(pages) >= MAX_PAGES:
-                    raise TiffRawError(f"more than {MAX_PAGES} pages")
-                seen.add(offset)
-                try:
-                    entries, offset = _raw_entries(f, bo, big, offset, file_size, codes)
-                except TiffRawError:
-                    if pages:
-                        break
-                    raise
-                page: dict = {}
-                for code, typ, count, field in entries:
-                    if code not in page:
-                        page[code] = _entry_numbers(f, bo, big, code, typ, count, field, file_size)
-                pages.append(page)
-            return pages
+            return [{code: _entry_numbers(f, bo, big, code, *entry, file_size)
+                     for code, entry in entries.items()}
+                    for bo, big, entries in _page_entries(f, file_size, codes, last)]
     except OSError as e:
         raise TiffRawError(f"cannot read {path}: {e}") from e
     except struct.error as e:
         raise TiffRawError(f"cannot parse {path}: {e}") from e
+
+
+def _page_entries(f, file_size, codes, last=None):
+    """(byte order, BigTIFF?, {code: (type, count, value field)}) of each page of the main chain, by
+    the rules of page_numbers; none for a file that is no TIFF."""
+    f.seek(0)
+    head = f.read(16)
+    bo = {b"II": "<", b"MM": ">"}.get(head[:2])
+    magic = struct.unpack(bo + "H", head[2:4])[0] if bo and len(head) >= 8 else 0
+    if magic not in (42, 43) or (magic == 43 and len(head) < 16):
+        return
+    big = magic == 43
+    offset = struct.unpack(bo + ("Q" if big else "I"), head[8:16] if big else head[4:8])[0]
+    seen: set = set()
+    while (offset or not seen) and offset not in seen:
+        if last is not None and len(seen) > last:
+            break
+        if len(seen) >= MAX_PAGES:
+            raise TiffRawError(f"more than {MAX_PAGES} pages")
+        try:
+            raw, following = _raw_entries(f, bo, big, offset, file_size, codes)
+        except TiffRawError:
+            if seen:
+                break
+            raise
+        seen.add(offset)
+        offset = following
+        entries: dict = {}
+        for code, typ, count, field in raw:
+            entries.setdefault(code, (typ, count, field))
+        yield bo, big, entries
 
 
 def _raw_entries(f, bo, big, offset, file_size, codes):
@@ -262,8 +269,8 @@ def _raw_entries(f, bo, big, offset, file_size, codes):
     return entries, struct.unpack(bo + ("Q" if big else "I"), _read_at(f, at, ptr, file_size))[0]
 
 
-def _entry_numbers(f, bo, big, code, typ, count, field, file_size):
-    """The first _VALUES_KEPT numbers of one entry, [] for one without values (an empty
+def _entry_numbers(f, bo, big, code, typ, count, field, file_size, keep=_VALUES_KEPT):
+    """The first `keep` numbers of one entry, [] for one without values (an empty
     ExtraSamples: libtiff reads it as not there); TiffRawError when they cannot be read, or when
     the values it does not keep lie outside the file."""
     if count == 0:
@@ -271,7 +278,7 @@ def _entry_numbers(f, bo, big, code, typ, count, field, file_size):
     if typ not in _STRUCT_CODES or count > 65535:
         raise TiffRawError(f"tag {code} cannot be read (type {typ}, {count} values)")
     size = count * TYPE_SIZES[typ]
-    kept = min(count, _VALUES_KEPT)
+    kept = min(count, keep)
     if size > len(field):
         at = struct.unpack(bo + ("Q" if big else "I"), field)[0]
         if at + size > file_size:
@@ -478,8 +485,13 @@ def _chunks(page, bo, idx):
 
 
 def _inflated_size(f, at, count, chunk, idx):
+    return sum(len(data) for data in _inflated(f, at, count, chunk, idx))
+
+
+def _inflated(f, at, count, chunk, idx):
+    """The bytes one Deflate strip gives, at most `chunk` at a time. TiffDamaged, at the block where
+    it shows, when it is cut short, does not inflate or has no end."""
     d = zlib.decompressobj()
-    total = 0
     left = count
     f.seek(at)
     try:
@@ -489,20 +501,251 @@ def _inflated_size(f, at, count, chunk, idx):
                 raise TiffDamaged(f"page {idx}: a strip is cut short")
             left -= len(data)
             while data and not d.eof:
-                total += len(d.decompress(data, chunk))
+                out = d.decompress(data, chunk)
                 data = d.unconsumed_tail
+                yield out
         while not d.eof:
             out = d.decompress(d.unconsumed_tail, chunk)
             if not out:
                 break
-            total += len(out)
+            yield out
         if not d.eof:
-            total += len(d.flush())
+            yield d.flush()
     except zlib.error as e:
         raise TiffDamaged(f"page {idx}: a strip does not inflate ({e})") from e
     if not d.eof:
         raise TiffDamaged(f"page {idx}: a strip's Deflate stream has no end")
-    return total
+
+
+# --- the samples of 16-bit pages (audit round 55b) ----------------------------------------------
+
+class PageSamples(NamedTuple):
+    """What sample_scan says of one page. `verdict`:
+    other      not 16-bit unsigned whole numbers (8-bit, 1-bit, signed, floating-point)
+    real       proven: a sample no 8-bit value stretched to 16 bits gives
+    padded     proven: every sample of every strip has two equal bytes (v * 257)
+    lowzero    proven: the low byte of every sample is 0 (v * 256), and the page is not padded
+    candidate  stored with the horizontal predictor, and no difference proves it real: it may be
+               padded or real. Never take it for padded
+    unread     stored in a way this module does not read; `why` names it"""
+    verdict: str
+    width: int
+    height: int
+    why: str = ""
+
+
+#: The tags sample_scan reads: the size, the samples, how and where they are stored.
+_SCAN_TAGS = frozenset({256, 257, 258, 259, 262, 266, 273, 277, 278, 279, 284, 317, 322, 324, 325,
+                        339, 530})
+#: The bytes of samples tested at a time: one block is what a real photo costs.
+_SCAN_BLOCK = 1 << 16
+_FORMAT_WORDS = {2: " signed-integer", 3: " floating-point"}
+
+
+def sample_scan(path):
+    """[PageSamples] of every page of the main chain, [] for a file that is no TIFF: do its 16-bit
+    samples hold 16 bits of data, or 8 stretched to 16? Every sample of a page counts, an alpha or
+    infrared channel and the colour under alpha 0 included. Two bytes are compared per sample and
+    nothing is decoded but Deflate, so the answer does not come from ImageMagick, which writes the
+    conversion; and the page is left at the first block that proves it real, 64 KiB for a photo.
+
+    Read here: strips, uncompressed or Deflate. The bytes of a sample are equal in either byte
+    order and in either FillOrder; with the predictor the DIFFERENCES are stored, and a padded page
+    can only hold 257 * k for k from -255 to 255 (_could_be_padded).
+
+    Raises TiffDamaged when a strip it needs does not inflate, has another size than its page says,
+    or when any strip or tile of a 16-bit page lies outside the file: never a verdict. A page that was
+    proven real before such a strip is real. TiffRawError as page_numbers does. The memory does
+    not follow what the file claims: strip tables are streamed, and strips that share their bytes,
+    which could claim any size, are `unread`."""
+    pages = []
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            file_size = f.tell()
+            room = file_size        # the bytes the strips of the whole file can have
+            for bo, big, entries in _page_entries(f, file_size, _SCAN_TAGS):
+                page = _PageReader(f, bo, big, entries, file_size, len(pages))
+                try:
+                    verdict, why = page.scan(room)
+                except TiffDamaged:
+                    raise
+                except TiffRawError as e:
+                    verdict, why = "unread", str(e)
+                room -= page.stored
+                pages.append(PageSamples(verdict, page.width, page.height, why))
+            return pages
+    except OSError as e:
+        raise TiffRawError(f"cannot read {path}: {e}") from e
+    except struct.error as e:
+        raise TiffRawError(f"cannot parse {path}: {e}") from e
+
+
+class _PageReader:
+    """One page for sample_scan."""
+
+    def __init__(self, f, bo, big, entries, file_size, idx):
+        self.f, self.bo, self.big, self.file_size, self.idx = f, bo, big, file_size, idx
+        self.entries = entries
+        self.width = self.height = self.stored = 0
+
+    def values(self, code, default):
+        """The whole numbers of a tag; [default] where it is not there or holds none."""
+        entry = self.entries.get(code)
+        if entry is None:
+            return [default]
+        got = _entry_numbers(self.f, self.bo, self.big, code, *entry, self.file_size, keep=65535)
+        if any(not isinstance(v, int) for v in got):
+            raise TiffRawError(f"tag {code} is not a whole number")
+        return got or [default]
+
+    def one(self, code, default):
+        return self.values(code, default)[0]
+
+    def table(self, code):
+        """The numbers of a strip table, streamed: a file can claim as many as it has bytes."""
+        typ, count, field = self.entries[code]
+        size, kind = TYPE_SIZES.get(typ, 0), _STRUCT_CODES.get(typ)
+        if typ not in (3, 4, 13, 16, 18):
+            raise TiffRawError(f"tag {code} cannot be read (type {typ})")
+        if count * size <= len(field):
+            yield from struct.unpack(f"{self.bo}{count}{kind}", field[:count * size])
+            return
+        at = struct.unpack(self.bo + ("Q" if self.big else "I"), field)[0]
+        if at + count * size > self.file_size:
+            raise TiffDamaged(f"page {self.idx}: the table of its strips lies outside the file")
+        for i in range(0, count, 8192):
+            n = min(8192, count - i)
+            yield from struct.unpack(f"{self.bo}{n}{kind}",
+                                     _read_at(self.f, at + i * size, n * size, self.file_size))
+
+    def scan(self, room):
+        """(verdict, why) of the page, as PageSamples has them."""
+        self.width, self.height = self.one(256, 0), self.one(257, 0)
+        bits, formats = set(self.values(258, 1)), set(self.values(339, 1))
+        if 16 not in bits or 1 not in formats:
+            return "other", f"{max(bits)}-bit" + (
+                _FORMAT_WORDS.get(max(formats), " undefined-format") if 1 not in formats else "")
+        if len(bits) > 1 or len(formats) > 1:
+            return "unread", "samples of several depths or formats"
+        tiled = 322 in self.entries or 324 in self.entries
+        offsets, counts = (324, 325) if tiled else (273, 279)
+        if offsets not in self.entries or counts not in self.entries:
+            return "unread", "no table of strips"
+        for at, count in zip(self.table(offsets), self.table(counts)):
+            if at + count > self.file_size:
+                raise TiffDamaged(f"page {self.idx}: a strip lies outside the file")
+            self.stored += count
+        compression, predictor = self.one(259, 1), self.one(317, 1)
+        samples, planar = self.one(277, 1), self.one(284, 1) == 2
+        deflate = compression in COMPRESSION_DEFLATE
+        n_bits = self.entries[258][1]
+        if tiled:
+            return "unread", "tiles"
+        if compression != 1 and not deflate:
+            return "unread", f"compression {compression}"
+        if deflate and (predictor not in (1, 2) or self.one(266, 1) != 1):
+            return "unread", f"predictor {predictor}, FillOrder {self.one(266, 1)}"
+        if self.one(262, 1) == 6 and self.values(530, 2) != [1, 1]:
+            return "unread", "subsampled YCbCr"
+        if self.width <= 0 or self.height <= 0 or samples <= 0 or n_bits not in (1, samples):
+            return "unread", "a size or a number of samples that does not fit"
+        if self.stored > room:
+            return "unread", "strips that share their bytes"
+        row = self.width * 2 * (1 if planar else samples)
+        per_strip = self.one(278, self.height)
+        per_strip = min(per_strip, self.height) if per_strip > 0 else self.height
+        per_plane = -(-self.height // per_strip)
+        n = per_plane * (samples if planar else 1)
+        if self.entries[offsets][1] != n or self.entries[counts][1] != n:
+            return "unread", f"{self.entries[offsets][1]} strips for {n}"
+        # libtiff (and tifffile) take no notice of a Predictor tag on an uncompressed page
+        test = _SampleTest(0 if self.bo == "<" else 1, deflate and predictor == 2)
+        for i, (at, count) in enumerate(zip(self.table(offsets), self.table(counts))):
+            rows = min(per_strip, self.height - i % per_plane * per_strip)
+            blocks = (_inflated if deflate else _stored)(self.f, at, count, _SCAN_BLOCK, self.idx)
+            if not self.strip_could_be(test, blocks, row * rows, row * per_strip):
+                return "real", ""
+        if test.padded:
+            return ("candidate", "the predictor") if test.differences else ("padded", "")
+        return "lowzero", ""
+
+    def strip_could_be(self, test, blocks, size, whole):
+        """Give one strip's samples to `test`: False at the first block that proves the page real.
+        The last strip of a page holds its `size` bytes, or a `whole` strip, whose other rows are
+        no part of the picture."""
+        total, odd = 0, b""
+        for data in blocks:
+            start, total = total - len(odd), total + len(data)
+            if total > whole:
+                raise TiffDamaged(f"page {self.idx}: a strip has more than its {whole} bytes")
+            data = odd + data if odd else data
+            data = data[:max(0, size - start)] if total > size else data
+            cut = len(data) & 1
+            odd = data[-1:] if cut else b""
+            if not test.feed(data[:-1] if cut else data):
+                return False
+        if total not in (size, whole):
+            raise TiffDamaged(f"page {self.idx}: a strip has {total} bytes, expected {size}")
+        return True
+
+
+def _stored(f, at, count, chunk, idx):
+    """The bytes of an uncompressed strip, at most `chunk` at a time."""
+    f.seek(at)
+    while count > 0:
+        data = f.read(min(chunk, count))
+        if not data:
+            raise TiffDamaged(f"page {idx}: a strip is cut short")
+        count -= len(data)
+        yield data
+
+
+class _SampleTest:
+    """Which of the two padded forms the samples of a page can still have."""
+
+    def __init__(self, low_at, differences):
+        self.low_at, self.differences = low_at, differences
+        self.padded = self.lowzero = True
+
+    def feed(self, data):
+        """Test a block of whole samples; False once neither form is possible."""
+        low, high = data[self.low_at::2], data[1 - self.low_at::2]
+        if self.padded:
+            self.padded = low == high or (self.differences and _could_be_padded(low, high))
+        if self.lowzero:
+            # exact with the predictor too: a sum of multiples of 256 is one
+            self.lowzero = low.count(0) == len(low)
+        return self.padded or self.lowzero
+
+
+_lane_masks: dict = {}
+
+
+def _could_be_padded(low, high):
+    """False when one of these 16-bit differences (its low and its high bytes) is none a padded row
+    can hold. Two samples 257 * a and 257 * b differ by 257 * k, k from -255 to 255, modulo 65536:
+    the two bytes are equal (k >= 0), or the low one is one more (k < 0; never high 255, low 0).
+    The other way round it proves nothing: a row of such differences can leave the 256 values, so
+    True is only "maybe".
+
+    Every second byte is a lane of 16 bits of a long integer, so that no carry meets the next
+    sample: 256 + low - high of each must be 256 or 257."""
+    if len(low) & 1:
+        low, high = low + b"\0", high + b"\0"
+    lanes = len(low) // 2
+    masks = _lane_masks.get(lanes)
+    if masks is None:
+        if len(_lane_masks) > 64:
+            _lane_masks.clear()
+        masks = _lane_masks[lanes] = tuple(int.from_bytes(pair * lanes, "little")
+                                           for pair in (b"\xff\0", b"\0\1", b"\1\0"))
+    byte, borrow, one = masks
+    a, b = int.from_bytes(low, "little"), int.from_bytes(high, "little")
+    for shift in (0, 8):
+        if (((a >> shift) & byte | borrow) - ((b >> shift) & byte)) | one != borrow | one:
+            return False
+    return True
 
 
 def append_tags(path, page_index, tags, src_byteorder):

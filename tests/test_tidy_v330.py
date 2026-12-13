@@ -73,6 +73,7 @@ def test_an_identify_that_fails_never_replaces_the_original(tmp_path, monkeypatc
 
 
 def test_a_cache_written_by_v321_still_loads(tmp_path, monkeypatch):
+    """The file; its entries are checked again since audit round 55b (test_audit_round55b.py, C1)."""
     path = tmp_path / ".convert_tiff_diagnose_cache.json"
     monkeypatch.setattr(ct, "_diagnose_cache_path", lambda: path)
     old = {"c:\\x\\伊豆沼 [x] 50%.tif|12|34": {"real": True, "detail": "ok"}}

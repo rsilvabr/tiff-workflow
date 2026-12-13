@@ -12,8 +12,15 @@ the [GitHub Releases page](https://github.com/rsilvabr/tiff-workflow/releases).
 
 ## v3.4.0-dev22
 
-Development version, not published (tag only). Audit round 55b.
+Development version, not published (tag only). Audit round 55b: Diagnose reads the samples itself, every page of them.
 
+- **Diagnose is many times faster, and needs almost no memory**: a real 16-bit photo is settled by its first 64 KB, without ImageMagick. 45 real 16-bit TIFFs (half of them over 100 MB), one after the other from an SSD: 104 s before, 5 s now; for half of them 2.1 s and 1.6 GB of memory each before, 0.01 s and 32 MB now. A padded file is still read whole: 2.6 s before, 0.9 s now. Nothing is written and nothing is copied to `%TEMP%`
+- **It looks at every page and every channel.** A scan whose infrared or preview page holds real 16-bit data, a photo with real colour under transparent pixels, and a real gray photo with an opaque alpha stored one channel after the other were listed as padded. (The conversion refuses them since 3.4.0-dev20.) New lines: `partly padded: page 0 padded, page 2 real 16-bit`, and `real 16-bit (the low byte of every sample of page 0 is 0)` for 8-bit data times 256, which is never converted
+- **A padded file that the conversion would refuse is not offered any more**: `padded, but not converted: page 0 is gray with 0 = white ...`. The report lists them with the reason
+- A damaged TIFF (a strip that does not inflate, has another size or lies outside the file) is an error, never a verdict. So is a real photo that was cut short
+- The verdicts of earlier versions are checked again, once. The list of verdicts is saved every 30 seconds instead of every 25 files
+- Before the first result, Diagnose no longer reads the image size of every file
+- Delete OLD_TIFFs and Restore no longer need a hard link of a photo in a folder with `[ ]` in its name, only of one whose own name has them: ImageMagick takes the folders of a path as they are
 - `thumbnails` makes no picture of a gray page of 24 to 32 bits that ImageMagick reads as a negative (0 = white) or as its alpha (planar): it did again in 3.4.0-dev21, with `OK`
 - Restore OLD_TIFFs no longer says that an `x.tif` is `not the compressed copy` of the `x.tiff` it put back when it cannot know: `if it is the compressed copy ..., it is a wrong one`
 

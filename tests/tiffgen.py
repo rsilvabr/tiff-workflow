@@ -1,6 +1,7 @@
 """A TIFF writer and reader made of struct and zlib, for what neither ImageMagick nor tifffile may
 judge (audit round 55): the file is written from planes of known numbers, and the written file is
-read back into numbers, every channel apart. Samples of 1 to 32 bits, strips, chunky or planar."""
+read back into numbers, every channel apart. Samples of 1 to 32 bits, strips, chunky or planar; on
+request (audit round 55b) tiles, the predictor, LZW, PackBits, FillOrder 2 and BigTIFF."""
 
 import struct
 import zlib
@@ -34,61 +35,109 @@ def _unpack(data, h, w, c, bits, end):
     return (ones << np.arange(bits - 1, -1, -1)).sum(-1).reshape(h, w, c)
 
 
-def page(planes, photometric, bits=8, extras=(), planar=1, rows=7, deflate=False, tags=()):
+def _lzw(data):
+    """TIFF's LZW, every code of 9 bits: a Clear before each 250 bytes."""
+    codes = []
+    for i in range(0, len(data), 250):
+        codes += [256, *data[i:i + 250]]
+    ones = "".join(f"{code:09b}" for code in [*(codes or [256]), 257])
+    return int(ones.ljust(-(-len(ones) // 8) * 8, "0"), 2).to_bytes(-(-len(ones) // 8), "big")
+
+
+def _packbits(data):
+    return b"".join(bytes([len(data[i:i + 128]) - 1]) + data[i:i + 128]
+                    for i in range(0, len(data), 128))
+
+
+_ENCODE = {1: lambda d: d, 5: _lzw, 8: lambda d: zlib.compress(d, 1), 32946: lambda d: zlib.compress(d, 1),
+           32773: _packbits}
+_TURNED = bytes(int(f"{i:08b}"[::-1], 2) for i in range(256))
+
+
+def _stored(block, p, end):
+    """(height, width, channels) numbers as the bytes of one strip or tile of page `p`."""
+    if p["predictor"] == 2:
+        block = np.concatenate([block[:, :1], np.diff(block.astype(np.int64), axis=1)], axis=1) \
+            % (1 << p["bits"])
+    rows = [block]
+    if p["compression"] == 32773:           # row by row, as the specification has it
+        rows = [block[y:y + 1] for y in range(len(block))]
+    data = b"".join(_ENCODE[p["compression"]](_pack(r, p["bits"], end)) for r in rows)
+    return data.translate(_TURNED) if p["fill"] == 2 else data
+
+
+def page(planes, photometric, bits=8, extras=(), planar=1, rows=7, deflate=False, tags=(), predictor=1,
+         compression=None, tile=None, fill=1):
     """One page for `write`: `planes` (channels, height, width) of plain numbers; `extras` the
     ExtraSamples values; `tags` more entries, [(code, type, [values])], which replace the page's own
     of the same code. Two of them may share a code, and a type nobody knows takes its 4 bytes as
-    they are: files other readers refuse."""
-    return {"planes": np.asarray(planes), "photometric": photometric, "bits": bits,
+    they are: files other readers refuse. `tile`: (height, width); `fill`: the FillOrder."""
+    compression = compression or (8 if deflate else 1)
+    return {"predictor": predictor, "compression": compression, "tile": tile, "fill": fill,
+            "planes": np.asarray(planes), "photometric": photometric, "bits": bits,
             "extras": list(extras), "planar": planar, "rows": rows, "deflate": deflate,
             "tags": list(tags)}
 
 
-def write(path, *pages, end="<"):
-    """`pages` as a classic TIFF, II (`end` "<") or MM (">")."""
-    out = bytearray((b"II" if end == "<" else b"MM") + struct.pack(end + "HI", 42, 0))
-    pointer = 4
+def write(path, *pages, end="<", big=False):
+    """`pages` as a TIFF, classic or BigTIFF, II (`end` "<") or MM (">")."""
+    word, inline = ("Q", 8) if big else ("I", 4)        # an offset, and the bytes of a value field
+    out = bytearray((b"II" if end == "<" else b"MM")
+                    + (struct.pack(end + "HHHQ", 43, 8, 0, 0) if big else struct.pack(end + "HI", 42, 0)))
+    pointer = 8 if big else 4
     for p in pages:
         a, bits = p["planes"], p["bits"]
         c, h, w = a.shape
         offsets, counts = [], []
         for group in ([a[i:i + 1] for i in range(c)] if p["planar"] == 2 else [a]):
             rows = np.moveaxis(group, 0, -1)
-            for y in range(0, h, p["rows"]):
-                data = _pack(rows[y:y + p["rows"]], bits, end)
-                data = zlib.compress(data, 1) if p["deflate"] else data
+            if p.get("tile"):
+                th, tw = p["tile"]
+                rows = np.pad(rows, ((0, -h % th), (0, -w % tw), (0, 0)))
+                blocks = [rows[y:y + th, x:x + tw] for y in range(0, h, th) for x in range(0, w, tw)]
+            else:
+                blocks = [rows[y:y + p["rows"]] for y in range(0, h, p["rows"])]
+            for block in blocks:
+                data = _stored(block, p, end)
                 out += b"\0" * (len(out) % 2)
                 offsets.append(len(out))
                 counts.append(len(data))
                 out += data
         entries = [(256, 4, [w]), (257, 4, [h]), (258, 3, [bits] * c),
-                   (259, 3, [8 if p["deflate"] else 1]), (262, 3, [p["photometric"]]),
-                   (273, 4, offsets), (277, 3, [c]), (278, 4, [p["rows"]]), (279, 4, counts),
+                   (259, 3, [p["compression"]]), (262, 3, [p["photometric"]]), (277, 3, [c]),
+                   *([(322, 4, [p["tile"][1]]), (323, 4, [p["tile"][0]]), (324, 4, offsets),
+                      (325, 4, counts)] if p["tile"] else
+                     [(273, 4, offsets), (278, 4, [p["rows"]]), (279, 4, counts)]),
                    (282, 5, [300, 1]), (283, 5, [300, 1]), (284, 3, [p["planar"]]), (296, 3, [2])]
         if p["extras"]:
             entries.append((338, 3, p["extras"]))
+        if p["predictor"] != 1:
+            entries.append((317, 3, [p["predictor"]]))
+        if p["fill"] != 1:
+            entries.append((266, 3, [p["fill"]]))
         own = {e[0] for e in p["tags"]}
         entries = [e for e in entries if e[0] not in own]
         raw = []
         for code, kind, values in sorted(entries + p["tags"], key=lambda e: e[0]):
             if kind not in _FORMATS:
-                raw.append(struct.pack(end + "HHI", code, kind, len(values)) + values)
+                raw.append(struct.pack(end + "HH" + word, code, kind, len(values))
+                           + values.ljust(inline, b"\0"))
                 continue
             values = b"".join(values) if kind == 2 else values
             count = len(values) // (2 if kind == 5 else 1)
             data = values if kind == 2 else struct.pack(
                 end + {5: "I"}.get(kind, _FORMATS[kind]) * len(values), *values)
-            if len(data) > 4:
+            if len(data) > inline:
                 out += b"\0" * (len(out) % 2)
                 at = len(out)
                 out += data
-                data = struct.pack(end + "I", at)
-            raw.append(struct.pack(end + "HHI", code, kind, count) + data.ljust(4, b"\0"))
+                data = struct.pack(end + word, at)
+            raw.append(struct.pack(end + "HH" + word, code, kind, count) + data.ljust(inline, b"\0"))
         out += b"\0" * (len(out) % 2)
-        struct.pack_into(end + "I", out, pointer, len(out))
-        out += struct.pack(end + "H", len(raw)) + b"".join(raw)
+        struct.pack_into(end + word, out, pointer, len(out))
+        out += struct.pack(end + ("Q" if big else "H"), len(raw)) + b"".join(raw)
         pointer = len(out)
-        out += struct.pack(end + "I", 0)
+        out += struct.pack(end + word, 0)
     with open(path, "wb") as f:
         f.write(out)
 

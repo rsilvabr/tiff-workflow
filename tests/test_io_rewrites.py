@@ -261,10 +261,10 @@ class TestPageClassesWithPing:
 @pytest.mark.parametrize("pages, padded", [([None], True), ([None], False), ([None, 1], True)],
                          ids=["padded", "real", "padded-with-preview"])
 def test_diagnose_checks_in_memory_with_the_file_routes_answer(tmp_path, monkeypatch, pages, padded):
-    """v3.1.1: Diagnose's 16-bit check is ONE `magick compare` with the 8-bit round trip in
-    parentheses, in memory. Until v3.1.1 the round trip went through two temp TIFFs (an 8-bit
-    and a 16-bit copy: 380 MB written for a 45 MP file, 723 MB for an 84 MP scan). No command
-    may write a file now, and the RMSE -- so the verdict -- is the one the file route gives."""
+    """Until v3.1.1 the round trip of Diagnose's 16-bit check went through two temp TIFFs (an 8-bit
+    and a 16-bit copy: 380 MB written for a 45 MP file, 723 MB for an 84 MP scan), then through one
+    `magick compare` in memory; since audit round 55b the samples are read by the wizard itself. No
+    command may write a file, and the verdict is the one the file route gives."""
     import subprocess
     from tiff_workflow import wizard as ct
     plain = tmp_path / "plain"
@@ -290,13 +290,11 @@ def test_diagnose_checks_in_memory_with_the_file_routes_answer(tmp_path, monkeyp
         sent.append([str(c) for c in cmd])
         return real_run(cmd, timeout, text=text, input=input)
     monkeypatch.setattr(ct, "_run_captured", recording)
-    is_real, rmse, detail = ct._is_real_16bit(photo)
+    result = ct._diagnose_file(photo)
 
-    writes = [c for c in sent if c[1] not in ("identify", "compare")]
-    assert writes == [], f"the check wrote files: {writes}"
-    assert all(c[-1] == "null:" for c in sent if c[1] == "compare")
-    assert rmse == file_rmse and is_real is (not padded), (is_real, rmse, detail, file_rmse)
-    assert detail.startswith("padded 8-bit" if padded else "real 16-bit"), detail
+    writes = [c for c in sent if c[0] != "exiftool"]
+    assert writes == [], f"ImageMagick was started: {writes}"
+    assert result.status == ("padded" if file_rmse == 0 else "real"), (result, file_rmse)
 
 
 @requires_tools
@@ -306,8 +304,8 @@ def test_diagnose_reads_a_black_and_white_scan_with_ir(tmp_path, rgb_padded, ir_
     """A black-and-white film scan in RGB (R = G = B) with its IR channel as a 4th sample.
     The file route wrote the 8-bit temp TIFF as gray + IR (ImageMagick picks the layout from
     the pixels, audit round 28) and measured that change of layout: RMSE ~12800 whatever the
-    data, so a padded scan of this kind was never found. In memory the RMSE is the rounding
-    only: padded when every channel is, real when the IR (or the RGB) holds 16-bit data."""
+    data, so a padded scan of this kind was never found. Padded when every channel is, real when
+    the IR (or the RGB) holds 16-bit data."""
     import numpy as np
     import tifffile
     from tiff_workflow import wizard as ct
@@ -325,9 +323,5 @@ def test_diagnose_reads_a_black_and_white_scan_with_ir(tmp_path, rgb_padded, ir_
     plain = tmp_path / "scan.tif"
     tifffile.imwrite(plain, data, photometric="rgb", extrasamples=[0])
     plain.rename(photo)
-    is_real, rmse, detail = ct._is_real_16bit(photo)
-    padded = rgb_padded and ir_padded
-    assert is_real is (not padded), detail
-    assert detail.startswith("padded 8-bit" if padded else "real 16-bit"), detail
-    if not padded:
-        assert 0 < rmse < 1000, f"the rounding, not a change of layout: {detail}"
+    result = ct._diagnose_file(photo)
+    assert result.status == ("padded" if rgb_padded and ir_padded else "real"), result

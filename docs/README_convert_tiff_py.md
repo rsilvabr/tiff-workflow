@@ -220,11 +220,12 @@ whether to put them back and compress them now (it runs the same command again w
 `--restore-stranded`). It never asks on a preset, a scheduled run or a dry run -- there it prints
 what to do instead.
 
-### Photos with `[ ]` in their path
+### Photos with `[ ]` in their name
 
-ImageMagick reads `[ ]` and `{ }` in a path as a pattern: for `a[1].tif` it can open `a1.tif`.
-Restore, Delete OLD_TIFFs, Diagnose and the padded conversion therefore give it another name of the
-same file, a hard link, while they check a photo. Since 3.4.0-dev18 the link is on the photo's own
+ImageMagick reads `[ ]` and `{ }` in the name of a file as a pattern: for `a[1].tif` it can open `a1.tif`.
+Restore, Delete OLD_TIFFs and the padded conversion therefore give it another name of the
+same file, a hard link, while they check such a photo. (Until 3.4.0-dev21 they did it for `[ ]` in the name of a
+folder too, where ImageMagick takes it as it is, and so did Diagnose, which needs no link any more.) Since 3.4.0-dev18 the link is on the photo's own
 drive, so nothing is copied: when the photos are on another drive than `%TEMP%` you may see a hidden
 folder `magick_alias_...` in that drive's root while the wizard works. It is removed when the wizard
 ends; one that a killed wizard left is removed by the next run. **Keep nothing in a folder called
@@ -282,11 +283,31 @@ red, and the run counts as failed.
 
 ### Diagnose TIFFs (option 7)
 
-Check if 16-bit TIFFs are real 16-bit data or padded 8-bit (stretched from 8-bit by software that only converted depth). Uses round-trip RMSE method.
+Check if 16-bit TIFFs hold real 16-bit data or padded 8-bit data (stretched from 8 bits by software that only converted the depth).
 
-**How it works:** Round-trip test — page 0 is reduced to 8-bit, brought back to 16-bit and compared with itself (RMSE), in ONE `magick compare`, in memory. If RMSE=0, the original was 8-bit padded. If RMSE>0, it's real 16-bit.
+**How it works** (since 3.4.0-dev22). A value stretched from 8 bits to 16 is the same byte twice. The wizard reads
+the samples of the file itself and compares the two bytes of each one, on **every page** and in every channel: an
+infrared page or channel, a preview, an alpha and the colour under fully transparent pixels count too. It stops at the
+first block that proves a page real, so a real photo answers after its first 64 KB. Only a page stored in a way that is
+not read there (LZW, PackBits, tiles; a padded-looking page with a Deflate predictor) goes to ImageMagick. Nothing is
+written, and nothing is copied to `%TEMP%`. Until 3.4.0-dev21 ImageMagick decoded page 0 of each file (2 to 6 GB of memory and
+seconds per photo), and the other pages were not looked at.
 
-**Nothing is written for the check** (since v3.1.1). Until then the round trip went through two temp TIFFs in the temp folder -- an 8-bit and a 16-bit copy, 380 MB written for a 45 MP file and 723 MB for an 84 MP scan -- and a question chose their compression. In memory the check takes a third less time, needs the same memory (the comparison always held both images), and gives the same verdicts and RMSE (128 real and padded files, both ways). The one difference is a fix: a black-and-white film scan in RGB (R = G = B) with its IR channel as a 4th sample. ImageMagick picks the layout of a file it writes from the pixels, so the 8-bit temp file came out as gray + one extra sample instead of RGB + IR, with other values (a pixel R = G = B = 10, IR = 117 came back 8 and 8); the old RMSE (~12 800) measured that other image whatever the data, and a padded scan of this kind was never found. It is now. The temp folder question stays: the padded files found are converted through it. A preset saved before v3.1.1 keeps its old compression answer; it is ignored.
+| Verdict | What it means | Offered for conversion |
+|---|---|---|
+| `PADDED` | every 16-bit page is 8-bit data (8-bit thumbnail pages do not matter) | **yes** |
+| `partly padded: page 0 padded, page 2 real 16-bit` | a page holds real 16-bit data, an infrared page for example | never |
+| `padded, but not converted: <reason>` | 8-bit data, but the conversion refuses the file: a kind that ImageMagick writes wrong, or that cannot be checked afterwards | never |
+| `not judged: <reason>` | only ImageMagick could read the page, and it reads that kind wrong | never |
+| `real 16-bit` | no page is padded | never |
+| `real 16-bit (the low byte of every sample of page 0 is 0)` | 8-bit data times 256. Turned into 8 bits its white would become brighter, so it is only named | never |
+| `8-bit (not 16-bit)`, `16-bit signed-integer` ... | no page has ordinary 16-bit samples | never |
+| an error | the file cannot be read, or is damaged: a strip that does not inflate, has another size or lies outside the file | never |
+
+Photoshop's own 8 to 16 bits conversion does not give the same byte twice; such a file counts as real 16-bit.
+
+The partly padded ones, the ones not converted and the ones with a low byte of 0 are listed after the counts, with the
+reason. A preset saved before v3.1.1 keeps its old compression answer; it is ignored.
 
 **What a padded file costs** (45 MP, Deflate): 70 MB kept as 16-bit, 59 MB as 8-bit (~17% smaller).
 
@@ -319,8 +340,9 @@ real 16-bit data is skipped with a message naming the page, never rounded down. 
 that includes the colour under fully transparent pixels and a preview page of 16 bits, and a file
 whose samples the comparison cannot judge (signed, premultiplied transparency, Lab or YCbCr at 16
 bits) is skipped before anything is written. So is a file of a kind that ImageMagick writes wrong: the ones
-that compress refuses ([README_compress_tiff_zip.md](README_compress_tiff_zip.md)). Diagnose itself looks at the first page only, so it can list a
-file as padded that the conversion then refuses. What earlier versions changed:
+that compress refuses ([README_compress_tiff_zip.md](README_compress_tiff_zip.md)). Since 3.4.0-dev22 Diagnose asks the
+same question first and does not offer such a file. One kind is still listed as padded and then skipped: a scan whose
+extra pages are not thumbnails (an infrared page), although every page of it is padded. What earlier versions changed:
 [known_issues.md](known_issues.md).
 Each converted file gets one new `xmpMM:History` entry (`Action=converted`,
 `SoftwareAgent=tiff-workflow <version> (<link>)`,
@@ -349,12 +371,13 @@ too: every file pixel-verified, scanner files with real extra pages refused, the
 moved to `OLD_PADDED/`. The report adds `Converted to 8-bit now: N of M`. A preset saved by
 an earlier version has no answer and only reports.
 
-Diagnose remembers each verdict (real 16-bit, padded, not 16-bit) with the file's size
+Diagnose remembers each verdict (real 16-bit, padded, partly padded, not 16-bit) with the file's size
 and modification time in `.convert_tiff_diagnose_cache.json` next to the config, so the
 next run checks only new or changed files and still reports the cached padded ones. The
-cache is written every 25 files while the run goes and once more when it ends or is
+cache is written every 30 seconds while the run goes and once more when it ends or is
 stopped with Ctrl+C, so an interrupted run keeps what it already checked. Errors are never
-remembered. `DIAGNOSE_CACHE = False` at the top of `tiff_workflow/wizard.py` (or in the
+remembered, nor are padded files that cannot be converted. What a version before 3.4.0-dev22 remembered is
+checked again, once: it had looked at the first page only. The cache only saves time: the conversion checks each file itself. `DIAGNOSE_CACHE = False` at the top of `tiff_workflow/wizard.py` (or in the
 settings file, menu 6) turns it off. A hand-edited preset may list several folders in `"roots"`.
 
 ### Generate Thumbnails (option 8)
@@ -653,13 +676,14 @@ starts (`Memory: ~N GB per worker | N GB available | workers N`), with a warning
 the count is reduced. An image whose size cannot be read counts as 150 MP, so an unknown
 size never shrinks the estimate.
 
-**Diagnose budgets per file instead.** A film-scan library mixes 30 MP photos with the odd
+**The padded conversion and Diagnose budget per file instead.** A film-scan library mixes 30 MP photos with the odd
 200 MP scan, and sizing every worker for the largest one cut the workers on a machine with
-plenty of free RAM. Diagnose keeps the workers you asked for and gives the run a memory
-budget (available memory x `WORKER_MEMORY_FRACTION`); each check reserves its own estimate
+plenty of free RAM. They keep the workers you asked for and give the run a memory
+budget (available memory x `WORKER_MEMORY_FRACTION`); each file reserves its own estimate
 before it starts, so typical files run side by side and a huge scan waits until there is
-room -- alone, if it needs more than the whole budget. The line printed before the checks
-says the budget and what the typical and the largest file need.
+room -- alone, if it needs more than the whole budget. The line printed before the conversion
+says the budget and what the typical and the largest file need. Diagnose reserves memory only for the few pages it
+gives to ImageMagick: reading the samples itself takes none to speak of.
 
 ---
 

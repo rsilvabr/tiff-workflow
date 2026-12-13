@@ -14,7 +14,40 @@ This document tracks critical and significant bug fixes applied to the TIFF Work
 
 ## v3.4.0-dev22 - Audit round 55b: Diagnose reads the samples itself, every page of them
 
-Tests: `tests/test_audit_round55b.py`.
+Tests: `tests/test_audit_round55b.py`. (F4 to F6 and F10 of the padded design.)
+
+### MEDIUM - Diagnose called files padded that are not, and offered them for conversion
+**Issue:** it asked ImageMagick about page 0 alone, with its alpha on. "Padded" were: a file with a
+padded page 0 in front of a preview or an infrared page that holds real 16-bit data, real colour under alpha 0, a signed page, and a
+real 16-bit gray photo with an opaque alpha that is stored planar, of which ImageMagick reads the alpha. Since
+3.4.0-dev20 the conversion refuses them all; before, it did not ([known_issues.md](known_issues.md)).
+- **Fix:** `tiffraw.sample_scan` reads the strips itself and compares the two bytes of every sample of every 16-bit page:
+  `real`, `padded`, `lowzero` (v * 256) are proven; a page with the predictor whose differences could all be
+  padded is a `candidate`, LZW, PackBits, tiles and subsampled YCbCr are `unread`. Only these two go to ImageMagick, one page, one
+  decode, the plain name of the file, colour and extra samples apart (`_page_is_padded`, round 54's). `_file_verdict`
+  makes the file's verdict of its pages: `padded` is offered, `partly`, `refused`, `real`, `other` are not.
+- **Refused:** a file whose samples are padded but that `_unproven_page` (the conversion's own question) refuses: it is
+  the write that is wrong, and no test of the samples can see that. Diagnose says why.
+- **Damage** is an error, never a verdict and never cached: a strip that does not inflate, has another size than its page
+  says or lies outside the file. What a file claims moves neither the memory nor the work: the strip tables are streamed,
+  and strips that share their bytes are `unread`.
+- **Measured** against tifffile: every page of the 160 real TIFFs, and 512,339 pages of 320,000 random files of known
+  samples (strips and tiles, five compressions, the predictor, II and MM, BigTIFF, planar, 1 to 7 samples, FillOrder 2): no wrong
+  verdict. 8,000 files with a few bytes changed or cut: no real page was called padded.
+- **Files:** `tiff_workflow/tiffraw.py` (`sample_scan`), `wizard.py` (`_file_verdict`, `_diagnose_file`, `_page_by_magick`;
+  `_is_real_16bit` is gone)
+
+### LOW - what a check cost: 2 to 6 GB, seconds, a link or a copy of the photo, and the size of every file first
+**Issue:** ImageMagick decoded page 0 of each photo, real ones too. With `[ ]` in the path it got another name of the file (until
+3.4.0-dev17 a whole copy in `%TEMP%`). exiftool read the size of every file before the first check, and the cache was
+written whole every 25 results.
+- **Fix:** no tool starts for a real photo. 45 real 16-bit TIFFs, cold from an SSD, one at a time: 104.4 s, 7.3 GB read and up
+  to 6.1 GB of memory in 3.4.0-dev21; 4.7 s and 0.34 GB read now, with 32 MB of memory (1.3 GB for the two LZW ones, which
+  ImageMagick decodes). 17 padded copies: 47.6 s before, 16.7 s now. The sizes are not read first: the few
+  ImageMagick steps reserve their memory from the size the scan read. Cache entries are version 2 (older ones are checked
+  again) and the file is saved every 30 seconds, at the end and on Ctrl+C.
+- **Aliases (round 52's n1):** `_magick_spec` makes one only when the NAME of the file has `[ ]` or `{ }`. 2,213 reads of files
+  below 21 kinds of folder with such names, alone and nested, with their twins beside them: none opened another file.
 
 ### LOW - a wrong thumbnail of a 24- to 32-bit gray page, `OK` (round 55a's re-check, m1)
 **Issue:** `written_wrong` asked its rule "more than 23 bits" first, and that rule calls a thumbnail fine. So a gray

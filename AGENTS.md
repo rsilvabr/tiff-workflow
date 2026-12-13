@@ -42,6 +42,15 @@ starts it.
   settings carry `convert_padded: true` (an explicit workflow-7 answer, default no);
   then `_run_diagnose_journal` calls `_compress_padded_files`, whose pixel gate
   (`_padded_pixels_status`) and OLD_PADDED backup are what make that safe unattended.
+  The verdict (round 55b, `_file_verdict`) comes from the samples of EVERY page, read by `tiffraw.sample_scan`:
+  two equal bytes per sample in every channel, left at the first 64 KiB that prove a page real. It never says
+  "padded" of what it did not read to the end: a page with the predictor whose differences could be padded is a
+  `candidate` (the sums can leave the 8 bits), LZW, PackBits and tiles are `unread`, and ImageMagick settles those
+  (`_page_by_magick` -> `_page_is_padded`: the plain name, one decode, colour and extra samples apart) -- after
+  `_unproven_page`, for it reads some kinds wrong. Only `padded` is offered; a file the conversion would refuse is
+  `refused`, with the reason (its samples ARE padded: the WRITE is wrong). Damage is an error, never a verdict.
+  The verdict and the cache (`"v": 2`, saved every 30 s; `refused` and errors never in it) authorise nothing: the
+  conversion proves each file itself.
 - `tiff_workflow/compress_tiff_zip.py` -- TIFF -> ZIP/Deflate, modes 0-9 (`--mode` is
   required since v3.1; the legacy mode is gone), backups in `OLD_TIFFs/`, thumbnails,
   `--exclude-folders` / `--include-folders`, `--recompress-zip` (v3.2: a ZIP without a
@@ -73,7 +82,8 @@ starts it.
 - `tiff_workflow/tiffraw.py` -- a TIFF reader of the standard library (audit round 36): the
   main chain of IFDs and the bytes of their tags (`read_structure`, `canonical`; `page_numbers`: a few
   tags of every page, without judging the rest, round 55), the Deflate
-  check of every strip (`check_deflate`, the first half of `tw.zip_integrity` since round 37), and `append_tags`, which adds tags to a file THIS run
+  check of every strip (`check_deflate`, the first half of `tw.zip_integrity` since round 37), the samples of every
+  16-bit page (`sample_scan`, round 55b: what Diagnose asks), and `append_tags`, which adds tags to a file THIS run
   wrote (a new IFD at the end, flushed, then one pointer swapped, then the file READ BACK --
   anything but "what it said plus the new tags" puts the pointer back and refuses; never an
   original; an offset tag, also one typed LONG, is in `POINTER_TAGS` and never appended). No import
@@ -442,7 +452,8 @@ starts it.
   place that says why, and every message about a file that did not read asks it -- never "corrupted"
   for a file that does not open, round 54; `len()` gives 1 for an emoji or U+20BB7, which are 2: its
   checker's B1, a photo replaced by its twin) -- for there the name is a pattern again; no alias, no
-  copy. The wizard's whole-file reads go the same way (`_magick_plain`). Only the FILE name counts (864 reads with globs in folder names, 0 wrong), and no output name globs.
+  copy. The wizard's whole-file reads go the same way (`_magick_plain`). Only the FILE name counts (3,077 reads with globs in folder names, 0 wrong; the wizard's aliases follow that rule
+  since round 55b), and no output name globs.
   Never write `f"{...}[0]"` by hand (an AST test). The wizard routes such
   paths through a hard-link alias without those characters (`_magick_spec`, released per file) on
   the photo's OWN volume (round 52, F4: until then every photo on another drive than %TEMP% was

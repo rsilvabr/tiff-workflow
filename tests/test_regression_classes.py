@@ -1408,7 +1408,7 @@ class TestRunSummaryAlwaysPrinted:
 
 
 class TestPaddedConversionRespectsPages:
-    """_is_real_16bit judges page [0] but _process_single_padded rewrote the WHOLE file, so
+    """The 16-bit check judged page [0] but _process_single_padded rewrote the WHOLE file, so
     a scanner RGB+IR scan whose RGB is padded had its (possibly real 16-bit) IR channel
     down-converted without ever being diagnosed."""
 
@@ -2699,8 +2699,7 @@ class TestPythonMagickSpec:
         match, detail = ct._compare_tiff_metadata(src, new)
         assert match, f"the purge gate could not read a '%' name: {detail}"
 
-        _real, _rmse, detail16 = ct._is_real_16bit(new)
-        assert "identify failed" not in detail16, detail16
+        assert ct._diagnose_file(new).status in ("real", "padded", "other")
 
     def test_escaper_matches_the_backends_rule(self):
         ct = convert_tiff

@@ -174,7 +174,7 @@ def test_f4_no_photo_of_another_volume_is_copied_to_temp(other_volume, monkeypat
         monkeypatch.setattr(tw, "make_alias_folder",
                             lambda *a, **k: folders.append(real(*a, **k)) or folders[-1])
     copied = copies_into_temp(monkeypatch)
-    assert ct._is_real_16bit(b)[2].startswith("padded 8-bit")
+    assert ct._diagnose_file(b).status == "padded"
     assert ct._process_single_padded(b, staging).status == "ok"
     assert tw.is_read_only(str(backup)) is True
     assert ct._compare_tiff_metadata(backup, a)[0] is True

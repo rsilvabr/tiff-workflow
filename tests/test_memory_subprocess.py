@@ -218,10 +218,10 @@ def test_work_timeout_scales_with_load(tmp_path, monkeypatch):
 
 @requires_tools
 def test_diagnose_uses_a_memory_budget(tmp_path, monkeypatch):
-    """T7 (v2.7.1): run_diagnose_tiffs asks the memory budget with the compare
-    bytes-per-pixel and runs the pool with the REQUESTED workers. Before, one 220 MP
-    scan in a batch of 32 MP photos sized every worker for 220 MP (4 -> 3 workers on
-    a machine with plenty of free RAM); each check now reserves its own estimate."""
+    """T7 (v2.7.1): run_diagnose_tiffs runs the pool with the REQUESTED workers and a memory
+    budget. Before, one 220 MP scan in a batch of 32 MP photos sized every worker for 220 MP
+    (4 -> 3 workers on a machine with plenty of free RAM); each ImageMagick step now reserves its
+    own estimate. Since audit round 55b no size is read before the pool (_memory_budget did)."""
     monkeypatch.setattr(ct, "RICH_AVAILABLE", False)
     in_dir = tmp_path / "in"
     in_dir.mkdir()
@@ -229,16 +229,19 @@ def test_diagnose_uses_a_memory_budget(tmp_path, monkeypatch):
     make_tiff(in_dir / "b.tif")
 
     calls = []
-    real_budget = ct._memory_budget
+    real_check = ct._diagnose_pool
 
-    def spy_budget(paths, bytes_per_pixel, what):
-        calls.append(([str(p) for p in paths], bytes_per_pixel, what))
-        return real_budget(paths, bytes_per_pixel, what)
+    def spy_check(files, workers, budget=None, **kw):
+        calls.append(budget)
+        return real_check(files, workers, budget=budget, **kw)
 
-    monkeypatch.setattr(ct, "_memory_budget", spy_budget)
+    monkeypatch.setattr(ct, "_diagnose_pool", spy_check)
+    monkeypatch.setattr(ct, "_available_memory_bytes", lambda: (40 * 2**30, "commit"))
+    monkeypatch.setattr(ct, "_image_pixels", lambda paths: pytest.fail("every size was read first"))
     monkeypatch.setattr(ct, "_memory_capped_pool_workers",
                         lambda *a, **k: pytest.fail("Diagnose lowered the worker count again"))
-    monkeypatch.setattr(ct, "_is_real_16bit", lambda *a, **k: (True, 0.5, "real"))
+    monkeypatch.setattr(ct, "_diagnose_file",
+                        lambda path, *a, **k: ct.DiagnoseResult(path, "real", "real 16-bit"))
 
     seen_workers = []
     real_pool = ct.concurrent.futures.ThreadPoolExecutor
@@ -258,10 +261,7 @@ def test_diagnose_uses_a_memory_budget(tmp_path, monkeypatch):
     cfg = SimpleNamespace(config=ct.ToolConfig(), save_config=lambda: None)
     assert ct.run_diagnose_tiffs(cfg) is True
 
-    assert calls, "the memory budget was never consulted"
-    paths, bpp, what = calls[0]
-    assert bpp == ct.tw.COMPARE_BYTES_PER_PIXEL
-    assert sorted(Path(p).name for p in paths) == ["a.tif", "b.tif"]
+    assert [b.total for b in calls] == [int(40 * 2**30 * ct.WORKER_MEMORY_FRACTION)]
     assert seen_workers == [4], "the pool must keep the requested workers"
 
 

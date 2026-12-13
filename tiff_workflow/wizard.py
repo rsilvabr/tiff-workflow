@@ -36,11 +36,11 @@ WORKER_MEMORY_LIMIT = "both"
 
 DIAGNOSE_CACHE = True
 # Diagnose (workflow 7, its Repeat and its presets) remembers each TIFF's verdict --
-# real 16-bit, padded, not 16-bit -- with its size and modification time in
-# .convert_tiff_diagnose_cache.json next to the config, written every few files while
-# it runs; the next run checks only the files that are new or changed. Errors are
-# never remembered. The padded -> 8-bit conversion still compares every file's pixels
-# before replacing it. False = check everything on every run.
+# real 16-bit, padded, partly padded, not 16-bit -- with its size and modification time in
+# .convert_tiff_diagnose_cache.json next to the config, written every 30 seconds while
+# it runs; the next run checks only the files that are new or changed. Errors, and the padded
+# files that cannot be converted, are never remembered. The padded -> 8-bit conversion still
+# compares every file's pixels before replacing it. False = check everything on every run.
 
 PADDED_ZIP_LEVEL = 7
 # The ZIP (Deflate) level 1-9 of the padded 16 -> 8-bit conversion (Diagnose, workflow 7).
@@ -1516,7 +1516,7 @@ def _say_alias_copy(path: Path) -> None:
         if root.lower() in _magick_alias_copy_said:
             return
         _magick_alias_copy_said.add(root.lower())
-    _say(f"NOTE: no hard link can be made on {root}: each photo there with [ ] or {{ }} in its path is "
+    _say(f"NOTE: no hard link can be made on {root}: each photo there with [ ] or {{ }} in its name is "
          f"copied to {tempfile.gettempdir()} for ImageMagick to read, and the copy is deleted "
          f"right after.", "yellow")
 
@@ -1611,9 +1611,13 @@ def _magick_spec(path) -> str:
     glob parsing, and a glob match WINS over the literal file: with `foo[1].tif` and
     `foo1.tif` side by side, `identify "foo[1].tif[0]"` reads foo1.tif. No escape exists
     on Windows ImageMagick (verified live on 7.1.2-27: `\\[` and `[[]` are treated
-    literally and simply fail to open, and a `tiff:` prefix still globs), so a path
-    containing brackets is routed through a bracket-free hard-link alias -- the only form
-    in which the literal file wins. The long-path prefix does not help either: with a '[n]'
+    literally and simply fail to open, and a `tiff:` prefix still globs), so a file whose
+    NAME has brackets is routed through a bracket-free hard-link alias -- the only form
+    in which the literal file wins. The folders of a path are never a pattern: 2,213 reads below
+    21 kinds of folder with [ ] or { }, alone and nested, their twins beside them, files that are
+    gone among them, and none opened another file (audit round 55b, round 52's n1). Until
+    3.4.0-dev21 such a folder was a reason too: an alias for nearly every photo of a library with
+    `[FINAL]` folders. The long-path prefix does not help either: with a '[n]'
     it read the twin everywhere the plain path did (measured in audit round 52). If the
     alias cannot be made, the name of a file that does not exist
     is returned instead: magick cannot open it, so the caller's gate fails CLOSED rather
@@ -1624,7 +1628,7 @@ def _magick_spec(path) -> str:
     goes through tw.magick_path_spec ('%' only); magick writes a '[ ]' folder literally.
     """
     s = str(path)
-    if s.translate(_GLOB_FREE) != s:
+    if tw.magick_input(s).is_pattern:
         alias = _bracket_free_alias(Path(path))
         s = (str(alias) if alias is not None
              else f"no_alias_{uuid.uuid4().hex}_{Path(path).name.translate(_GLOB_FREE)}")
@@ -3466,6 +3470,10 @@ _FORMAT_NAMES = {"2": "signed-integer", "3": "floating-point", "4": "undefined-f
 _COLOUR_NAMES = {"3": "palette", "8": "CIELab", "9": "ICCLab", "10": "ITULab"}
 
 
+#: How _unproven_page's answer starts when a read failed: a refusal that says nothing of the file.
+_PAGES_UNREAD = "the pages cannot be read"
+
+
 def _unproven_page(path: Path, layout: List[Dict]) -> str:
     """"" when the pixel compares above can judge every page of `layout` (_tiff_sample_layout of
     `path`), else the first page they cannot, as "page N holds ...". A closed list, each kind
@@ -3500,7 +3508,7 @@ def _unproven_page(path: Path, layout: List[Dict]) -> str:
     except (tw.tiffraw.TiffRawError, OSError) as e:
         # one read that fails is never "nothing wrong" (audit round 55, round 54's p1: the reads
         # after it can work, and a real 16-bit photo was then converted to its alpha)
-        return f"the pages cannot be read ({tw.one_line(str(e))[:200]})"
+        return f"{_PAGES_UNREAD} ({tw.one_line(str(e))[:200]})"
     if not tw.associated_alpha_rewritable(str(path), _layout_texts(layout), _work_timeout(30, path)):
         return "a page holds associated (premultiplied) alpha that is not opaque"
     return ""
@@ -4008,71 +4016,155 @@ def _compare_tiff_metadata(old_path: Path, new_path: Path) -> tuple[bool, str]:
     return True, f"IDENTICAL ({old_w}x{old_h}, {len(old_img)} image page(s), {note}{meta_detail})"
 
 
-@_scoped_magick_aliases
-def _is_real_16bit(tiff_path: Path) -> tuple[bool, float, str]:
-    """
-    Check if a TIFF is real 16-bit or padded 8-bit (stretched to 16).
+class _Unchecked(Exception):
+    """A file Diagnose cannot give a verdict on, in words for its line: an error, never cached."""
 
-    Method: page 0 against itself reduced to 8 bits and brought back to 16, in ONE `magick
-    compare`, in memory (v3.1.1). RMSE 0 = padded 8-bit. Until v3.1.1 the round trip went
-    through two temp TIFFs in a temp folder -- an 8-bit and a 16-bit copy, 380 MB written for
-    a 45 MP file and 723 MB for an 84 MP scan -- for the same RMSE, the same memory peak (the
-    compare held both images anyway) and a third more time.
-    """
 
-    def get_depth(path):
-        try:
-            result = _run_captured(
-                ["magick", "identify", "-ping", "-format", "%z", f"{_magick_spec(path)}[0]"],
-                _work_timeout(30, path), text=True
-            )
-            if result.returncode == 0:
-                first = result.stdout.strip().split()[0]
-                return int(first), ""
-            err = result.stderr.strip() if result.stderr else ""
-            return None, err
-        except FileNotFoundError:
-            return None, "ImageMagick not found (magick command missing)"
-        except Exception as e:
-            return None, str(e)
+#: Files whose samples are read at the same time, whatever the workers asked: more bring nothing,
+#: the disk and Python set the pace (measured on an SSD and on a hard disk).
+_SAMPLE_READERS = threading.BoundedSemaphore(4)
+#: A file with more pages than this that only ImageMagick can read is not judged: one process per
+#: page, and a photo has three.
+_MAGICK_PAGES = 64
 
-    depth, err_msg = get_depth(tiff_path)
-    if depth is None:
-        why = tw.open_problem(tiff_path)
-        return False, 0.0, f"cannot be opened: {why}" if why else f"magick identify failed: {err_msg}"
-    if depth != 16:
-        return False, 0.0, f"{depth}-bit (not 16-bit)"
 
-    # [0] on both reads: multi-page TIFFs (Capture One main+thumbnail, scanner RGB+IR) made
-    # the whole-file compare return garbage RMSE (~27%) even for pixel-identical data, so
-    # padded files were misclassified as real 16-bit. The page is read twice: `magick compare`
-    # knows no +clone. The timeout is what the two conversions and the compare had.
-    page = f"{_magick_spec(tiff_path)}[0]"
+def _depth_by_magick(path: Path) -> str:
+    """What ImageMagick says of a file that is no TIFF (a JPEG named .tif): its bit depth."""
     try:
-        t0 = time.time()
-        result = _run_captured(
-            ["magick", "compare", "-metric", "RMSE", page,
-             "(", page, "-depth", "8", "-depth", "16", ")", "null:"],
-            _work_timeout(2 * CONVERT_TIMEOUT_S + COMPARE_TIMEOUT_S, tiff_path), text=True
-        )
-        if DEBUG_TIMING:
-            print(f"[DEBUG] {tiff_path.name} | round trip + compare: {time.time() - t0:.2f}s")
+        result = _run_captured(["magick", "identify", "-ping", "-format", "%z\n", *_magick_plain(path)],
+                               _work_timeout(30, path), text=True)
+        depth = (result.stdout or "").split()
+        if result.returncode == 0 and depth:
+            return f"{depth[0]}-bit, and no TIFF"
+        err = result.stderr.strip() if result.stderr else ""
     except FileNotFoundError:
-        return False, 0.0, "ERROR: ImageMagick not found (compare failed)"
-    except subprocess.TimeoutExpired:
-        return False, 0.0, "ERROR: timeout during comparison"
+        err = "ImageMagick not found (magick command missing)"
     except Exception as e:
-        return False, 0.0, f"ERROR: {e}"
+        err = str(e)
+    raise _Unchecked(f"magick identify failed: {err}")
 
-    output = _compare_output(result)
-    if result.returncode not in (0, 1):
-        return False, 0.0, f"ERROR: compare failed (exit={result.returncode}): {output}"
-    rmse, output = _rmse_value(output)
-    if rmse is None:
-        return False, 0.0, f"ERROR: RMSE parse failed: '{output}'"
-    if rmse == 0.0:
-        return False, 0.0, "padded 8-bit (round-trip RMSE=0)"
-    return True, rmse, f"real 16-bit (RMSE={rmse})"
+
+def _layout_to_convert(path: Path) -> Tuple[List[Dict], str]:
+    """(the sample layout of a padded file, "" or why the padded conversion refuses it:
+    _unproven_page, the conversion's own question). Samples that are padded are no promise that
+    ImageMagick reads or writes them right."""
+    why = tw.open_problem(path)
+    if why:
+        raise _Unchecked(f"cannot be opened: {why}")
+    layout = _tiff_sample_layout(path)
+    if layout is None:
+        raise _Unchecked("ERROR: the sample layout cannot be read")
+    why = _unproven_page(path, layout)
+    if why.startswith(_PAGES_UNREAD):
+        raise _Unchecked(f"ERROR: {why}")
+    return layout, why
+
+
+def _page_by_magick(path: Path, i: int, scan, layout: List[Dict],
+                    budget: Optional["_MemoryBudget"]) -> str:
+    """"padded" or "real" for page `i`, which tw.tiffraw.sample_scan cannot settle: ImageMagick
+    decodes that page once, by the plain name of the file -- no alias, no copy, no file written --,
+    and compares the colour and the extra samples apart (_page_is_padded). With `budget` the step
+    waits until its memory fits; the size is the one sample_scan read. Of a name with [ ]
+    ImageMagick reads every page and drops the others."""
+    if i >= len(layout):
+        raise _Unchecked(f"ERROR: page {i} cannot be read")
+    read = scan if tw.magick_input(str(path), i).is_pattern else [scan[i]]
+    held = (budget.acquire(sum(p.width * p.height for p in read) * tw.COMPARE_BYTES_PER_PIXEL)
+            if budget else 0)
+    try:
+        padded = _page_is_padded(path, i, _page_is_compared_twice(layout[i]),
+                                 _work_timeout(2 * CONVERT_TIMEOUT_S + COMPARE_TIMEOUT_S, path))
+    except FileNotFoundError:
+        raise _Unchecked("ERROR: ImageMagick not found (magick command missing)") from None
+    except subprocess.TimeoutExpired:
+        raise _Unchecked("ERROR: timeout during comparison") from None
+    except tw.ToolError as e:
+        raise _Unchecked(f"ERROR: {tw.one_line(str(e))}") from None
+    finally:
+        if budget:
+            budget.release(held)
+    if padded is None:
+        raise _Unchecked(f"ERROR: ImageMagick could not read page {i}")
+    return "padded" if padded else "real"
+
+
+def _pages_text(pages: List[int]) -> str:
+    """`page 2`, `pages 0 and 2`, `pages 0, 1, 2 and 38 more`."""
+    if len(pages) == 1:
+        return f"page {pages[0]}"
+    if len(pages) > 6:
+        return f"pages {', '.join(map(str, pages[:5]))} and {len(pages) - 5} more"
+    return f"pages {', '.join(map(str, pages[:-1]))} and {pages[-1]}"
+
+
+def _file_verdict(path: Path, budget: Optional["_MemoryBudget"]) -> Tuple[str, str, Tuple[str, ...]]:
+    """(status, detail, the verdict of each page) of one TIFF, from its pages:
+    padded    every 16-bit page is proven padded, and the conversion would write it right: the one
+              status that is offered for conversion
+    refused   the same samples, but the conversion refuses the file; or a page that only ImageMagick
+              could judge and that it reads wrong
+    partly    a page is padded and another holds real 16-bit data
+    real      no page is padded
+    other     no page has 16-bit whole-number samples
+    Raises _Unchecked where no verdict can be given."""
+    try:
+        with _SAMPLE_READERS:
+            scan = tw.tiffraw.sample_scan(tw.long_path(tw.full_path(str(path))))
+    except tw.tiffraw.TiffDamaged as e:
+        raise _Unchecked(f"ERROR: damaged, {e}") from None
+    except tw.tiffraw.TiffRawError as e:
+        why = tw.open_problem(path)
+        raise _Unchecked(f"cannot be opened: {why}" if why else
+                         f"ERROR: {_PAGES_UNREAD} ({tw.one_line(str(e))[:200]})") from None
+    if not scan:
+        return "other", _depth_by_magick(path), ()
+    pages = [p.verdict for p in scan]
+    open_ = [i for i, v in enumerate(pages) if v in ("candidate", "unread")]
+    refusal = ""
+    if len(open_) > _MAGICK_PAGES:
+        refusal = f"only ImageMagick can read {len(open_)} of its pages"
+    elif open_ or ("padded" in pages and not {"real", "lowzero"} & set(pages)):
+        layout, refusal = _layout_to_convert(path)
+        for i in open_ if not refusal else ():
+            pages[i] = _page_by_magick(path, i, scan, layout, budget)
+    padded = [i for i, v in enumerate(pages) if v == "padded"]
+    real = [i for i, v in enumerate(pages) if v in ("real", "lowzero")]
+    if not padded and not real and not open_:
+        why = scan[0].why
+        return "other", why if why.startswith("16-bit") else f"{why} (not 16-bit)", tuple(pages)
+    if real:
+        detail = (f"partly padded: {_pages_text(padded)} padded, {_pages_text(real)} real 16-bit"
+                  if padded else "real 16-bit")
+        zero = [i for i in real if pages[i] == "lowzero"]
+        if zero:
+            detail += f" (the low byte of every sample of {_pages_text(zero)} is 0)"
+        if refusal:         # a page ImageMagick reads wrong, next to one that is settled
+            detail += f"; {_pages_text(open_)} not judged: {refusal}"
+        return "partly" if padded else "real", detail, tuple(pages)
+    if refusal:
+        return ("refused", ("not judged: " if open_ else "padded, but not converted: ") + refusal,
+                tuple(pages))
+    return "padded", "padded 8-bit", tuple(pages)
+
+
+def _diagnose_file(path: Path, budget: Optional["_MemoryBudget"] = None) -> "DiagnoseResult":
+    """Does this TIFF hold real 16-bit data, or 8-bit data stretched to 16 (padded)? Every page of
+    it, from the samples the file stores (tw.tiffraw.sample_scan, audit round 55b): a real photo
+    answers after its first 64 KiB, and ImageMagick is started only for a page stored in a way that
+    is not read there. Nothing is written, and no tool starts for an ordinary real photo.
+
+    Until 3.4.0-dev21 page 0 alone went through `magick compare` with its 8-bit round trip: 2 to 6
+    GB and 3 to 8 s per photo, a copy of it in %TEMP% before round 52, the colour under alpha 0 and
+    every other page unseen."""
+    t0 = time.time()
+    try:
+        result = DiagnoseResult(path, *_file_verdict(path, budget))
+    except _Unchecked as e:
+        result = DiagnoseResult(path, "error", str(e))
+    if DEBUG_TIMING:
+        print(f"[DEBUG] {path.name} | check: {time.time() - t0:.2f}s")
+    return result
 
 
 def _split_semicolons(value: Optional[str]) -> List[str]:
@@ -4131,20 +4223,6 @@ def _diagnose_targets(roots, scope: str = "", skip_names: str = "") -> List[Path
     return sorted(found)
 
 
-def _diagnose_status(is_real: bool, detail: str) -> str:
-    """"padded", "real", "other" (not 16-bit) or "error"."""
-    # audit round 28: matched on the verdict text _is_real_16bit writes, never by substring:
-    # an error detail can quote the PATH, and an unreadable file in a folder named
-    # "...padded..." was listed (and offered for conversion) as PADDED.
-    if not is_real and (detail or "").startswith("padded 8-bit"):
-        return "padded"
-    if is_real:
-        return "real"
-    if re.fullmatch(r"\d+-bit \(not 16-bit\)", detail or ""):
-        return "other"
-    return "error"
-
-
 def _fmt_duration(seconds: float) -> str:
     """`45s`, `12m`, `2h05m`."""
     s = int(seconds)
@@ -4174,56 +4252,61 @@ def _display_path(path: Path, roots=None) -> str:
 
 @dataclass(frozen=True)
 class DiagnoseResult:
-    """One file's verdict in Diagnose: checked now (_diagnose_pool) or read from the cache
-    (_split_cached)."""
+    """One file's verdict in Diagnose: checked now (_diagnose_file) or read from the cache
+    (_split_cached). `status` is one of _file_verdict's, or "error"; `pages` the verdict of each page
+    (tw.tiffraw.PageSamples, the ones ImageMagick settled included)."""
     path: Path
-    is_real: bool
-    rmse: float
+    status: str
     detail: str
-
-    @property
-    def status(self) -> str:
-        """"padded", "real", "other" or "error" (_diagnose_status)."""
-        return _diagnose_status(self.is_real, self.detail)
+    pages: Tuple[str, ...] = ()
 
 
 def _diagnose_pool(tiff_files: List[Path], workers: int, on_result=None, roots=None,
-                   budget: Optional["_MemoryBudget"] = None,
-                   pixels: Optional[Dict[str, int]] = None) -> List[DiagnoseResult]:
-    """Run _is_real_16bit over `tiff_files` with `workers` threads, printing one line
+                   budget: Optional["_MemoryBudget"] = None) -> List[DiagnoseResult]:
+    """Run _diagnose_file over `tiff_files` with `workers` threads, printing one line
     per file (its path below `roots`, see _display_path). Returns a DiagnoseResult per
     file, in completion order. `on_result` is called with
     each result as it arrives (the Diagnose cache saves from it). On Ctrl+C the files
-    not started yet are cancelled instead of all being run first. With `budget`, each
-    check first reserves its own estimate (`pixels` x tw.COMPARE_BYTES_PER_PIXEL)."""
-
-    def process_one(tiff_path) -> DiagnoseResult:
-        if budget is None:
-            return DiagnoseResult(tiff_path, *_is_real_16bit(tiff_path))
-        key = os.path.normcase(os.path.abspath(tiff_path))
-        need = (pixels or {}).get(key, tw.UNKNOWN_IMAGE_PIXELS) * tw.COMPARE_BYTES_PER_PIXEL
-        held = budget.acquire(need)
-        try:
-            return DiagnoseResult(tiff_path, *_is_real_16bit(tiff_path))
-        finally:
-            budget.release(held)
-
+    not started yet are cancelled instead of all being run first. `budget`: the memory the
+    ImageMagick steps may hold together; reading the samples takes none to speak of."""
     results = []
     total = len(tiff_files)
 
     def show(done, r: DiagnoseResult):
         results.append(r)
-        shown = {"padded": "PADDED", "real": "real 16-bit"}.get(r.status, r.detail)
+        shown = "PADDED" if r.status == "padded" else r.detail
         progress = f"[{done}/{total}]"
         where = _display_path(r.path, roots)
-        color = {"padded": "yellow", "real": "dim"}.get(r.status, "red")
+        color = {"padded": "yellow", "partly": "yellow", "refused": "yellow",
+                 "real": "dim"}.get(r.status, "red")
         _say([f"  {progress} ", (shown, color), f" {where}"])
         if on_result is not None:
             on_result(r)
 
-    _run_pool(tiff_files, process_one, workers, show,
-              lambda f, e: DiagnoseResult(f, False, 0.0, f"ERROR: {e}"), "checked")
+    _run_pool(tiff_files, lambda f: _diagnose_file(f, budget), workers, show,
+              lambda f, e: DiagnoseResult(f, "error", f"ERROR: {e}"), "checked")
     return results
+
+
+#: The files Diagnose names besides the padded ones: the title, and which results.
+_NAMED_VERDICTS: Tuple[Tuple[str, Any], ...] = (
+    ("Partly padded (some pages hold real 16-bit data: never converted)",
+     lambda r: r.status == "partly"),
+    ("Padded or not judged, and never converted (the conversion refuses them)",
+     lambda r: r.status == "refused"),
+    ("Real 16-bit, but the low byte of every sample is 0 (8-bit data times 256: never converted)",
+     lambda r: r.status == "real" and "lowzero" in r.pages),
+)
+
+
+def _named_verdicts(results: List[DiagnoseResult]) -> List[Tuple[str, List[str]]]:
+    """(title, a line per file) of each kind of _NAMED_VERDICTS that was found."""
+    found = []
+    for title, is_one in _NAMED_VERDICTS:
+        lines = [f"  {r.path} -- {r.detail}" for r in results if is_one(r)]
+        if lines:
+            found.append((title, lines))
+    return found
 
 
 def _ask_line(prompt_text: str, default: str) -> str:
@@ -4248,7 +4331,7 @@ def _usable_temp_dir(path, style: str) -> Optional[Path]:
 
 def _ask_temp_dir() -> Optional[Path]:
     """Diagnose's temp folder, where the padded files it finds are converted before they
-    land (the check itself writes nothing since v3.1.1: _is_real_16bit). ONE question, the
+    land (the check itself writes nothing: _diagnose_file). ONE question, the
     same on both screens (v3.1 phase 6, F3/F4: the Rich screen asked yes/no and then the
     path, the plain one the path under a question that read like yes/no -- so a "y" made a
     folder named y in the current folder). A yes/no word is read as one: no = the system
@@ -4298,7 +4381,7 @@ def run_diagnose_tiffs(cfg: "ConfigManager") -> bool:
     cfg.save_config()
 
     # Until v3.1.1 a second question chose how the check's temp TIFFs were compressed; the
-    # check writes none now (_is_real_16bit), and a preset that still carries the answer
+    # check writes none now (_diagnose_file), and a preset that still carries the answer
     # ("compress_tmp") runs as before, the answer ignored.
     temp_dir = _ask_temp_dir()
 
@@ -4332,12 +4415,21 @@ def run_diagnose_tiffs(cfg: "ConfigManager") -> bool:
     rows = [["Real 16-bit", str(real_count)],
             [("Padded 8-bit (stretched)", "yellow"), str(padded_count)] if padded_count
             else ["Padded 8-bit", "0"]]
+    if "partly" in statuses:
+        rows.append([("Partly padded", "yellow"), str(statuses.count("partly"))])
+    if "refused" in statuses:
+        rows.append([("Padded or not judged, not converted", "yellow"), str(statuses.count("refused"))])
     if other_count > 0:
         rows.append([("Other bit depth", "magenta"), str(other_count)])
     if error_count > 0:
         rows.append([("Errors/Failed", "red"), str(error_count)])
     _table([{"name": "Type", "style": "cyan"}, {"name": "Count", "style": "green"}], rows,
            box=BOX_SIMPLE)
+
+    for title, lines in _named_verdicts(sorted(results, key=lambda r: str(r.path))):
+        _say(f"\n{title}:", "yellow")
+        for line in lines:
+            _say(line)
 
     if DEBUG_TIMING and total_start is not None:
         _say(f"\n[DEBUG] Total time: {time.time() - total_start:.2f}s", "dim")
@@ -4394,50 +4486,60 @@ def _save_diagnose_cache(cache: Dict) -> None:
         _say(f"WARNING: could not save the Diagnose cache {path}: {e}", "yellow")
 
 
-_CACHE_SAVE_EVERY = 25  # results between two cache writes during a Diagnose run
+#: Seconds between two writes of the cache during a Diagnose run. The whole file is written each
+#: time: every 25 results was the largest write of a run once a check took milliseconds (12.9 GB
+#: for 50,000 files).
+_CACHE_SAVE_S = 30.0
+#: The entries of the cache: 2 = every page judged from its samples (audit round 55b). Older ones
+#: judged page 0 with ImageMagick, and are checked again.
+_CACHE_FORMAT = 2
+#: The verdicts worth remembering. Not "refused": what the conversion refuses changes with the
+#: version, and those files are rare.
+_CACHED_STATUSES = ("real", "padded", "partly", "other")
 
 
 def _split_cached(files: List[Path], cache: Dict) -> Tuple[List[DiagnoseResult], List[Path], Dict]:
     """(results already known, files to check, {file: key}). A cached verdict counts only
-    while the file keeps the size and modification time it had when checked."""
+    while the file keeps the size and modification time it had when checked. It spares work and
+    authorises nothing: the conversion proves each file itself."""
     cached, todo, keys = [], [], {}
     for f in files:
         key = _file_key(f)
         keys[f] = key
         hit = cache.get(key[0]) if key else None
-        if (key is not None and isinstance(hit, dict) and hit.get("size") == key[1]
-                and hit.get("mtime_ns") == key[2]
-                and hit.get("status") in ("real", "padded", "other")):
-            cached.append(DiagnoseResult(f, hit["status"] == "real", float(hit.get("rmse") or 0.0),
-                                         str(hit.get("detail") or "")))
+        if (key is not None and isinstance(hit, dict) and hit.get("v") == _CACHE_FORMAT
+                and hit.get("size") == key[1] and hit.get("mtime_ns") == key[2]
+                and hit.get("status") in _CACHED_STATUSES and isinstance(hit.get("pages"), list)):
+            cached.append(DiagnoseResult(f, hit["status"], str(hit.get("detail") or ""),
+                                         tuple(map(str, hit["pages"]))))
         else:
             todo.append(f)
     return cached, todo, keys
 
 
 def _check_with_cache(todo: List[Path], keys: Dict, cache: Dict, workers: int, roots=None,
-                      budget=None, pixels=None) -> List[DiagnoseResult]:
+                      budget=None) -> List[DiagnoseResult]:
     """_diagnose_pool over `todo`, recording each verdict in `cache` and writing the
-    cache every _CACHE_SAVE_EVERY results and once more at the end -- also when the
+    cache every _CACHE_SAVE_S seconds and once more at the end -- also when the
     run is interrupted -- so a stopped run keeps what it already checked."""
-    pending = [0]
+    unsaved, saved_at = False, time.monotonic()
 
     def record(result: DiagnoseResult):
-        status = result.status
+        nonlocal unsaved, saved_at
         key = keys.get(result.path)
-        if key and status != "error":
-            cache[key[0]] = {"size": key[1], "mtime_ns": key[2], "status": status,
-                             "rmse": result.rmse, "detail": result.detail}
-            pending[0] += 1
-            if pending[0] >= _CACHE_SAVE_EVERY:
-                _save_diagnose_cache(cache)
-                pending[0] = 0
+        if key and result.status in _CACHED_STATUSES:
+            cache[key[0]] = {"v": _CACHE_FORMAT, "size": key[1], "mtime_ns": key[2],
+                             "status": result.status, "detail": result.detail,
+                             "pages": list(result.pages)}
+            unsaved = True
+        if unsaved and time.monotonic() - saved_at >= _CACHE_SAVE_S:
+            _save_diagnose_cache(cache)
+            unsaved, saved_at = False, time.monotonic()
 
     try:
-        return _diagnose_pool(todo, workers, on_result=record, roots=roots, budget=budget,
-                              pixels=pixels)
+        return _diagnose_pool(todo, workers, on_result=record, roots=roots, budget=budget)
     finally:
-        if pending[0]:
+        if unsaved:
             _save_diagnose_cache(cache)
 
 
@@ -4445,14 +4547,15 @@ def _diagnose_check(todo: List[Path], keys: Dict, cache: Dict, workers: int,
                     roots) -> List[DiagnoseResult]:
     """The files the cache could not answer, checked: each verdict kept in the cache as it
     comes in (_check_with_cache), or the pool alone with DIAGNOSE_CACHE off. Workflow 7 and
-    a Diagnose preset both check through here. The check writes no file (v3.1.1), so it needs
-    no temp folder; the memory per file is what the compare always held."""
-    budget, pixels = _memory_budget(todo, tw.COMPARE_BYTES_PER_PIXEL, "16-bit check")
+    a Diagnose preset both check through here. The check writes no file, so it needs
+    no temp folder. The sizes of the files are not read first (audit round 55b: exiftool opened
+    every one of them): only the few ImageMagick steps reserve memory, each its own."""
+    avail = _available_memory_bytes()[0] if WORKER_MEMORY_FRACTION > 0 else None
+    budget = _MemoryBudget(int(avail * WORKER_MEMORY_FRACTION)) if avail is not None else None
     _say(f"\nDiagnosing {len(todo)} TIFF file(s) with {workers} workers...", "cyan")
     if DIAGNOSE_CACHE:
-        return _check_with_cache(todo, keys, cache, workers, roots=roots, budget=budget,
-                                 pixels=pixels)
-    return _diagnose_pool(todo, workers, roots=roots, budget=budget, pixels=pixels)
+        return _check_with_cache(todo, keys, cache, workers, roots=roots, budget=budget)
+    return _diagnose_pool(todo, workers, roots=roots, budget=budget)
 
 
 def _run_diagnose_journal(cfg, entry: Dict, title: str, unattended: bool = False,
@@ -4508,9 +4611,10 @@ def _run_diagnose_journal(cfg, entry: Dict, title: str, unattended: bool = False
         # the temp-compression answer of a preset saved before v3.1.1 is ignored
         results += _diagnose_check(todo, keys, cache, workers, roots)
 
-    by_status: Dict[str, List[Tuple[Path, str]]] = {"padded": [], "real": [], "other": [], "error": []}
-    for r in sorted(results, key=lambda r: str(r.path)):
-        by_status[r.status].append((r.path, r.detail))
+    results.sort(key=lambda r: str(r.path))
+    by_status: Dict[str, List[Tuple[Path, str]]] = {
+        status: [(r.path, r.detail) for r in results if r.status == status]
+        for status in ("padded", "partly", "refused", "real", "other", "error")}
 
     lines = [f"{title} -- {time.strftime('%Y-%m-%d %H:%M:%S')}",
              entry.get("label") or "",
@@ -4520,6 +4624,9 @@ def _run_diagnose_journal(cfg, entry: Dict, title: str, unattended: bool = False
              "",
              f"Real 16-bit: {len(by_status['real'])}",
              f"Padded 8-bit: {len(by_status['padded'])}",
+             *([f"Partly padded: {len(by_status['partly'])}"] if by_status["partly"] else []),
+             *([f"Padded or not judged, not converted: {len(by_status['refused'])}"]
+               if by_status["refused"] else []),
              f"Other bit depth: {len(by_status['other'])}",
              f"Errors: {len(by_status['error'])}"]
     if convert and by_status["padded"]:
@@ -4543,6 +4650,8 @@ def _run_diagnose_journal(cfg, entry: Dict, title: str, unattended: bool = False
     if by_status["padded"]:
         lines += ["", "Padded 8-bit (16-bit files holding 8-bit data):"]
         lines += [f"  {f}" for f, _ in by_status["padded"]]
+    for named, files_of_it in _named_verdicts(results):
+        lines += ["", f"{named}:", *files_of_it]
     if by_status["error"]:
         lines += ["", "Could not be checked:"]
         lines += [f"  {f} -- {detail}" for f, detail in by_status["error"]]
@@ -4786,9 +4895,9 @@ def _process_single_padded(tiff_path, staging) -> PaddedResult:
     def res(status, error=None) -> PaddedResult:
         return PaddedResult(name, parent, status, error=error, tmp8=tmp8)
 
-    # _is_real_16bit judges page [0] only, but the conversion below rewrites the WHOLE file.
-    # On a scanner RGB+IR scan whose RGB is padded, that would down-convert an IR channel
-    # that may hold real 16-bit data and was never diagnosed. Refuse those files; a Capture
+    # The conversion below rewrites the WHOLE file, and the verdict that brought it here may be an
+    # old one. On a scanner RGB+IR scan whose RGB is padded, that would down-convert an IR channel
+    # that may hold real 16-bit data. Refuse those files; a Capture
     # One main+thumbnail pair is still converted (the thumbnail is already 8-bit).
     # Fail-closed: an undeterminable page layout is refused too.
     extras_ok = _tiff_extra_pages_are_thumbnails(tiff_path)

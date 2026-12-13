@@ -44,7 +44,7 @@ from tiff_workflow.wizard import (
     build_copy_exif_command,
     _compare_tiff_metadata,
     _compress_padded_files,
-    _is_real_16bit,
+    _diagnose_file,
     _magick_spec,
     _work_timeout,
     _tiff_extra_pages_are_thumbnails,
@@ -302,7 +302,7 @@ class TestCompareTiffMetadata:
 @pytest.mark.skipif(not MAGICK_AVAILABLE, reason="ImageMagick (magick) not on PATH")
 class TestIsReal16Bit:
     def _make_c1_style(self, tmp_path, real_16bit):
-        """TIFF with Capture One structure: main page + reduced thumbnail page."""
+        """TIFF with Capture One structure: main page + reduced thumbnail page, of 8 bits."""
         import subprocess
 
         main8 = tmp_path / "main8.tif"
@@ -316,7 +316,7 @@ class TestIsReal16Bit:
         else:
             subprocess.run(base + ["gradient:red-blue", "-depth", "8", str(main8)], capture_output=True)
             subprocess.run(["magick", str(main8), "-depth", "16", str(main)], capture_output=True)
-        subprocess.run(base + ["gradient:red-blue", "-resize", "16x16", str(thumb)], capture_output=True)
+        subprocess.run(base + ["gradient:red-blue", "-resize", "16x16", "-depth", "8", str(thumb)], capture_output=True)
         subprocess.run(["magick", str(main), str(thumb), str(out)], capture_output=True)
         return out
 
@@ -328,23 +328,18 @@ class TestIsReal16Bit:
         subprocess.run(["magick", "-size", "64x64", "gradient:red-blue", "-depth", "8", str(main8)], capture_output=True)
         subprocess.run(["magick", str(main8), "-depth", "16", str(padded)], capture_output=True)
 
-        is_real, rmse, msg = _is_real_16bit(padded)
-        assert is_real is False
-        assert "padded" in msg
+        assert _diagnose_file(padded).status == "padded"
 
     def test_padded_two_page_capture_one_style_detected(self, tmp_path):
         """Regression: whole-file RMSE on multi-page TIFFs returned garbage (~27%), so a
         padded 8-bit file with a thumbnail page was misclassified as real 16-bit."""
         padded = self._make_c1_style(tmp_path, real_16bit=False)
-        is_real, rmse, msg = _is_real_16bit(padded)
-        assert is_real is False
-        assert "padded" in msg
+        assert _diagnose_file(padded).status == "padded"
 
     def test_real_16bit_two_page_detected(self, tmp_path):
         real = self._make_c1_style(tmp_path, real_16bit=True)
-        is_real, rmse, msg = _is_real_16bit(real)
-        assert is_real is True
-        assert rmse > 0
+        result = _diagnose_file(real)
+        assert (result.status, result.pages) == ("real", ("real", "other"))
 
 
 class TestSaveConfig:
