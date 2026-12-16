@@ -12,6 +12,41 @@ This document tracks critical and significant bug fixes applied to the TIFF Work
 > that way now. Rounds 8-14 shipped after v2.2 and make up **v2.3**. Rounds 15-16 make up **v2.4**,
 > rounds 17-22 **v2.5**.
 
+## v3.4.0-dev24 - Audit round 57: the three minors of round 56's check
+
+Tests: `tests/test_audit_round57.py`.
+
+### MEDIUM - an 8-bit page whose header does not fit its samples was rewritten on ImageMagick's word (m1)
+**Issue:** `tiffraw.sample_scan` called every page that is not 16-bit `other` before its fit check ran. Beside a padded 16-bit page,
+an 8-bit page that said gray with one sample and stored three (BitsPerSample with three values) was converted: ImageMagick goes
+by the header and wrote the first third of the bytes of each strip, the original went to `OLD_PADDED\`, and the line said
+`Compared by ImageMagick alone: page 1 (...)`. One with SamplesPerPixel 1 for RGB, or none, was written whole and then refused
+(`layout_changed`): safe, but not "prove first". As a marked, smaller thumbnail 3.4.0-dev22 and before converted it the same way.
+- **Fix:** `_PageReader.fit_eight` runs the fit check (`prepare`) on an 8-bit unsigned page too. In a file with a 16-bit page,
+  `sample_scan` calls such a page `unfit` (and a strip of it outside the file damage); `_prove_padded` refuses `unfit` at any depth
+  right after the scan, before ImageMagick reads the file. A file of 8 bits is not asked: Diagnose says `8-bit` of it, as before.
+- **Files:** `tiff_workflow/tiffraw.py` (`sample_scan`, `_PageReader.fit_eight`), `wizard.py` (`_prove_padded`)
+
+### MEDIUM - a photo deleted in the instant of the landing lost its 8-bit copy, and the line said "original preserved" (m2)
+**Issue:** where the hard link, the rename into `OLD_PADDED\` (no hard links), the read-only probe or the `OLD_PADDED` folder
+failed because another program had just deleted the photo, the landing deleted the 8-bit file and said `original preserved`:
+the folder was empty. Owner's decision 42 (`_KeptCopy`) keeps that file. A photo deleted while its 8-bit file was checked failed
+a gate, rightly, and its line said `original preserved` as well.
+- **Fix:** `_not_landed_why` asks `_photo_changed` again at each of those failures (also when the file cannot be brought from a
+  named temp folder, and on a failed EXIF/History copy): gone or unreadable, the 8-bit file stays and is named; changed, it goes and
+  the photo stays. `_padded_outcome` takes what to say of the photo: `the photo is not there any more` / `cannot be read now`.
+- **Files:** `tiff_workflow/wizard.py` (`_not_landed_why`, `_land_padded_conversion`, `_finalize_padded`, `_padded_outcome`)
+
+### LOW - a killed run's 8-bit file stayed beside the photos for good (m3)
+**Issue:** the conversion swept only beside the photos it converted. After a kill, the next run converted the photo (its leftover
+was "too recent"), and from then on no run looked beside it: an 8-bit `.tif` with a temp name, which other programs show and
+jxl-photo would encode. Diagnose listed the first one.
+- **Fix:** `_sweep_beside_photos`: a Diagnose preset that converts, also with nothing padded, and the menu's conversion sweep
+  beside every photo Diagnose found in a folder that holds such a file, with `tw.sweep_leftovers`' six conditions as they are.
+  Diagnose names each file it leaves out.
+- **Files:** `tiff_workflow/wizard.py` (`_diagnose_targets`, `_sweep_beside_photos`, `run_diagnose_tiffs`, `_run_diagnose_journal`),
+  `docs/README_convert_tiff_py.md`
+
 ## v3.4.0-dev23 - Audit round 56: the padded conversion proves every page first
 
 Tests: `tests/test_audit_round56.py`; section C21 of `tools/real_photo_battery.py`. (F7 and F8 of the padded design, m6 of

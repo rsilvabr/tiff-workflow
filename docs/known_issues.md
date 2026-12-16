@@ -5,11 +5,11 @@ a file or printed something wrong. For each one: which versions wrote such files
 and what to do. Everything else that was fixed is in [bugs_fixed.md](bugs_fixed.md).
 
 Most of them are tags and metadata that a compressed file lost or gained next to its original.
-Six lost a photo; the last of them, the first entry below, was fixed in 3.4.0-dev21.
+Six lost a photo; the last of them, the second entry below, was fixed in 3.4.0-dev21.
 Others changed pixel values: a signed, 32-bit integer or 16-bit float TIFF rewritten in another sample
 format, a 32- or 64-bit float TIFF rewritten with its samples rounded, a 16-bit TIFF taken for padded
 and rounded to 8 bits, and some rare kinds (CIELab, a planar palette, an alpha at an odd depth, YCbCr at an odd depth, whole-number
-samples of 24 to 31 bits). One, the second entry below, makes a negative of some kinds of gray TIFF: but for
+samples of 24 to 31 bits). One, the third entry below, makes a negative of some kinds of gray TIFF: but for
 two kinds named there, it loses no sample.
 
 ## Find the files a version wrote
@@ -42,6 +42,31 @@ Not found this way: a file rewritten before v2.8.0, and the ZIP that `copy-exif 
 writes (it adds no history entry).
 
 ## The list, newest first
+
+### An 8-bit page whose header does not fit what it holds lost part of it in the padded conversion -- before 3.4.0-dev24
+
+**What:** a page of a TIFF says how many channels it has and of how many bits. A made-up or damaged file can
+say one thing and hold another: a page that says gray, one channel, and holds three (its `BitsPerSample`
+has three values), or one that does not say how many it has. Beside a padded 16-bit page, the wizard's
+padded conversion rewrote such an **8-bit** page through ImageMagick, which goes by what the page says: the
+8-bit file holds the first third of the bytes of that page. Every program that goes by the header shows the
+same picture in both files; what the other bytes held is only in the original.
+
+**Which versions:** 3.4.0-dev23 converted such a file whatever its pages were (`OK`, and `Compared by
+ImageMagick alone: page 1 (the original: it says 1 sample(s) per pixel, and gives the depth of 3)`).
+Before it, the conversion did so only where that page was a thumbnail (marked, and smaller than the photo).
+Since 3.4.0-dev24 it refuses the file before writing anything: `SKIPPED: page 1 does not fit its samples`.
+The original is in `OLD_PADDED\`, and Delete OLD_TIFFs keeps it (its pages are not the copy's). Such files
+are rare: no camera, scanner or editor known here writes one.
+
+**Which files:** the original says it, the converted file does not. This lists the files whose second page
+gives more depths than channels (in `cmd`; for a page after it, write `IFD2`, `IFD3` ... for `IFD1`):
+
+```
+exiftool -r -ext tif -ext tiff -if "$IFD1:BitsPerSample and scalar(split / /, $IFD1:BitsPerSample) != ($IFD1:SamplesPerPixel or 1)" -p "$Directory/$FileName" "D:\Photos"
+```
+
+**What to do:** for each file it lists in an `OLD_PADDED\` folder, keep that original: do not delete it by hand.
 
 ### A gray TIFF with an extra channel, stored one channel after the other, lost its picture -- before 3.4.0-dev21
 

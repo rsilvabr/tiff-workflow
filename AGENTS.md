@@ -49,7 +49,8 @@ starts it.
   (`_page_by_magick` -> `_page_is_padded`: the plain name, one decode, colour and extra samples apart) -- after
   `_unproven_page`, for it reads some kinds wrong. Only `padded` is offered; a file the conversion would refuse is
   `refused`, with the reason (its samples ARE padded: the WRITE is wrong). Damage is an error, never a verdict.
-  `unfit` = the header does not fit the samples (round 56: no SamplesPerPixel, another number of strips or depths):
+  `unfit` = the header does not fit the samples (round 56: no SamplesPerPixel, another number of strips or depths;
+  round 57: an 8-bit page too, in a file with a 16-bit page -- the conversion rewrites it):
   not judged, and NEVER given to ImageMagick, which goes by the same header. A strip table is read only where it has
   as many entries as the page needs, and the tables of all pages together can have the file's bytes (`_Room`). The sizes
   of uncompressed strips are taken as libtiff takes them (`_PageReader.strips`). The verdict and the cache (`"v": 2`,

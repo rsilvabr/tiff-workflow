@@ -356,9 +356,11 @@ What earlier versions changed: [known_issues.md](known_issues.md).
 
 Ctrl+C ends the conversion in a few seconds: a file that is being put in its place is finished, the others stay as they
 were, and their 8-bit files are deleted. If the wizard is killed (the task manager, a power cut), the photo is
-still whole, under its own name or in `OLD_PADDED\`, and an 8-bit file can stay beside it. The next conversion or compress run over that photo removes
-it when it is more than an hour old; Diagnose leaves such files out. In a temp folder that you named they are only
-reported: delete them yourself.
+still whole, under its own name or in `OLD_PADDED\`, and an 8-bit file can stay beside it, named
+`<photo>.tif.<8 hex>_<12 hex>.tif`. Diagnose leaves such files out and names each one. A Diagnose preset saved with the
+conversion (also when it finds nothing padded) and the menu's conversion remove those beside any photo they found, and so
+does a compress run in place over that photo: only when the file is more than an hour old and its photo is there. A Diagnose that only reports leaves them: delete them yourself, or run one that converts. In a temp folder that you
+named they are only reported: delete them yourself.
 
 In a folder whose path has a `%`, the tags go through a temporary container, as in compress: a file whose IPTC was edited
 without updating its `IPTCDigest` (exiftool: "IPTCDigest is not current") is refused there (`FAILED: metadata not

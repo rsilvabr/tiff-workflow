@@ -4221,7 +4221,8 @@ def _is_temp_file_name(name: str) -> bool:
     return ids is not None and not (ids.group(1) + ids.group(2)).isdigit()
 
 
-def _diagnose_targets(roots, scope: str = "", skip_names: str = "") -> List[Path]:
+def _diagnose_targets(roots, scope: str = "", skip_names: str = "",
+                      leftovers: Optional[List[Path]] = None) -> List[Path]:
     """The TIFFs Diagnose checks under `roots`, sorted.
 
     Folders holding this toolkit's own output are skipped below each root (see
@@ -4231,7 +4232,8 @@ def _diagnose_targets(roots, scope: str = "", skip_names: str = "") -> List[Path
     below it -- and everything under a root that already is such a folder. A name in
     the scope is exempt from the tool-output skip: the export marker is one of those
     names, and a scope that names it must be able to enter it. The temporary files of this
-    toolkit are left out, and counted (_is_temp_file_name).
+    toolkit are left out, and named, each of them (_is_temp_file_name); `leftovers`, when given,
+    gets them (_sweep_beside_photos).
     `skip_names` is a ';'-separated list of file-name patterns (`*NXSTUDIO*`),
     case-insensitive.
     """
@@ -4239,7 +4241,7 @@ def _diagnose_targets(roots, scope: str = "", skip_names: str = "") -> List[Path
     skip_dirs = _TOOL_OUTPUT_PARTS - set(want)
     patterns = [p.lower() for p in _split_semicolons(skip_names)]
     found: List[Path] = []
-    leftovers: List[Path] = []
+    temps: List[Path] = []
     roots = list(roots)
     # A photo library on a hard disk takes minutes to walk: report every few seconds.
     _say(f"Searching for TIFFs under {'; '.join(str(r) for r in roots)} ...", "dim")
@@ -4266,14 +4268,41 @@ def _diagnose_targets(roots, scope: str = "", skip_names: str = "") -> List[Path
                 if any(fnmatch.fnmatchcase(low, p) for p in patterns):
                     continue
                 if _is_temp_file_name(name):
-                    leftovers.append(Path(dirpath) / name)
+                    temps.append(Path(dirpath) / name)
                     continue
                 found.append(Path(dirpath) / name)
     _say(f"  Found {len(found)} TIFF(s) in {folders} folder(s) ({time.time() - t0:.0f}s)", "dim")
-    if leftovers:
-        _say(f"  Left out {len(leftovers)} temporary file(s) of this toolkit, of a run at work now or one "
-             f"that was killed: {leftovers[0]}", "dim")
+    if temps:
+        # every one of them (audit round 57, round 56's m3): a .tif that is no photo, which other
+        # programs show, and jxl-photo would encode
+        _say(f"  Left out {len(temps)} temporary file(s) of this toolkit, of a run at work now or one "
+             f"that was killed:", "dim")
+        for path in sorted(temps):
+            _say(f"    {path}", "dim")
+    if leftovers is not None:
+        leftovers.extend(sorted(temps))
     return sorted(found)
+
+
+def _sweep_beside_photos(photos: List[Path], leftovers: List[Path], converted=()) -> None:
+    """What a killed run left beside ANY photo Diagnose found, not only beside those this conversion
+    writes (audit round 57, round 56's m3: once its photo was converted by the next run, nothing
+    swept a killed run's 8-bit file, and it stayed beside the photos for good). The six conditions of
+    tw.sweep_leftovers as they are -- an hour old, the photo there, another run's id, ... --, each
+    photo its own source; only in the folders that hold such a file. Run where the conversion is
+    on, also when nothing is padded. Not the `converted` photos: the conversion sweeps beside them
+    (_sweep_before_conversion)."""
+    def key(p):
+        return os.path.normcase(os.path.abspath(str(p)))
+    folders = {key(p.parent) for p in leftovers}
+    skip = {key(p) for p in converted}
+    pairs = [(str(p), str(p)) for p in photos if key(p.parent) in folders and key(p) not in skip]
+    if not pairs:
+        return
+
+    def log(text, level=""):
+        _say(f"  {text}", "yellow" if level == "WARN" else "dim")
+    tw.report_swept(log, tw.sweep_leftovers(pairs, tw.new_run_id(), False), False)
 
 
 def _fmt_duration(seconds: float) -> str:
@@ -4422,7 +4451,8 @@ def run_diagnose_tiffs(cfg: "ConfigManager") -> bool:
     # Relative to the folder the user chose (see _is_tool_output_path): testing the absolute
     # path meant an ancestor named zip/logs/_export hid every file under it, and pointing
     # the workflow AT such a folder found nothing at all.
-    tiff_files = _diagnose_targets([folder], scope, skip_names)
+    leftovers: List[Path] = []
+    tiff_files = _diagnose_targets([folder], scope, skip_names, leftovers)
 
     if not tiff_files:
         _say("No TIFF files found.", "yellow")
@@ -4493,6 +4523,7 @@ def run_diagnose_tiffs(cfg: "ConfigManager") -> bool:
              f"without adding real data).", "yellow")
         if _ask_yes_no("\nCompress padded files to 8-bit ZIP?", False, "cyan"):
             _say(f"Compressing {len(padded_files)} file(s)...", "cyan")
+            _sweep_beside_photos(tiff_files, leftovers, padded_files)
             _compress_padded_files(padded_files, temp_dir, workers, cfg)
 
     return True
@@ -4630,7 +4661,8 @@ def _run_diagnose_journal(cfg, entry: Dict, title: str, unattended: bool = False
         _say(f"Diagnose root is gone: {'; '.join(str(r) for r in gone)}", "red")
         return 1
 
-    files = _diagnose_targets(roots, d.get("scope") or "", d.get("skip_names") or "")
+    leftovers: List[Path] = []
+    files = _diagnose_targets(roots, d.get("scope") or "", d.get("skip_names") or "", leftovers)
     cache = _load_diagnose_cache() if DIAGNOSE_CACHE else {}
     cached, todo, keys = _split_cached(files, cache)
 
@@ -4683,6 +4715,8 @@ def _run_diagnose_journal(cfg, entry: Dict, title: str, unattended: bool = False
                if by_status["refused"] else []),
              f"Other bit depth: {len(by_status['other'])}",
              f"Errors: {len(by_status['error'])}"]
+    if convert:
+        _sweep_beside_photos(files, leftovers, [f for f, _ in by_status["padded"]])
     if convert and by_status["padded"]:
         padded = [f for f, _ in by_status["padded"]]
         _say(f"\nConverting {len(padded)} padded file(s) to 8-bit ZIP...", "cyan")
@@ -4699,7 +4733,7 @@ def _run_diagnose_journal(cfg, entry: Dict, title: str, unattended: bool = False
         if conv_failed:
             # audit round 28: a failed conversion used to exit 0 and the log never said
             # which file it was.
-            lines += ["", "Conversion FAILED (original kept as it was):"]
+            lines += ["", "Conversion FAILED (no photo replaced; each line says what was kept):"]
             lines += [f"  {f} -- {why}" for f, why in conv_failed]
     if by_status["padded"]:
         lines += ["", "Padded 8-bit (16-bit files holding 8-bit data):"]
@@ -4888,6 +4922,12 @@ def _prove_padded(path: Path) -> Tuple[List[Dict], Optional[Tuple[str, Optional[
         real = [i for i, p in enumerate(scan) if p.verdict in ("real", "lowzero")]
         if real:
             return no("real_16bit", f"{_pages_text(real)} {'hold' if len(real) > 1 else 'holds'}")
+        # at any depth (audit round 57, round 56's m1: an 8-bit page that said gray with one sample
+        # and stored three was written as the first third of its bytes), and before ImageMagick
+        # reads the file at all: it goes by the same header
+        for i, p in enumerate(scan):
+            if p.verdict == "unfit":
+                return no("not_proven", f"page {i} does not fit its samples: {p.why}")
         pages = len(tw.tiffraw.read_structure(str(path)).pages)
     except tw.tiffraw.TiffDamaged as e:
         return no("source_damaged", str(e))
@@ -4912,9 +4952,6 @@ def _prove_padded(path: Path) -> Tuple[List[Dict], Optional[Tuple[str, Optional[
     unproven = _unproven_page(path, layout)
     if unproven:
         return no("samples_not_judged", unproven)
-    for i, p in enumerate(scan):
-        if p.verdict == "unfit":
-            return no("not_proven", f"page {i} does not fit its samples: {p.why}")
     if not any(_is_16bit_page(p) for p in layout):
         return no("not_16bit")      # an old verdict: the file is not what was diagnosed
     by_magick = _tiff_page_count(path)
@@ -5168,6 +5205,17 @@ def _photo_changed(final_dst: Path, seen: Optional[Tuple[int, int]], tmp8: Path)
     return _KeptCopy(f"{what} — its 8-bit copy is kept: {tmp8}")
 
 
+def _not_landed_why(why: str, final_dst: Path, seen: Optional[Tuple[int, int]], copy: Path) -> str:
+    """`why` a landing stopped before the swap, and what that leaves (audit round 57, round 56's m2):
+    the photo is asked again, for the error that stopped it may be that the photo went away (a
+    hard link, a rename or a stat of a file another program deleted). Still the one converted:
+    "original preserved", and the 8-bit file goes; changed: the photo stays as it is, and the 8-bit
+    file goes too; gone or unreadable: a _KeptCopy, and `copy`, the whole 8-bit file, stays where it
+    is -- never "original preserved" of an original that is not there. The caller deletes."""
+    changed = _photo_changed(final_dst, seen, copy)
+    return type(changed)(f"{why} — {changed}") if changed else f"{why} — original preserved"
+
+
 def _land_padded_conversion(tmp8: Path, final_dst: Path, backup_path: Path,
                             seen: Optional[Tuple[int, int]]):
     """Put the verified 8-bit file at `final_dst` and keep the original as `backup_path`.
@@ -5206,7 +5254,8 @@ def _land_padded_conversion(tmp8: Path, final_dst: Path, backup_path: Path,
                 tmp8.unlink(missing_ok=True)
         except Exception as e:
             sibling.unlink(missing_ok=True)
-            return f"could not bring the converted file next to the original ({e}) — original preserved", None
+            return _not_landed_why(f"could not bring the converted file next to the original ({e})",
+                                   final_dst, seen, tmp8), None
     changed = _photo_changed(final_dst, seen, sibling)
     if changed:
         if not isinstance(changed, _KeptCopy):
@@ -5227,8 +5276,11 @@ def _land_padded_conversion(tmp8: Path, final_dst: Path, backup_path: Path,
                 os.chmod(str(final_dst), mode | stat.S_IWRITE)
                 ro_mode = mode
         except OSError as e:
-            sibling.unlink(missing_ok=True)
-            return f"the original is read-only and that cannot be changed ({e}) — original preserved", None
+            why = _not_landed_why(f"the read-only attribute of the original cannot be read or changed ({e})",
+                                  final_dst, seen, sibling)
+            if not isinstance(why, _KeptCopy):
+                _drop_temp(sibling)
+            return why, None
 
     def _read_only_again(p):
         if ro_mode is not None:
@@ -5271,9 +5323,11 @@ def _land_padded_conversion(tmp8: Path, final_dst: Path, backup_path: Path,
     try:
         os.replace(str(final_dst), str(backup_path))
     except OSError as e:
-        sibling.unlink(missing_ok=True)
         _read_only_again(final_dst)
-        return f"backup to OLD_PADDED failed ({e}) — original preserved", None
+        why = _not_landed_why(f"backup to OLD_PADDED failed ({e})", final_dst, seen, sibling)
+        if not isinstance(why, _KeptCopy):
+            _drop_temp(sibling)
+        return why, None
     try:
         # the place is empty now: whatever another program puts there in this moment stays
         tw.move_file_to_empty(str(sibling), str(final_dst))
@@ -5302,9 +5356,11 @@ _PADDED_FAILED_STATUSES = ("magick_not_found", "error", "magick_error", "missing
                            "samples_changed", "temp_path_too_long")
 
 
-def _padded_outcome(status: str, error: Optional[str]) -> Optional[Tuple[str, str]]:
+def _padded_outcome(status: str, error: Optional[str],
+                    kept: str = "original preserved") -> Optional[Tuple[str, str]]:
     """(line, style) for a conversion that replaced nothing; None for "ok" and for a status
-    with no line of its own."""
+    with no line of its own. `kept`: what the line says of the photo (audit round 57: a photo
+    deleted during the gates is not "preserved")."""
     if status == "magick_not_found":
         return "    FAILED: magick not found", "red"
     if status == "error":
@@ -5315,52 +5371,52 @@ def _padded_outcome(status: str, error: Optional[str]) -> Optional[Tuple[str, st
         return "    FAILED: output missing", "red"
     if status == "temp_path_too_long":
         return (f"    FAILED: the path of its temporary file next to it is too long ({error}) -- "
-                "original preserved; name a temp folder with a short path", "red")
+                f"{kept}; name a temp folder with a short path", "red")
     if status == "real_16bit":
-        return (f"    SKIPPED: {error or 'the file holds'} real 16-bit data -- original preserved, "
+        return (f"    SKIPPED: {error or 'the file holds'} real 16-bit data -- {kept}, "
                 "nothing written", "yellow")
     if status == "not_proven":
-        return f"    SKIPPED: {error} -- original preserved, nothing written", "yellow"
+        return f"    SKIPPED: {error} -- {kept}, nothing written", "yellow"
     if status == "page_layout_unreadable":
-        return (f"    FAILED: page layout unreadable{': ' + error if error else ''} -- original "
-                "preserved, nothing written", "red")
+        return (f"    FAILED: page layout unreadable{': ' + error if error else ''} -- {kept}, "
+                "nothing written", "red")
     if status == "proof_failed":
-        return (f"    FAILED: its pages could not be checked ({error}) -- original preserved, nothing "
+        return (f"    FAILED: its pages could not be checked ({error}) -- {kept}, nothing "
                 "written", "red")
     if status == "samples_changed":
         return (f"    FAILED: the 8-bit file does not hold the samples of the original ({error}) -- "
-                "original preserved", "red")
+                f"{kept}", "red")
     if status == "second_compare_failed":
         return (f"    FAILED: the 8-bit file could not be compared with the original ({error}) -- "
-                "original preserved", "red")
+                f"{kept}", "red")
     if status == "float_refused":
         return ("    SKIPPED: floating-point samples -- the pixel compare cannot prove them; "
-                "original preserved", "yellow")
+                f"{kept}", "yellow")
     if status == "source_damaged":
-        return (f"    FAILED: source damaged ({error}) -- original preserved, nothing written",
+        return (f"    FAILED: source damaged ({error}) -- {kept}, nothing written",
                 "red")
     if status == "subfile_restore_failed":
         # audit round 16: the page markers could not be
         # restored, so the rewrite's metadata is not trustworthy -- degraded, not OK.
-        return "    WARN: could not restore per-page SubfileType markers -- original preserved", "yellow"
+        return f"    WARN: could not restore per-page SubfileType markers -- {kept}", "yellow"
     if status == "samples_not_judged" and isinstance(error, tw.WrittenWrong):
-        return f"    SKIPPED: {error} -- original preserved", "yellow"
+        return f"    SKIPPED: {error} -- {kept}", "yellow"
     if status == "samples_not_judged":
         return (f"    SKIPPED: {error}, and the pixel compare cannot prove that 8 bits would "
-                "hold them -- original preserved", "yellow")
+                f"hold them -- {kept}", "yellow")
     if status == "not_16bit":
-        return ("    SKIPPED: no page holds 16-bit samples, nothing to convert -- original "
-                "preserved", "yellow")
+        return (f"    SKIPPED: no page holds 16-bit samples, nothing to convert -- {kept}",
+                "yellow")
     if status == "pixel_mismatch":
         return (f"    SKIPPED: the 8-bit version is not pixel-identical ({error or 'this file'}) -- "
-                "original preserved", "yellow")
+                f"{kept}", "yellow")
     # audit round 39: the metadata gate (compress's ERROR (metadata not carried ...)) and the
     # tags nothing can carry (compress's SKIP (private tags ... would be lost))
     if status == "metadata_not_carried":
-        return f"    FAILED: metadata not carried: {error} -- original preserved", "red"
+        return f"    FAILED: metadata not carried: {error} -- {kept}", "red"
     if status == "tags_not_carried":
-        return (f"    SKIPPED: tags {error} cannot be carried to the 8-bit file -- original "
-                "preserved", "yellow")
+        return (f"    SKIPPED: tags {error} cannot be carried to the 8-bit file -- {kept}",
+                "yellow")
     if status in ("integrity_error", "dimension_mismatch",
                   "dimension_unreadable", "page_count_mismatch",
                   "pixel_compare_failed", "layout_unreadable", "layout_changed"):
@@ -5407,7 +5463,12 @@ def _finalize_padded(n: int, total: int, result: PaddedResult, failed: list) -> 
     _say(f"  [{n}/{total}] {parent.name}{os.sep}{name}")
 
     if status != "ok":
-        line = _padded_outcome(status, error_msg)
+        # a photo deleted while it was checked fails a gate, and its line said "original preserved"
+        # (audit round 57, round 56's m2)
+        there = tw.presence(str(final_dst))
+        line = _padded_outcome(status, error_msg, "original preserved" if there == "file" else
+                               "the photo cannot be read now" if there == "unknown" else
+                               "the photo is not there any more")
         if line:
             _say(*line)
         if result.left:
@@ -5419,8 +5480,9 @@ def _finalize_padded(n: int, total: int, result: PaddedResult, failed: list) -> 
         return not_landed("the conversion did not report its 8-bit file")
     if not exif_ok:
         # Do NOT overwrite original if EXIF was lost
-        _say("    FAILED: EXIF copy or History entry failed — original preserved", "red")
-        return not_landed("EXIF copy or History entry failed")
+        why = _not_landed_why("EXIF copy or History entry failed", final_dst, result.seen, tmp8)
+        _say(f"    FAILED: {why}", "red")
+        return not_landed(why, drop=not isinstance(why, _KeptCopy))
 
     if size_zip < size_orig:
         # before the line that says OK, and before the folder is made
@@ -5463,8 +5525,9 @@ def _finalize_padded(n: int, total: int, result: PaddedResult, failed: list) -> 
                 v += 1
             backup_path = backup_dir / f"{final_dst.stem}_v{v}{final_dst.suffix}"
     except Exception as e:
-        _say(f"    FAILED: backup to OLD_PADDED failed ({e}) — original preserved", "red")
-        return not_landed(f"backup to OLD_PADDED failed ({e})")
+        why = _not_landed_why(f"backup to OLD_PADDED failed ({e})", final_dst, result.seen, tmp8)
+        _say(f"    FAILED: {why}", "red")
+        return not_landed(why, drop=not isinstance(why, _KeptCopy))
     err, note = _land_padded_conversion(tmp8, final_dst, backup_path, result.seen)
     if err:
         _say(f"    FAILED: {err}", "red")

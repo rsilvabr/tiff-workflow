@@ -10,6 +10,16 @@ the [GitHub Releases page](https://github.com/rsilvabr/tiff-workflow/releases).
 
 ---
 
+## v3.4.0-dev24
+
+Development version, not published (tag only). Audit round 57: the three minors of round 56's check.
+
+- **An 8-bit page whose header does not fit what it holds is never converted.** A page that says gray with one channel and holds three, or does not say how many channels it has, beside a padded 16-bit page: 3.4.0-dev23 converted the file and kept a third of that page (the original is in `OLD_PADDED\`; [known_issues.md](known_issues.md)). `SKIPPED: page 1 does not fit its samples: ... -- original preserved, nothing written`
+- **A photo deleted by another program in the instant it was being replaced keeps its 8-bit copy**, which is named: `... — the photo is not there any more — its 8-bit copy is kept: ...`. It was deleted too, and the line said "original preserved". A photo deleted while it was checked is no longer said to be "preserved" either
+- **The 8-bit file a killed run left beside a photo is removed by the next Diagnose that converts**, an hour after the kill, whether or not that photo is converted again; and by the menu's conversion. Until now it stayed for good once its photo had been converted. Diagnose names every such file it leaves out
+
+---
+
 ## v3.4.0-dev23
 
 Development version, not published (tag only). Audit round 56: the padded conversion proves every page first.

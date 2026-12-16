@@ -535,7 +535,8 @@ class PageSamples(NamedTuple):
                padded or real. Never take it for padded
     unread     stored in a way this module does not read; `why` names it
     unfit      what the page says of itself does not fit its samples (`why`): a reader that goes by
-               it sees a part of them, so nobody's answer is worth anything, ImageMagick's neither"""
+               it sees a part of them, so nobody's answer is worth anything, ImageMagick's neither.
+               Also an 8-bit page, in a file with a 16-bit page (audit round 57)"""
     verdict: str
     width: int
     height: int
@@ -573,7 +574,7 @@ def sample_scan(path, stop=None):
 
     Raises TiffDamaged when a strip it needs does not inflate, has another size than its page says
     (_PageReader.strips has what libtiff forgives), or when any strip or tile of a 16-bit page lies
-    outside the file: never a verdict. A page that was proven real before such a strip is real.
+    outside the file -- or of an 8-bit page, in a file with a 16-bit page: never a verdict. A page that was proven real before such a strip is real.
     TiffRawError as page_numbers does. Neither the memory nor the work follows what the file claims:
     a strip table is read only where it has as many entries as the page needs, streamed, and tables
     or strips that share their bytes, which could claim any size, are `unread`.
@@ -585,6 +586,7 @@ def sample_scan(path, stop=None):
             f.seek(0, os.SEEK_END)
             file_size = f.tell()
             room = _Room(file_size)
+            eights = []
             for bo, big, entries in _page_entries(f, file_size, _SCAN_TAGS):
                 page = _PageReader(f, bo, big, entries, file_size, len(pages), room, stop)
                 page.going_on()
@@ -596,7 +598,16 @@ def sample_scan(path, stop=None):
                     verdict, why = "unfit", str(e)
                 except TiffRawError as e:
                     verdict, why = "unread", str(e)
+                if page.misfit or page.damage is not None:
+                    eights.append((len(pages), page))
                 pages.append(PageSamples(verdict, page.width, page.height, why))
+            # an 8-bit page counts where the file has a 16-bit page, which the conversion rewrites
+            # with it (audit round 57): of a file of 8 bits nothing is asked
+            if any(p.verdict != "other" for p in pages):
+                for i, page in eights:
+                    if page.damage is not None:
+                        raise page.damage
+                    pages[i] = pages[i]._replace(verdict="unfit", why=page.misfit)
             return pages
     except OSError as e:
         raise TiffRawError(f"cannot read {path}: {e}") from e
@@ -615,11 +626,13 @@ class _Room:
 
 class _PageReader:
     """One page for sample_scan."""
+    damage: Optional[TiffDamaged]
 
     def __init__(self, f, bo, big, entries, file_size, idx, room, stop=None):
         self.f, self.bo, self.big, self.file_size, self.idx = f, bo, big, file_size, idx
         self.entries, self.room, self.stop = entries, room, stop
         self.width = self.height = 0
+        self.misfit, self.damage = "", None     # of an 8-bit page: fit_eight()
 
     def going_on(self):
         if self.stop is not None and self.stop():
@@ -779,6 +792,8 @@ class _PageReader:
         self.width, self.height = self.one(256, 0), self.one(257, 0)
         bits, formats = set(self.values(258, 1)), set(self.values(339, 1))
         if 16 not in bits or 1 not in formats:
+            if bits == {8} and formats == {1}:
+                self.fit_eight()
             return "other", f"{max(bits)}-bit" + (
                 _FORMAT_WORDS.get(max(formats), " undefined-format") if 1 not in formats else "")
         if len(bits) > 1 or len(formats) > 1:
@@ -794,6 +809,21 @@ class _PageReader:
         if test.padded:
             return ("candidate", "the predictor") if test.differences else ("padded", "")
         return "lowzero", ""
+
+    def fit_eight(self):
+        """The fit check of an 8-bit page (audit round 57, round 56's m1): the padded conversion rewrites
+        it too, through ImageMagick, which goes by the header -- a page that says gray with one sample
+        and stores three came out as the first third of its bytes. What it finds is kept here, for
+        sample_scan to say when the file has a 16-bit page: `unfit` (why), or damage. Nothing else of
+        the page is judged; a page this module does not read stays `other`."""
+        try:
+            self.prepare(8)
+        except _Unfit as e:
+            self.misfit = str(e)
+        except TiffDamaged as e:
+            self.damage = e
+        except TiffRawError:
+            pass
 
     def bands(self, rows):
         """The picture from its top down, `rows` rows at a time, for compare_samples: [the 8-bit values
