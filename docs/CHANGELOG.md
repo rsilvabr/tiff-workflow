@@ -10,11 +10,22 @@ the [GitHub Releases page](https://github.com/rsilvabr/tiff-workflow/releases).
 
 ---
 
+## v3.4.0-dev26
+
+Development version, not published (tag only). Audit round 59: the three minors of round 58's check.
+
+- **A TIFF whose rows hide inside an LZW or PackBits strip is found now.** The toolkit decodes those strips itself (Deflate too), so a strip that holds more rows than its page says is seen. `compress` in mode 8 and `copy-exif --compress-zip` in place, which leave no copy of the original, refuse such a file (`SKIP (not rewritten - page 0 does not fit its samples (a strip holds 4096 bytes once decoded (LZW), and its rows 2048) ...)`); so does the padded conversion. Delete OLD_TIFFs and Restore decode every backup before it can go, and keep such a one (`WRONG_COPY`): 3.4.0-dev25 deleted it. Modes 0-7 and 9 still write the copy, as before: they keep the original, and decoding LZW costs a few seconds a file. Not judged, by any version: what lies in the padding of a tile, a JPEG strip, the LZW of before 1991 ([known_issues.md](known_issues.md))
+- **The padded conversion's second reader reads LZW and PackBits originals too**: the line `Compared by ImageMagick alone` is gone for them
+- **Three kinds of TIFF that every program reads whole are no longer refused**: RGB that gives four depths for three channels, strips padded to 4 KiB with zeros, a table of strips with one more entry that repeats the last. Such a file with more channels or rows than it says still is
+- The report of a Diagnose preset that converts no longer says "set aside by an earlier run" of the file it set aside a line before
+
+---
+
 ## v3.4.0-dev25
 
 Development version, not published (tag only). Audit round 58: the four minors of round 57's check.
 
-- **A TIFF whose header does not fit what it holds is never rewritten**, at any depth: `compress` in every mode says `SKIP (not rewritten - page 0 does not fit its samples (...): ImageMagick reads only what its header says)`, `copy-exif --compress-zip` writes the EXIF and no ZIP (`OK+SKIP-ZIP`), and Delete OLD_TIFFs keeps the backup of such a file that an earlier version compressed (`WRONG_COPY`). Example: one strip holds 64 rows where the page says 32; the copy held the 32 the header names, and once the backup was deleted the others were lost ([known_issues.md](known_issues.md)). No real photo known here is such a file: 18,206 TIFFs read, none
+- **A TIFF whose header does not fit what it holds is never rewritten**, at any depth, where its strips are stored uncompressed (the rows inside an LZW or PackBits strip: 3.4.0-dev26): `compress` in every mode says `SKIP (not rewritten - page 0 does not fit its samples (...): ImageMagick reads only what its header says)`, `copy-exif --compress-zip` writes the EXIF and no ZIP (`OK+SKIP-ZIP`), and Delete OLD_TIFFs keeps the backup of such a file that an earlier version compressed (`WRONG_COPY`). Example: one strip holds 64 rows where the page says 32; the copy held the 32 the header names, and once the backup was deleted the others were lost ([known_issues.md](known_issues.md)). No real photo known here is such a file: 18,206 TIFFs read, none
 - **The padded conversion keeps the 8-bit copy of a photo deleted in the instant its ZIP came out larger than the photo**, and names it. It was deleted too, under an `OK` line
 - **A Diagnose preset's report lists what the sweep removed or set aside beside the photos** (`WARNING: Set aside ...` for a file another exiftool left, which may be a photo's only whole copy). It was on the screen only. The line says `next to the photos Diagnose found`
 - known_issues.md: the filter for the conversion of 3.4.0-dev23 says how to look at the first page (`IFD0`)

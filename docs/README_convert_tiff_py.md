@@ -341,8 +341,10 @@ When padded files are found, the workflow offers to rewrite them as 8-bit ZIP. W
    may change (`MaxSampleValue` 65535 becomes 255). The samples are compared twice, on every page and in every
    channel, the colour under fully transparent pixels too: by ImageMagick, and by the wizard itself, which reads both files without it
    (since 3.4.0-dev23: ImageMagick writes the file, and what it reads wrong it reads wrong on both sides). The
-   wizard cannot read pages stored as LZW, PackBits, JPEG or tiles, and palette, Lab and YCbCr pages; for these
-   ImageMagick is the only one: `Compared by ImageMagick alone: page 0 (the original: compression 5)`.
+   wizard reads originals stored as LZW and PackBits too (since 3.4.0-dev26), but not JPEG or tiles, nor palette, Lab
+   and YCbCr pages; for these ImageMagick is the only one: `Compared by ImageMagick alone: page 0 (the original: tiles)`.
+   Before it writes, the conversion also decodes every LZW, PackBits and Deflate strip of the file to see that none holds
+   more rows than its page says (since 3.4.0-dev26).
 4. **Then it takes the photo's place**, by one rename; the original is in `OLD_PADDED\` before that (a second name of the
    same file: nothing is copied). A photo that was changed, moved or deleted while it was converted is left alone:
    `FAILED: the photo was changed while it was converted ...`. If it is gone, its 8-bit copy is kept and named.

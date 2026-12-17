@@ -12,6 +12,46 @@ This document tracks critical and significant bug fixes applied to the TIFF Work
 > that way now. Rounds 8-14 shipped after v2.2 and make up **v2.3**. Rounds 15-16 make up **v2.4**,
 > rounds 17-22 **v2.5**.
 
+## v3.4.0-dev26 - Audit round 59: the three minors of round 58's check
+
+Tests: `tests/test_audit_round59.py`.
+
+### MEDIUM - rows hidden in an LZW or PackBits strip were still rewritten, and Delete OLD_TIFFs let the backup go (m1)
+**Issue:** round 58's `page_fits` measured the size of uncompressed strips only. One LZW or PackBits strip of 64 rows on a page that
+says 32: `compress` wrote `OK (LZW -> ZIP)`, the copy holding 32 rows, in every mode; Delete OLD_TIFFs said `[OK]` and deleted the
+backup. CHANGELOG, known_issues and the compress README said "never rewritten, at any depth". Every version.
+- **Fix:** `tiffraw` decodes LZW (libtiff's: codes of 9 to 12 bits, the early change, a Clear anywhere, no End needed; the codes cut
+  out by lanes of one long integer, the table grown by `list.extend` over a lazy map) and PackBits, of the standard library, and
+  `page_fits(decode=True)` measures what every Deflate, LZW and PackBits strip and tile decodes to, by the rule of uncompressed strips
+  (`_PageReader.hides`); uncompressed tiles are measured in every case. LZW goes at about 10 MiB of stored bytes a second in Python
+  (measured on four real scans of 14 to 92 MiB, 22 MiB of memory), with the interpreter held: `tw.written_wrong(decode=)` decodes where the original does not outlive the run (compress mode 8,
+  `copy-exif --compress-zip` in place, the padded conversion) and before Delete OLD_TIFFs or Restore lets a backup go; modes 0-7 and
+  9 keep the original and the cheap check. Not judged: a tile's padding (ImageMagick itself leaves the rows of the tile before there),
+  JPEG, the old-style LZW. The second witness of the padded conversion (`compare_samples`) reads LZW and PackBits originals with the
+  same decoders, each strip as libtiff reads it: WinPhoto left 5 and 6 bytes more in two of 3,859 strips of a real scan, which the
+  rule of page_fits calls no samples (read as Deflate is, the file was damaged). Measured against imagecodecs on random strips and every LZW strip of the fixtures; over 18,206 TIFFs of the owner's
+  library no answer changed.
+- **Files:** `tiff_workflow/tiffraw.py` (`_lzw_*`, `_packbits_*`, `_decoded*`, `page_fits`, `_PageReader.fit`, `stored`, `pieces`,
+  `hides`, `zero_past`, `prepare`, `samples_of`, `compare_samples`), `common.py` (`written_wrong`), `compress_tiff_zip.py`
+  (`_decodes`), `copy_exif_to_tiff.py` (`_zip_staged`)
+
+### LOW - three kinds of whole files were called unfit (m2)
+**Issue:** `prepare` called unfit an RGB page that gives four BitsPerSample values for three samples, strips padded to 4 KiB (when the
+row divides 4096), and a table of strips with a 5th entry for 4 strips: libtiff reads each whole. A refusal, never a loss.
+- **Fix:** a longer BitsPerSample is read as libtiff reads it (the first values), and its strips must then hold that many samples:
+  measured where the bytes are (uncompressed here, the others decoded), not measured it is unfit as before; an excess of bytes that
+  are all 0 is padding (`zero_past`); entries past the strips a page has are nothing where they have no bytes or repeat one of its
+  strips (`extra_strips`). Their counterparts that hide samples are still unfit.
+- **Files:** `tiff_workflow/tiffraw.py` (`prepare`, `extra_strips`, `strips`, `fit`)
+
+### LOW - the preset's report called a file this run set aside "set aside by an earlier run" (m3)
+**Issue:** the sweep beside the photos set a file aside, and the conversion's sweep, a moment later in the same run, counted it among
+the `.leftover` files of earlier runs.
+- **Fix:** the two sweeps of a conversion are one run (`sweep_id`), and `tw.sweep_leftovers` does not count a `.leftover` that carries
+  its own run's id.
+- **Files:** `tiff_workflow/common.py` (`sweep_leftovers`), `wizard.py` (`_sweep_beside_photos`, `_sweep_before_conversion`,
+  `_compress_padded_files`, `run_diagnose_tiffs`, `_run_diagnose_journal`)
+
 ## v3.4.0-dev25 - Audit round 58: the four minors of round 57's check
 
 Tests: `tests/test_audit_round58.py`.

@@ -18,10 +18,13 @@ tifffile reads the same files in the tests (tests/test_tiffraw.py); it is never 
 here: the backends run on the standard library, Python 3.9.
 """
 
+import operator
 import os
 import struct
+import sys
 import zlib
-from itertools import zip_longest
+from array import array
+from itertools import islice, zip_longest
 from typing import NamedTuple, Optional
 
 #: Values larger than this are not loaded: the tag keeps its offset and size.
@@ -523,6 +526,299 @@ def _inflated(f, at, count, chunk, idx):
         raise TiffDamaged(f"page {idx}: a strip's Deflate stream has no end")
 
 
+# --- LZW and PackBits (audit round 59) -------------------------------------------------------------
+#
+# A strip or tile can hold more rows than its page says inside its compression. A reader that goes by
+# the header -- libtiff, so ImageMagick -- decodes what the page says and stops there, and a copy it
+# writes holds that part alone (round 58's m1). These read such a strip to its end, as libtiff would
+# without a limit. Pure Python: LZW goes at a few MiB of stored bytes a second (round 59's report), so
+# page_fits decodes only where it is asked to.
+
+COMPRESSION_LZW, COMPRESSION_PACKBITS = 5, 32773
+#: How the samples of a page are stored, by Compression, for what this module decodes.
+_CODECS = {1: "none", 8: "deflate", 32946: "deflate", COMPRESSION_LZW: "lzw",
+           COMPRESSION_PACKBITS: "packbits"}
+_CODEC_NAMES = {"deflate": "Deflate", "lzw": "LZW", "packbits": "PackBits"}
+#: The codes of one LZW table after its first (a byte): (bits, how many). libtiff widens the code one
+#: entry before the table needs it (TIFF 6.0's "early change") and refuses a code once the table has
+#: its 4,096 entries: the last run here is one code more than a table takes.
+_LZW_RUNS = ((9, 253), (10, 512), (11, 1024), (12, 2048), (12, 2))
+_LZW_ENTRIES = 4096 - 258
+_LZW_CLEAR, _LZW_END = 256, 257
+#: Codes of w bits start at the same place in a byte every PERIOD codes.
+_LZW_PERIOD = {9: 8, 10: 4, 11: 8, 12: 2}
+_LZW_LENGTHS = [1] * 256 + [0, 0]
+_LZW_ROOTS = [bytes((i,)) for i in range(256)] + [b"", b""]
+_PLUS_ONE = (1).__add__
+_LITTLE_HOST = sys.byteorder == "little"
+_lzw_lanes: dict = {}
+
+
+def _extends_as_it_goes():
+    """True where list.extend appends each value before it takes the next (CPython does): an LZW table
+    is built so, each entry from one made before it -- several times faster than a loop. Asked once."""
+    table = [1]
+    try:
+        table.extend(map(table.__getitem__, range(3)))
+    except IndexError:
+        return False
+    return table == [1, 1, 1, 1]
+
+
+_EXTENDS_AS_IT_GOES = _extends_as_it_goes()
+
+
+def _grow(table, values):
+    """table.extend(values), where `values` reads entries this same call makes."""
+    if _EXTENDS_AS_IT_GOES:
+        table.extend(values)
+    else:
+        append = table.append
+        for value in values:
+            append(value)
+
+
+def _lzw_unpack(buf, at, w, n):
+    """The `n` codes of `w` bits from bit `at` of `buf` (most significant bit first), as big-endian
+    16-bit numbers. The codes that start at the same place in a byte are cut out together, from the
+    bytes they span, in the lanes of one long integer: no Python step per code."""
+    start, end = at >> 3, (at + n * w + 7) >> 3
+    chunk = buf[start:end]
+    shift = at & 7
+    if shift:
+        size = len(chunk)
+        chunk = ((int.from_bytes(chunk, "big") << shift) & ((1 << size * 8) - 1)).to_bytes(size, "big")
+    chunk += b"\0\0\0"
+    period = _LZW_PERIOD[w]
+    group = period * w // 8
+    out = bytearray(2 * n)
+    for k in range(min(period, n)):
+        b, s = k * w >> 3, k * w & 7
+        count = (n - k + period - 1) // period
+        lanes = bytearray(4 * count)
+        lanes[1::4] = chunk[b::group][:count]
+        lanes[2::4] = chunk[b + 1::group][:count]
+        if s + w > 16:
+            lanes[3::4] = chunk[b + 2::group][:count]
+        mask = _lzw_lanes.get((count, w))
+        if mask is None:
+            if len(_lzw_lanes) > 256:
+                _lzw_lanes.clear()
+            mask = _lzw_lanes[count, w] = int.from_bytes(((1 << w) - 1).to_bytes(4, "big") * count, "big")
+        x = ((int.from_bytes(lanes, "big") >> (24 - w - s)) & mask).to_bytes(4 * count, "big")
+        out[2 * k::2 * period] = x[2::4]
+        out[2 * k + 1::2 * period] = x[3::4]
+    return out
+
+
+def _even_find(data, pattern):
+    """The first even index of `pattern` in `data` (a code of two bytes), or -1."""
+    i = data.find(pattern)
+    while i > 0 and i & 1:
+        i = data.find(pattern, i + 1)
+    return i
+
+
+class _LzwCodes:
+    """The codes of one LZW strip, `n` of `w` bits at a time, from the chunks of its bytes."""
+
+    def __init__(self, chunks, idx):
+        self.chunks, self.idx = iter(chunks), idx
+        self.buf, self.at, self.ended = b"", 0, False
+        self.start = self.w = 0
+        self.fill(2)
+        if len(self.buf) >= 2 and self.buf[0] == 0 and self.buf[1] & 1:
+            # libtiff's LZW of before 1991 (bits the other way round): not read here
+            raise TiffRawError(f"page {idx}: a strip of the old-style LZW")
+
+    def fill(self, need):
+        while need > len(self.buf) and not self.ended:
+            more = next(self.chunks, b"")
+            if not more:
+                self.ended = True
+                break
+            skip = self.at >> 3
+            self.buf = self.buf[skip:] + more
+            self.at -= skip * 8
+            need -= skip
+
+    def take(self, w, n):
+        """([up to `n` codes: fewer where the strip ends], the index of the first Clear or End among them,
+        or -1). The next take starts after them, or after a code given back()."""
+        self.fill((self.at + n * w + 7) >> 3)
+        n = min(n, (len(self.buf) * 8 - self.at) // w)
+        if n <= 0:
+            return [], -1
+        out = _lzw_unpack(self.buf, self.at, w, n)
+        self.start, self.w = self.at, w
+        self.at += n * w
+        found = [i for i in (_even_find(out, b"\x01\x00"), _even_find(out, b"\x01\x01")) if i >= 0]
+        codes = array("H")
+        codes.frombytes(out)
+        if _LITTLE_HOST:
+            codes.byteswap()
+        return codes.tolist(), min(found) // 2 if found else -1
+
+    def back(self, i):
+        """The next take starts after the code `i` of the last one."""
+        self.at = self.start + (i + 1) * self.w
+
+
+def _lzw_steps(chunks, idx):
+    """An LZW strip as libtiff's decoder reads it: (first, prevs, codes) for each run of codes. A new
+    table starts with `first` (prevs and codes None); then its entry 258 + k is made of the entry of
+    prevs[k] and the first byte of codes[k]'s. Ends at the End code, or where the bytes end, which
+    libtiff takes for one. TiffDamaged where libtiff refuses: a strip that does not start with a
+    Clear, a table that starts with no byte, or with more than 4,096 entries (and, for the callers, a
+    code not in the table yet)."""
+    codes = _LzwCodes(chunks, idx)
+    cleared = False
+    while True:
+        got, _special = codes.take(9, 1)
+        if not got or got[0] == _LZW_END:
+            return
+        prev = got[0]
+        if prev == _LZW_CLEAR:
+            cleared = True
+            continue
+        if not cleared:
+            raise TiffDamaged(f"page {idx}: an LZW strip that does not start with a Clear")
+        if prev > 255:
+            raise TiffDamaged(f"page {idx}: an LZW table starts with the code {prev}")
+        yield prev, None, None
+        made = 0
+        for w, n in _LZW_RUNS:
+            body, special = codes.take(w, n)
+            got_all = len(body)
+            code = None
+            if special >= 0:
+                code = body[special]
+                codes.back(special)
+                del body[special:]
+            if body:
+                made += len(body)
+                if made > _LZW_ENTRIES:
+                    raise TiffDamaged(f"page {idx}: an LZW table has more than 4,096 entries")
+                prevs = [prev]
+                prevs += body
+                prev = prevs.pop()
+                yield None, prevs, body
+            if code == _LZW_END or (code is None and got_all < n):
+                return
+            if code == _LZW_CLEAR:
+                break
+
+
+def _lzw_length(chunks, idx):
+    """The bytes an LZW strip decodes to, counted without building them: the length of each entry of
+    the table is the length of the one it is made from, and one."""
+    total, lengths, last, made = 0, None, 0, 0
+    try:
+        for first, prevs, codes in _lzw_steps(chunks, idx):
+            if first is not None:
+                if lengths is not None:
+                    total += sum(lengths, -256) - made + lengths[last]
+                lengths, last, made = _LZW_LENGTHS[:], first, 0
+                continue
+            _grow(lengths, map(_PLUS_ONE, map(lengths.__getitem__, prevs)))
+            last, made = codes[-1], made + len(codes)
+        if lengths is not None:
+            # the codes but the last are each an entry's length less one; the last one's own
+            total += sum(lengths, -256) - made + lengths[last]
+    except IndexError:
+        raise TiffDamaged(f"page {idx}: an LZW code that is not in its table yet") from None
+    return total
+
+
+def _lzw_bytes(chunks, idx):
+    """The bytes of an LZW strip, a run of codes at a time."""
+    table = firsts = []
+    try:
+        for first, prevs, codes in _lzw_steps(chunks, idx):
+            if first is not None:
+                table, firsts = _LZW_ROOTS[:], _LZW_ROOTS[:]
+                yield table[first]
+                continue
+            # the first byte of an entry is the first byte of the one it is made from; a code may be
+            # the entry made at its own step, and its first byte is then known before the entry
+            _grow(firsts, map(firsts.__getitem__, prevs))
+            _grow(table, map(operator.add, map(table.__getitem__, prevs), map(firsts.__getitem__, codes)))
+            yield b"".join(map(table.__getitem__, codes))
+    except IndexError:
+        raise TiffDamaged(f"page {idx}: an LZW code that is not in its table yet") from None
+
+
+def _packbits_runs(chunks):
+    """(the runs of a PackBits strip: (byte string, times) each) per chunk of its bytes, as libtiff
+    reads them: a literal of n + 1 bytes after n < 128, one byte 257 - n times after n > 128, nothing
+    after 128. A run cut short by the end of the strip is left out, as libtiff leaves it."""
+    rest = b""
+    for data in chunks:
+        data = rest + data
+        runs, i, n = [], 0, len(data)
+        while i < n:
+            h = data[i]
+            if h < 128:
+                if i + h + 2 > n:
+                    break
+                runs.append((data[i + 1:i + h + 2], 1))
+                i += h + 2
+            elif h > 128:
+                if i + 2 > n:
+                    break
+                runs.append((data[i + 1:i + 2], 257 - h))
+                i += 2
+            else:
+                i += 1
+        rest = data[i:]
+        yield runs
+
+
+def _packbits_length(chunks, _idx):
+    return sum(len(data) * times for runs in _packbits_runs(chunks) for data, times in runs)
+
+
+def _packbits_bytes(chunks, _idx):
+    for runs in _packbits_runs(chunks):
+        yield b"".join(data * times for data, times in runs)
+
+
+class _Turned:
+    """A file read with the bits of each byte the other way round (FillOrder 2): libtiff turns them
+    before it decodes a strip."""
+
+    def __init__(self, f):
+        self.f = f
+
+    def seek(self, at):
+        self.f.seek(at)
+
+    def read(self, n):
+        return self.f.read(n).translate(_TURNED_BITS)
+
+
+#: Bytes read at a time for a strip that is only measured.
+_MEASURE_BLOCK = 1 << 20
+
+
+def _decoded_length(codec, f, at, count, idx):
+    """The bytes the strip (or tile) at `at` decodes to, whole."""
+    if codec == "deflate":
+        return _inflated_size(f, at, count, _MEASURE_BLOCK, idx)
+    raw = _stored(f, at, count, _MEASURE_BLOCK, idx)
+    return (_lzw_length if codec == "lzw" else _packbits_length)(raw, idx)
+
+
+def _decoded(codec, f, at, count, chunk, idx):
+    """The bytes of a strip (or tile), decoded, a part at a time."""
+    if codec == "deflate":
+        return _inflated(f, at, count, chunk, idx)
+    raw = _stored(f, at, count, chunk, idx)
+    if codec == "none":
+        return raw
+    return (_lzw_bytes if codec == "lzw" else _packbits_bytes)(raw, idx)
+
+
 # --- the samples of 16-bit pages (audit round 55b) ----------------------------------------------
 
 class PageSamples(NamedTuple):
@@ -615,7 +911,7 @@ def sample_scan(path, stop=None):
         raise TiffRawError(f"cannot parse {path}: {e}") from e
 
 
-def page_fits(path, pages=None):
+def page_fits(path, pages=None, decode=True):
     """[(page number, why)] of every page of the main chain whose header does not fit its samples, at
     any depth (audit round 58, round 57's m2): the check of sample_scan's `unfit`
     (_PageReader.prepare), asked by tw.written_wrong for every writer and for Delete OLD_TIFFs. A
@@ -623,7 +919,15 @@ def page_fits(path, pages=None):
     rows where the page says 32), and a copy it writes holds that part alone. `pages`: only these
     page numbers (None: every page). A page whose samples cannot be placed is not listed
     (_PageReader.fit): nothing is decided on it. [] for a file that is no TIFF. TiffRawError as
-    page_numbers, when the file or its chain cannot be read."""
+    page_numbers, when the file or its chain cannot be read.
+
+    Read without decoding: the size of every uncompressed strip and tile, the number of strips and
+    tiles, the channels and the depth. `decode` (audit round 59, round 58's m1): every strip and tile
+    stored with Deflate, LZW or PackBits is decoded to its end, and one that holds more rows than its
+    page says does not fit either. LZW costs: a few MiB of stored bytes a second, in Python, so the
+    callers ask it where the original does not outlive the run (tw.written_wrong). Never judged: the
+    padding of a tile past the picture's edge (writers leave anything there, ImageMagick the rows of
+    the tile before), JPEG, the old-style LZW."""
     found = []
     try:
         with open(path, "rb") as f:
@@ -633,7 +937,7 @@ def page_fits(path, pages=None):
             last = None if pages is None else max(pages, default=-1)
             for i, (bo, big, entries) in enumerate(_page_entries(f, file_size, _SCAN_TAGS, last)):
                 if pages is None or i in pages:
-                    why = _PageReader(f, bo, big, entries, file_size, i, room).fit()
+                    why = _PageReader(f, bo, big, entries, file_size, i, room).fit(decode)
                     if why:
                         found.append((i, why))
             return found
@@ -661,6 +965,7 @@ class _PageReader:
         self.entries, self.room, self.stop = entries, room, stop
         self.width = self.height = 0
         self.misfit, self.damage = "", None     # of an 8-bit page: fit_eight()
+        self.decoding = False                   # fit(): stored() decodes the strips
 
     def going_on(self):
         if self.stop is not None and self.stop():
@@ -705,28 +1010,42 @@ class _PageReader:
             yield from struct.unpack(f"{self.bo}{n}{kind}",
                                      _read_at(self.f, at + i * size, n * size, self.file_size))
 
-    def prepare(self, bits):
+    def prepare(self, bits, codecs=False):
         """"" when strips() can give the samples of this page of `bits` bits each, else the reason it
         cannot (the page is `unread`). Every strip is in the file then, and none is shared. Raises
         _Unfit, TiffDamaged. `bits` below 8, or no multiple of it, only for the fit check
-        (page_fits): a row then has its bits rounded up to a byte, as libtiff counts it."""
+        (page_fits): a row then has its bits rounded up to a byte, as libtiff counts it. `codecs`:
+        LZW and PackBits strips are read too (compare_samples; audit round 59)."""
         self.bits, self.bytes = bits, bits // 8
+        self.shared = True          # until every strip is counted: stored() reads nothing before
         self.samples, photometric = self.one(277, 1), self.one(262, 1)
         if self.width <= 0 or self.height <= 0 or self.samples <= 0:
             raise _Unfit(f"its size is {self.width}x{self.height} with {self.samples} samples")
         n_bits = self.entries[258][1] if 258 in self.entries else 1
         colours = _COLOURS.get(photometric, 1)
-        if n_bits not in (1, self.samples) or self.samples < colours:
-            said = "" if 277 in self.entries else " (it has no SamplesPerPixel)"
-            raise _Unfit(f"it says {self.samples} sample(s) per pixel{said}, and "
-                         + (f"has the colour of {colours}" if n_bits in (1, self.samples) else
-                            f"gives the depth of {n_bits}"))
+        said = "" if 277 in self.entries else " (it has no SamplesPerPixel)"
+        depth = f"it says {self.samples} sample(s) per pixel{said}, and gives the depth of {n_bits}"
+        if (n_bits != 1 and n_bits < self.samples) or self.samples < colours:
+            raise _Unfit(depth if n_bits != 1 and n_bits < self.samples else
+                         f"it says {self.samples} sample(s) per pixel{said}, and has the colour of {colours}")
         self.planar = self.one(284, 1) == 2 and self.samples > 1
         self.tiled = 322 in self.entries or 324 in self.entries
         compression, predictor = self.one(259, 1), self.one(317, 1)
-        self.deflate, planes = compression in COMPRESSION_DEFLATE, self.samples if self.planar else 1
-        # libtiff (and tifffile) take no notice of a Predictor tag on an uncompressed page
-        self.predicted = self.deflate and predictor == 2
+        self.codec = _CODECS.get(compression)
+        # libtiff reads the first SamplesPerPixel values of a longer BitsPerSample (audit round 59, round
+        # 58's m2: RGB with 4 values was called unfit). Its strips must then hold that many samples, not
+        # as many as it has values: measured where the bytes are -- an uncompressed strip's size here
+        # (strips()), the others decoded (stored()). Not measured, it does not fit (as until 3.4.0-dev25)
+        self.wide_row, self.wide_why, self.n_bits = 0, depth, n_bits
+        if n_bits > self.samples:
+            if not self.planar:
+                self.wide_row = -(-self.width * bits * n_bits // 8)
+            if (self.tiled or self.codec != "none") and not self.decoding:
+                raise _Unfit(depth)
+        self.deflate, planes = self.codec == "deflate", self.samples if self.planar else 1
+        # libtiff (and tifffile) take no notice of a Predictor tag on an uncompressed page, nor on one
+        # of PackBits
+        self.predicted = self.codec in ("deflate", "lzw") and predictor == 2
         # libtiff's scanline: the bits of a row rounded up to a byte (the same as width * bytes *
         # samples at 8, 16, ... bits)
         self.row = -(-self.width * bits * (1 if self.planar else self.samples) // 8)
@@ -740,34 +1059,93 @@ class _PageReader:
             rows = self.one(278, self.height)
             self.per_strip = min(rows, self.height) if rows > 0 else self.height
             self.per_plane = -(-self.height // self.per_strip)
-        n = self.per_plane * planes
+        n = self.n = self.per_plane * planes
         self.tables = (324, 325) if self.tiled else (273, 279)
         # libtiff computes the size of the one strip of an uncompressed page
         no_sizes = self.tables[1] not in self.entries and n == 1 and compression == 1 and not self.tiled
         if self.tables[0] not in self.entries or (self.tables[1] not in self.entries and not no_sizes):
             return "no table of strips"
         self.sizes_given = not no_sizes
+        more = 0
         for code in self.tables[:1 + self.sizes_given]:
             typ, count, _field = self.entries[code]
             if typ not in (3, 4, 13, 16, 18):
                 raise TiffRawError(f"tag {code} cannot be read (type {typ})")
-            if count != n:
+            if count < n:
                 raise _Unfit(f"it has {count} {'tiles' if self.tiled else 'strips'} for {n}")
+            more = max(more, count)
             self.take_table(count * TYPE_SIZES[typ])
+        if more > n:
+            self.extra_strips(more)
         self.forgiving = compression == 1 and not self.tiled
         stored = 0
         for _at, count, _size, _whole in self.strips():
             stored += count
         self.room.strips -= stored
+        self.shared = self.room.strips < 0
         if self.tiled:
             return "tiles"
-        if compression != 1 and not self.deflate:
+        if self.codec not in (("none", "deflate", "lzw", "packbits") if codecs else ("none", "deflate")):
             return f"compression {compression}"
-        if self.deflate and (predictor not in (1, 2) or self.one(266, 1) != 1):
+        if self.codec != "none" and (self.one(266, 1) != 1 or (
+                self.codec != "packbits" and predictor not in (1, 2))):
             return f"predictor {predictor}, FillOrder {self.one(266, 1)}"
         if photometric == 6 and self.values(530, 2) != [1, 1]:
             return "subsampled YCbCr"
-        return "strips that share their bytes" if self.room.strips < 0 else ""
+        if self.shared:
+            return "strips that share their bytes"
+        if self.codec == "lzw":
+            for at, count, _size, _whole in self.strips():
+                head = _read_at(self.f, at, min(count, 2), self.file_size)
+                if len(head) == 2 and head[0] == 0 and head[1] & 1:
+                    return "the old-style LZW"
+        return ""
+
+    def extra_strips(self, count):
+        """A table with more entries than the page has strips (or tiles): libtiff reads the first ones
+        (audit round 59, round 58's m2). The others are nothing where they have no bytes or repeat a strip
+        the page has; else they hold what no reader shows, and the page does not fit (_Unfit)."""
+        if not self.sizes_given:
+            return                  # an offset with no size: nothing
+        offsets, sizes = self.tables
+
+        def pairs():
+            return zip(self.table(offsets), self.table(sizes))
+        extra = {(at, size) for at, size in islice(pairs(), self.n, None) if size}
+        for pair in islice(pairs(), self.n) if extra else ():
+            extra.discard(pair)
+            if not extra:
+                break
+        if extra:
+            raise _Unfit(f"it has {count} {'tiles' if self.tiled else 'strips'} for {self.n}")
+
+    def hides(self, more, size, rows, width):
+        """Whether `more` bytes past the `size` bytes of a strip's (or tile's) `rows` rows of `width`
+        pixels can be samples a reader that goes by the header does not see: exactly more rows, or more
+        samples per pixel, or more than the rows themselves (and than a block of 4 KiB). Fewer than 512
+        bytes are a rounding whatever they fit: in strips of a few bytes they fit something by chance."""
+        row = -(-width * self.bits * (1 if self.planar else self.samples) // 8)
+        channel = -(-width * self.bits // 8) * rows
+        return more >= 512 and (more % row == 0 or more % channel == 0 or more >= max(size, 4096))
+
+    def zero_past(self, f, at, count, size, codec="none"):
+        """Whether the bytes of a strip (or tile) past its first `size` are all 0: a writer's padding,
+        nothing lost when a reader leaves them (audit round 59, round 58's m2: strips padded to 4 KiB)."""
+        if codec == "none":
+            parts = _stored(f, at + size, count - size, _SCAN_BLOCK, self.idx)
+        else:
+            parts = _decoded(codec, f, at, count, _SCAN_BLOCK, self.idx)
+        seen = 0
+        for data in parts:
+            self.going_on()
+            start, seen = seen, seen + len(data)
+            if codec != "none":
+                if seen <= size:
+                    continue
+                data = data[max(0, size - start):]
+            if data.count(0) != len(data):
+                return False
+        return True
 
     def strips(self, plane=None):
         """(where it starts, the bytes to read, the bytes of its rows, the bytes of a whole strip) of
@@ -778,11 +1156,11 @@ class _PageReader:
         past the end of the file; and of a strip that is longer than its rows -- a writer that rounds
         it up -- only the rows are read. But where what is too much is exactly more rows, or more
         samples per pixel, or is more than the rows themselves (and than a block of 4 KiB), the page
-        does not fit its samples (_Unfit). Fewer than 512 bytes are a rounding whatever they fit: in
-        strips of a few bytes they fit something by chance."""
+        does not fit its samples (_Unfit, hides()) -- unless all of it is 0 (audit round 59: a writer's
+        padding, zero_past()). Only the strips the page has: a longer table's others are extra_strips()'s."""
         offsets = self.table(self.tables[0])
         counts = self.table(self.tables[1]) if self.sizes_given else iter((0,))
-        for i, (at, count) in enumerate(zip(offsets, counts)):
+        for i, (at, count) in enumerate(islice(zip(offsets, counts), self.n)):
             rows = min(self.per_strip, self.height - i % self.per_plane * self.per_strip)
             size, whole = self.row * rows, self.row * self.per_strip
             if self.forgiving:
@@ -790,9 +1168,10 @@ class _PageReader:
                 if alone and (count < size or at + count > self.file_size):
                     count = size
                 if count > size and at + count <= self.file_size:
-                    more, channel = count - size, -(-self.width * self.bits // 8) * rows
-                    if count != whole and more >= 512 and (
-                            more % self.row == 0 or more % channel == 0 or more >= max(size, 4096)):
+                    if self.wide_row and count in (self.wide_row * rows, self.wide_row * self.per_strip):
+                        raise _Unfit(self.wide_why)
+                    if count != whole and self.hides(count - size, size, rows, self.width) and \
+                            not self.zero_past(self.f, at, count, size):
                         raise _Unfit(f"a strip has {count} bytes, and its rows {size}")
                     count = size
             if at + count > self.file_size:
@@ -803,20 +1182,32 @@ class _PageReader:
     def samples_of(self, at, count, size, whole):
         """The bytes of the samples of one strip, whole samples at a time, as the file stores them.
         The last strip of a page holds its `size` bytes, or a `whole` strip, whose other rows are
-        no part of the picture. TiffDamaged where it holds anything else."""
+        no part of the picture. TiffDamaged where it holds anything else -- but an LZW or PackBits strip
+        is read as libtiff reads it, its `size` bytes, and what it holds past them is judged as page_fits
+        judges it (hides(), all 0): a writer's few bytes more are no samples (audit round 59: WinPhoto
+        left 5 and 6 in two of 3,859 strips of a real scan)."""
         total, rest = 0, b""
-        for data in (_inflated if self.deflate else _stored)(self.f, at, count, _SCAN_BLOCK, self.idx):
+        decoded, past = self.codec in ("lzw", "packbits"), True
+        for data in _decoded(self.codec, self.f, at, count, _SCAN_BLOCK, self.idx):
             self.going_on()
             start, total = total, total + len(data)
-            if total > whole:
+            if total > whole and not decoded:
                 raise TiffDamaged(f"page {self.idx}: a strip has more than its {whole} bytes")
             if total > size:
+                extra = data[max(0, size - start):]
+                past = past and extra.count(0) == len(extra)
                 data = data[:max(0, size - start)]
+                if not data:
+                    continue
             data = rest + data if rest else data
             cut = len(data) % self.bytes
             rest = data[len(data) - cut:] if cut else b""
             yield data[:len(data) - cut] if cut else data
-        if total not in (size, whole):
+        if decoded and total > size:
+            if total != whole and self.hides(total - size, size, size // self.row, self.width) and not past:
+                raise TiffDamaged(f"page {self.idx}: a strip holds {total} bytes once decoded, and its "
+                                  f"rows {size}")
+        elif total not in (size, whole):
             raise TiffDamaged(f"page {self.idx}: a strip has {total} bytes, expected {size}")
 
     def scan(self):
@@ -857,26 +1248,70 @@ class _PageReader:
         except TiffRawError:
             pass
 
-    def fit(self):
+    def fit(self, decode=False):
         """page_fits of this page: why its header does not fit its samples (prepare's _Unfit, at its
-        own depth), or "" where it fits or where nothing can be told: no size, samples of several
-        depths, subsampled YCbCr (its rows are not counted so), old-style JPEG, and whatever prepare
-        cannot read or finds outside the file -- no answer, as fit_eight."""
+        own depth, then stored()), or "" where it fits or where nothing can be told: no size, samples of
+        several depths, subsampled YCbCr (its rows are not counted so), old-style JPEG, and whatever
+        prepare cannot read or finds outside the file, or a strip that does not decode -- no answer, as
+        fit_eight. `decode`: compressed strips and tiles too (stored())."""
         if 256 not in self.entries or 257 not in self.entries:
             return ""               # no picture to place: nothing to tell
         try:
             self.width, self.height = self.one(256, 0), self.one(257, 0)
-            bits = set(self.values(258, 1))
+            # libtiff reads the first SamplesPerPixel values of a longer BitsPerSample
+            bits = set(self.values(258, 1)[:max(1, self.one(277, 1))])
             if len(bits) != 1 or not 1 <= min(bits) <= 64 or self.one(259, 1) == 6:
                 return ""
             if self.one(262, 1) == 6 and self.values(530, 2)[:2] != [1, 1]:
                 return ""
+            self.decoding = decode
             self.prepare(bits.pop())
+            self.stored(decode)
         except _Unfit as e:
             return str(e)
         except (TiffRawError, struct.error):
             pass
         return ""
+
+    def stored(self, decode):
+        """After prepare(): _Unfit where a tile holds more than its rows (as strips() has it for a
+        strip), and with `decode`, where a strip or tile stored with Deflate, LZW or PackBits decodes to
+        more (audit round 59, round 58's m1: libtiff decodes what the page says and stops). Not judged:
+        what lies in the padding of a tile past the edge of the picture -- a writer may leave anything
+        there (ImageMagick leaves rows of the tile before) --, and JPEG."""
+        codec = self.codec
+        if codec is None or self.shared or (codec == "none" and not self.tiled) or (
+                codec != "none" and not decode):
+            return
+        f = _Turned(self.f) if codec != "none" and self.one(266, 1) == 2 else self.f
+        what = "a tile" if self.tiled else "a strip"
+        for at, count, size, whole, rows, width in self.pieces():
+            self.going_on()
+            got = count if codec == "none" else _decoded_length(codec, f, at, count, self.idx)
+            if self.wide_row and got > size:
+                wide = -(-width * self.bits * self.n_bits // 8)
+                if got in (wide * rows, wide * (rows if self.tiled else self.per_strip)):
+                    raise _Unfit(self.wide_why)
+            if got > size and got != whole and self.hides(got - size, size, rows, width) and \
+                    not self.zero_past(f, at, count, size, codec):
+                held = f"has {got} bytes" if codec == "none" else \
+                    f"holds {got} bytes once decoded ({_CODEC_NAMES[codec]})"
+                raise _Unfit(f"{what} {held}, and its rows {size}")
+
+    def pieces(self):
+        """(where, the bytes stored, the bytes of its rows, of a whole strip or tile, its rows, its width)
+        of every strip or tile, after prepare()."""
+        if not self.tiled:
+            for i, (at, count, size, whole) in enumerate(self.strips()):
+                yield at, count, size, whole, min(self.per_strip, self.height - i % self.per_plane
+                                                  * self.per_strip), self.width
+            return
+        across, down = self.one(322, 0), self.one(323, 0)
+        size = -(-across * self.bits * (1 if self.planar else self.samples) // 8) * down
+        for at, count in islice(zip(self.table(self.tables[0]), self.table(self.tables[1])), self.n):
+            if at + count > self.file_size:
+                raise TiffDamaged(f"page {self.idx}: a tile lies outside the file")
+            yield at, count, size, size, down, across
 
     def bands(self, rows):
         """The picture from its top down, `rows` rows at a time, for compare_samples: [the 8-bit values
@@ -1000,8 +1435,9 @@ def compare_samples(src, dst, stop=None):
     witness of the padded conversion: ImageMagick writes the file and is the witness of its
     own compare, and it reads some files wrong the same way on both sides (audit rounds 54 and 55).
 
-    Read here: what sample_scan reads -- strips, uncompressed or Deflate --, the predictor undone.
-    Both files are read to the end of every strip, the checksums of Deflate included. Gray with 0 =
+    Read here: what sample_scan reads -- strips, uncompressed or Deflate -- and, of the original, LZW
+    and PackBits strips too (audit round 59), the predictor undone. Both files are read to the end of
+    every strip, the checksums of Deflate included. Gray with 0 =
     white whose copy says 0 = black must have every value turned around. ImageMagick writes Deflate
     strips of 8 bits: a new page stored in any other way is a difference, not a page left out.
 
@@ -1036,7 +1472,9 @@ def _compare_page(old, new):
         if len(bits) > 1 or not bits & set(depths) or set(page.values(339, 1)) != {1}:
             return PageWitness(same, f"{name}: {'/'.join(map(str, sorted(bits)))}-bit samples")
         try:
-            why = page.prepare(*bits)
+            # the original's LZW and PackBits strips are read too (audit round 59): it was ImageMagick
+            # alone for them. The new file is ImageMagick's Deflate
+            why = page.prepare(*bits, codecs=page is old)
         except TiffDamaged:
             raise
         except TiffRawError as e:

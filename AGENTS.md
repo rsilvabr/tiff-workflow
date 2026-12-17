@@ -98,7 +98,11 @@ starts it.
   check of every strip (`check_deflate`, the first half of `tw.zip_integrity` since round 37), the samples of every
   16-bit page (`sample_scan`, round 55b: what Diagnose asks), every sample of a written file against its source
   (`compare_samples`, round 56: the second witness of the padded conversion), the fit check of every page at
-  its own depth (`page_fits`, round 58: `tw.written_wrong` asks it), and `append_tags`, which adds tags to a file THIS run
+  its own depth (`page_fits`, round 58: `tw.written_wrong` asks it; round 59: with `decode` it decodes every Deflate,
+  LZW and PackBits strip and tile -- LZW and PackBits by decoders of its own, libtiff's rules, compared with imagecodecs
+  in the tests; LZW in Python is ~10 MiB/s with the interpreter held, so it is asked where the original does not
+  outlive the run: compress mode 8, copy-exif --compress-zip in place, the padded conversion, Delete OLD_TIFFs and
+  Restore; never judged: a tile's padding, which writers fill with anything), and `append_tags`, which adds tags to a file THIS run
   wrote (a new IFD at the end, flushed, then one pointer swapped, then the file READ BACK --
   anything but "what it said plus the new tags" puts the pointer back and refuses; never an
   original; an offset tag, also one typed LONG, is in `POINTER_TAGS` and never appended). No import
@@ -276,7 +280,9 @@ starts it.
   the alpha becomes the picture, the photo is lost); MinIsWhite unless it has one sample, of 1, 8 or 16 bits,
   not planar (a negative); CIELab (an a or b of -1 becomes 0; its thumbnail is fine); whole numbers of more than 23
   bits (`_EXACT_BITS`: it keeps a sample as a 32-bit float; thumbnail fine); at any depth, a page whose header
-  does not fit its samples (`tiffraw.page_fits`, round 58: it reads what the header says; thumbnail fine). And where modes 0-7
+  does not fit its samples (`tiffraw.page_fits`, round 58: it reads what the header says; thumbnail fine; round 59:
+  `written_wrong(decode=)`, the compressed strips decoded where the original goes -- compress passes `_decodes(opt)`,
+  True in mode 8 only). And where modes 0-7
   and 9 write without a pixel compare, the ones a compare does see: palette that is planar or has an extra
   that is not one alpha, one alpha at an odd depth (`_ALPHA_DEPTHS_WRONG`), YCbCr not of 8 or 16 bits (it
   wraps around outside the RGB range): search for such kinds through mode 1 too, never mode 8 alone, at

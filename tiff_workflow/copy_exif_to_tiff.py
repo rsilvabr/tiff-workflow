@@ -301,10 +301,12 @@ class ZipStaged(NamedTuple):
     note: str = ""
 
 
-def _zip_staged(run, name, tiff_target, facts, write_dst, timeout, load_factor, drop_copy, own):
+def _zip_staged(run, name, tiff_target, facts, write_dst, timeout, load_factor, drop_copy, own, decode):
     """The ZIP half of process_pair: write `tiff_target` as ZIP to the staged file
     `write_dst` and prove it. Returns a ZipStaged. `facts`: tiff_target's tw.tiff_facts.
-    `drop_copy` removes the copy in --output-dir; `own`: see process_pair."""
+    `drop_copy` removes the copy in --output-dir; `own`: see process_pair. `decode`: the ZIP lands
+    over the photo itself, which no copy outlives -- tw.written_wrong decodes its compressed strips
+    (audit round 59)."""
     own.append(write_dst)       # a staged name carries this run's id: this pair's, half written too
     # magick turned a neutral RGB TIFF into a 1-channel gray one with the RGB profile still
     # in it, and the pixel gate below cannot see that (audit round 28). The source layout
@@ -322,7 +324,7 @@ def _zip_staged(run, name, tiff_target, facts, write_dst, timeout, load_factor, 
     # A page ImageMagick would write as another picture, with the pixel gate below blind to it
     # (audit round 55): the ZIP step is skipped and the EXIF copy kept, as for the alpha below.
     try:
-        wrong = tw.written_wrong(tiff_target)
+        wrong = tw.written_wrong(tiff_target, decode=decode)
     except tw.tiffraw.TiffRawError as e:
         line = tw.pages_unreadable_line(tiff_target, name, e)
         drop_copy()
@@ -711,7 +713,8 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
 
     # The staged file is registered for the move ONLY after every gate has passed: a staged
     # ZIP whose metadata restore failed was once moved ON TOP of the EXIF-bearing original.
-    zipped = _zip_staged(run, name, tiff_target, facts, write_dst, timeout, load_factor, drop_copy, own)
+    zipped = _zip_staged(run, name, tiff_target, facts, write_dst, timeout, load_factor, drop_copy, own,
+                         decode=not tiff_copied and tw.same_path(final_dst, tiff))
     if zipped.error:
         return PairResult(zipped.error)
     if zipped.skip:

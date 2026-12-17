@@ -69,7 +69,9 @@ def shared(path, pages, tags, table):
 
 GRAY_PAGE = [(256, 3, 1, 100), (258, 3, 1, 16), (259, 3, 1, 1), (262, 3, 1, 1), (277, 3, 1, 1)]
 SHARED = {
-    "a table for 1 strip": ([(257, 3, 1, 100), (273, 3, 100_000, 8), (279, 3, 100_000, 8)], "unfit"),
+    # since round 59 the entries past the page's one strip repeat it, and are nothing: unread for the
+    # tables the pages share (it was unfit, "100000 strips for 1")
+    "a table for 1 strip": ([(257, 3, 1, 100), (273, 3, 100_000, 8), (279, 3, 100_000, 8)], "unread"),
     "a table as long as the page needs": (
         [(257, 4, 1, 50_000), (278, 3, 1, 1), (273, 3, 50_000, 8), (279, 3, 50_000, 8)], "unread"),
     "a list of 50,000 depths": ([(257, 3, 1, 100), (258, 3, 50_000, 8), (273, 3, 1, 8),
@@ -513,7 +515,7 @@ def test_v3_a_scan_whose_pages_are_all_padded_is_converted(tmp_path, how, capsys
     assert there(f.parent) == sorted([NAME, os.path.join("OLD_PADDED", NAME)])
     assert md5(f.parent / "OLD_PADDED" / NAME) == before and len(writes(commands)) == 1
     alone = "Compared by ImageMagick alone: " in capsys.readouterr().out
-    assert alone is (how in ("lzw", "tiles"))
+    assert alone is (how == "tiles")            # LZW: read by the second witness since round 59
 
 
 HOSTILE_NAMES = ["a [1] 50%off.tif", "b {1,2} 夏.TIF", "0014_14 (2) [FINAL] 100%d.tiff", "c{}[!x].Tif"]
@@ -707,10 +709,13 @@ def test_the_second_witness_turns_0_is_white(tmp_path):
 def test_what_the_second_witness_cannot_read_it_says(tmp_path):
     old, new = tmp_path / "old.tif", tmp_path / "new.tif"
     tiffgen.write(new, page(eight(3), RGB, bits=8))
-    for how, why in (("lzw", "compression 5"), ("tiles", "tiles"), ("packbits", "compression 32773")):
+    tiffgen.write(old, padded(**STORED["tiles"]))
+    (got,) = tw.tiffraw.compare_samples(str(old), str(new))
+    assert got.same is None and got.why == "the original: tiles"
+    # since round 59 an original's LZW and PackBits strips are read too
+    for how in ("lzw", "packbits"):
         tiffgen.write(old, padded(**STORED[how]))
-        (got,) = tw.tiffraw.compare_samples(str(old), str(new))
-        assert got.same is None and got.why == f"the original: {why}"
+        assert tuple(tw.tiffraw.compare_samples(str(old), str(new))[0]) == (True, ""), how
     # the written file is ours to read: stored in any other way than ImageMagick writes it is a difference
     tiffgen.write(old, padded())
     for how, why in (("lzw", "compression 5"), ("tiles", "tiles")):

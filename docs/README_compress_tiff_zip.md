@@ -350,7 +350,14 @@ of 24 bits or more, and YCbCr of another depth than 8 or 16 bits. And, since 3.4
 header does not fit what it holds (`page 0 does not fit its samples (a strip has 4096 bytes, and its rows 2048) ...`:
 one strip holds 64 rows where the page says 32, or the page says one channel and holds three): ImageMagick reads only
 what the header says, and the rest would be lost with the original. Every program that goes by the header shows
-the same picture; no camera, scanner or editor known here writes such a file. Ordinary
+the same picture; no camera, scanner or editor known here writes such a file. What is checked in every mode: the
+size of every uncompressed strip and tile, the number of strips and tiles, the channels and the depth. Rows hidden
+inside an LZW, PackBits or Deflate strip are found by decoding it (`a strip holds 4096 bytes once decoded (LZW) ...`,
+since 3.4.0-dev26), which mode 8 does, the one mode that keeps no copy of the original: decoding LZW takes a few seconds
+a file (about 10 MiB a second). Modes 0-7 and 9 write the copy of such a file and keep the original, and Delete
+OLD_TIFFs decodes the backup and keeps it (`WRONG_COPY`). A Deflate file is skipped by every mode anyway, and
+`--recompress-zip` calls one whose strip holds more `source damaged`. Never judged: the padding of a tile past the
+picture's edge (writers leave anything there), a JPEG strip, the LZW of before 1991. Ordinary
 gray, RGB and CMYK files are written as always, with transparency or infrared too. What earlier versions
 did to such a file: [known_issues.md](known_issues.md).
 

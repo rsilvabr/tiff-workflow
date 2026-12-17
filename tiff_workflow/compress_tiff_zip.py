@@ -971,6 +971,14 @@ def _folder_refusal(run, t, name):
     return None
 
 
+def _decodes(opt):
+    """tw.written_wrong's `decode` (audit round 59): the compressed strips are decoded where the run
+    leaves no copy of the original -- mode 8. Modes 0 and 9 keep it in OLD_TIFFs, and Delete OLD_TIFFs
+    decodes it before it lets it go; the others write elsewhere. LZW costs seconds a file in Python,
+    with the interpreter held: every worker would wait on it."""
+    return opt["mode"] == 8
+
+
 def _written_wrong_line(wrong, name, comp=None):
     """The SKIP of a file ImageMagick would write wrong (tw.written_wrong's answer), the real
     run's and the dry run's. `comp`: the compression of a --recompress-zip candidate."""
@@ -1107,7 +1115,7 @@ def _compress_job(run, t, load, own):
         if tw.tiff_has_float_page(src):
             return res(f"SKIP (not rewritten - {tw.FLOAT_NOT_REWRITTEN}) | {name}")
         try:
-            wrong = tw.written_wrong(src, (0,) if generate_thumb else None)
+            wrong = tw.written_wrong(src, (0,) if generate_thumb else None, decode=_decodes(opt))
         except tw.tiffraw.TiffRawError:
             wrong = ""          # the real run refuses it
         if wrong:
@@ -1166,7 +1174,7 @@ def _compress_job(run, t, load, own):
     # left. Refused before anything is written, as the alpha below; a file that cannot be read for
     # it is never taken for a good one.
     try:
-        wrong = tw.written_wrong(src, (0,) if generate_thumb else None)
+        wrong = tw.written_wrong(src, (0,) if generate_thumb else None, decode=_decodes(opt))
     except tw.tiffraw.TiffRawError as e:
         return refused(tw.pages_unreadable_line(src, name, e), "the pages cannot be read")
     if wrong:

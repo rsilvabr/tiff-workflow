@@ -44,6 +44,46 @@ def _lzw(data):
     return int(ones.ljust(-(-len(ones) // 8) * 8, "0"), 2).to_bytes(-(-len(ones) // 8), "big")
 
 
+def lzw(data, clear_every=None):
+    """TIFF's LZW as libtiff writes it (tif_lzw.c, LZWEncode): codes of 9 to 12 bits, each code adds
+    its entry to the table, the code widens one entry later than the table needs it (the decoder's
+    "early change"), and a full table Clears. `clear_every`: a Clear after so many codes too, as
+    libtiff's ratio check does (audit round 59)."""
+    out, bits, width = [], 0, 0
+
+    def put(code, w):
+        nonlocal bits, width
+        bits, width = (bits << w) | code, width + w
+    table = {bytes((i,)): i for i in range(256)}
+    free, w, codes = 258, 9, 0
+    put(256, w)
+    cur = b""
+    for byte in data:
+        nxt = cur + bytes((byte,))
+        if nxt in table:
+            cur = nxt
+            continue
+        put(table[cur], w)
+        codes += 1
+        table[nxt] = free
+        free += 1
+        if free == 4094 or (clear_every and codes % clear_every == 0 and free <= (1 << w) - 1):
+            put(256, w)
+            table = {bytes((i,)): i for i in range(256)}
+            free, w = 258, 9
+        elif free > (1 << w) - 1:
+            w += 1
+        cur = bytes((byte,))
+    if cur:
+        put(table[cur], w)
+        free += 1
+        if free > (1 << w) - 1 and w < 12:
+            w += 1
+    put(257, w)
+    pad = -width % 8
+    return (bits << pad).to_bytes((width + pad) // 8, "big")
+
+
 def _packbits(data):
     return b"".join(bytes([len(data[i:i + 128]) - 1]) + data[i:i + 128]
                     for i in range(0, len(data), 128))
@@ -62,18 +102,20 @@ def _stored(block, p, end):
     rows = [block]
     if p["compression"] == 32773:           # row by row, as the specification has it
         rows = [block[y:y + 1] for y in range(len(block))]
-    data = b"".join(_ENCODE[p["compression"]](_pack(r, p["bits"], end)) for r in rows)
+    encode = lzw if p["compression"] == 5 and p.get("lzw") == "libtiff" else _ENCODE[p["compression"]]
+    data = b"".join(encode(_pack(r, p["bits"], end)) for r in rows)
     return data.translate(_TURNED) if p["fill"] == 2 else data
 
 
 def page(planes, photometric, bits=8, extras=(), planar=1, rows=7, deflate=False, tags=(), predictor=1,
-         compression=None, tile=None, fill=1):
+         compression=None, tile=None, fill=1, lzw=None):
     """One page for `write`: `planes` (channels, height, width) of plain numbers; `extras` the
     ExtraSamples values; `tags` more entries, [(code, type, [values])], which replace the page's own
     of the same code. Two of them may share a code, and a type nobody knows takes its 4 bytes as
-    they are: files other readers refuse. `tile`: (height, width); `fill`: the FillOrder."""
+    they are: files other readers refuse. `tile`: (height, width); `fill`: the FillOrder. `lzw`:
+    "libtiff" writes LZW as libtiff does (lzw()), every code width; else codes of 9 bits."""
     compression = compression or (8 if deflate else 1)
-    return {"predictor": predictor, "compression": compression, "tile": tile, "fill": fill,
+    return {"predictor": predictor, "compression": compression, "tile": tile, "fill": fill, "lzw": lzw,
             "planes": np.asarray(planes), "photometric": photometric, "bits": bits,
             "extras": list(extras), "planar": planar, "rows": rows, "deflate": deflate,
             "tags": list(tags)}

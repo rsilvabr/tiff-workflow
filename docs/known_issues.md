@@ -43,7 +43,7 @@ writes (it adds no history entry).
 
 ## The list, newest first
 
-### A page whose header does not fit what it holds was compressed with part of it -- before 3.4.0-dev25
+### A page whose header does not fit what it holds was compressed with part of it -- before 3.4.0-dev25 (inside LZW and PackBits strips: before 3.4.0-dev26)
 
 **What:** a page of a TIFF says how many rows, channels and bits it has, and where its strips are. A made-up or damaged
 file can hold more than it says: one strip of 64 rows where the page says 32. `compress` (every mode) and `copy-exif
@@ -53,15 +53,23 @@ in the original. In modes 0 and 9 the original went to `OLD_TIFFs\`, and Delete 
 one and deleted it.
 
 **Which versions:** every version before 3.4.0-dev25 (`OK (Uncompressed -> ZIP)`); a page that says one channel and
-holds three was refused after the write (`sample layout changed`). Since 3.4.0-dev25 such a file is not rewritten, at any
-depth (`SKIP (not rewritten - page 0 does not fit its samples (...) ...)`, `OK+SKIP-ZIP` in copy-exif), and Delete
-OLD_TIFFs and Restore keep the backup of one an earlier version rewrote (`WRONG_COPY (page 0 does not fit its samples
-...)`). Such files are rare: no camera, scanner or editor known here writes one, and none of 18,206 TIFFs of a real
-library is one.
+holds three was refused after the write (`sample layout changed`). 3.4.0-dev25 refuses such a file where its strips are
+stored uncompressed, at any depth (`SKIP (not rewritten - page 0 does not fit its samples (...) ...)`, `OK+SKIP-ZIP` in
+copy-exif), but not where the rows are inside an LZW or PackBits strip (`OK (LZW -> ZIP)`), and its Delete OLD_TIFFs
+deleted the backup of such a one (`[OK]`). Since 3.4.0-dev26 those strips are decoded: `compress` in mode 8 and
+`copy-exif --compress-zip` in place refuse that file too (`... (a strip holds 4096 bytes once decoded (LZW), and its rows
+2048) ...`), and Delete OLD_TIFFs and Restore decode every backup and keep such a one (`WRONG_COPY (page 0 does not fit its
+samples ...)`). Modes 0-7 and 9 still write the copy of it, as before: they keep the original (modes 0 and 9 in
+`OLD_TIFFs\`, where Delete OLD_TIFFs now keeps it; the others write elsewhere), and decoding LZW takes a few seconds a
+file. No version sees rows hidden in the padding of a tile (past the
+picture's edge: writers leave anything there, ImageMagick the rows of the tile before), in a JPEG strip, or in the LZW
+of before 1991. Such files are rare: no camera, scanner or editor known here writes one, and none of 18,206 TIFFs of a
+real library is one (all its LZW strips decoded).
 
-**Which files:** the copy cannot be told from a good one. Run Delete OLD_TIFFs of this version over the folder: it reads
-every backup in `OLD_TIFFs\` and keeps such a one, named in its list with `WRONG_COPY (page N does not fit its samples`.
-Of a photo compressed in mode 8, or by `copy-exif --compress-zip` in place, nothing else is left.
+**Which files:** the copy cannot be told from a good one. Run Delete OLD_TIFFs of 3.4.0-dev26 or later over the folder:
+it reads every backup in `OLD_TIFFs\`, its LZW, PackBits and Deflate strips decoded, and keeps such a one, named in its
+list with `WRONG_COPY (page N does not fit its samples`. Of a photo compressed in mode 8, or by `copy-exif --compress-zip`
+in place, and of a backup an earlier Delete OLD_TIFFs deleted, nothing else is left.
 
 **What to do:** keep the backups Delete OLD_TIFFs names so: each is the whole file. Restore keeps both files of such a
 pair; to have the original in the photo's place, move it there yourself.

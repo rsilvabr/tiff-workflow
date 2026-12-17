@@ -3035,7 +3035,7 @@ def _page_written_wrong(index, tags):
     return ""
 
 
-def written_wrong(path, pages=None, picture=False):
+def written_wrong(path, pages=None, picture=False, decode=True):
     """The ONE question of audit round 55: does ImageMagick (7.1.2) write a page of this TIFF
     wrong, most of them the same way on both sides of every compare that reads through it? (Where
     the pixel compare does see it, modes 0-7 and 9 of compress make none.) The first such page
@@ -3060,7 +3060,11 @@ def written_wrong(path, pages=None, picture=False):
       wraps around (a near-white pixel's blue of 255 is written as 0). It is read right.
     And, at any depth, a page whose header does not fit its samples (tiffraw.page_fits, the check of
     the padded conversion; audit round 58): it is read as far as the header says, and the copy
-    holds that part alone. Never a question of `picture`.
+    holds that part alone. Never a question of `picture`. `decode` (audit round 59): the strips and
+    tiles stored with Deflate, LZW or PackBits are decoded for it to their end -- in Python, a few MiB
+    of LZW a second, with the interpreter held. False only where the original outlives the run (compress
+    in modes 0-7 and 9, copy-exif with --output-dir): Delete OLD_TIFFs and Restore ask it of the backup
+    with `decode` before it can go.
 
     Asked by everything that writes a file from what ImageMagick reads: compress, copy-exif
     --compress-zip, thumbnails, the padded conversion; and by Delete OLD_TIFFs and Restore, of a
@@ -3080,7 +3084,7 @@ def written_wrong(path, pages=None, picture=False):
         # goes by the header, and its copy holds the part of the samples the header names -- the
         # rest lost for good once Delete OLD_TIFFs lets the backup go. Its picture is the one every
         # reader shows: a thumbnail of it is right.
-        for i, why in tiffraw.page_fits(path, pages):
+        for i, why in tiffraw.page_fits(path, pages, decode):
             return WrittenWrong(f"page {i} does not fit its samples ({why}): ImageMagick reads only "
                                 f"what its header says", picture=False)
     return ""
@@ -4151,7 +4155,10 @@ def sweep_leftovers(pairs, run_id, dry_run):
             continue
         for e in entries:
             if SET_ASIDE_RE.match(e.name):
-                leftovers += 1
+                # one THIS run set aside is said by the run, not as an earlier run's (audit round 59,
+                # round 58's m3: the wizard sweeps twice with one id)
+                if e.name[-17:-9].lower() != run_id.lower():
+                    leftovers += 1
                 continue
             source = None
             its_id = ""
