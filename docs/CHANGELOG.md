@@ -10,11 +10,53 @@ the [GitHub Releases page](https://github.com/rsilvabr/tiff-workflow/releases).
 
 ---
 
+## v3.4.0
+
+2026-12-18. The audit release: everything that writes, replaces or deletes a file was reviewed again, in audit rounds 35 to 61. Nothing to relearn: the wizard, the command line and the presets of v3.3.0 work as before. Most of what changed closes rare cases -- made-up or damaged files, a file another program changes during a run, names with `[ ]`, kinds of TIFF that no camera or scanner known here writes. A few of them could lose a photo or its tags; those are the ones [known_issues.md](known_issues.md) lists.
+
+### What you need to do
+
+- **If you used v3.3.0 or earlier, read [known_issues.md](known_issues.md) before you delete any `OLD_TIFFs\` backup.** It lists what earlier versions wrote wrong (most often a tag lost next to the original), how to find those files with one exiftool command, and what to do. Delete OLD_TIFFs itself now keeps the backup of a copy that lost something, and says why.
+- `thumbnails --remove` keeps a JPG or PNG thumbnail larger than `--size`: give it the `--size` the thumbnails were made with.
+- A manifest line with mode 2 and no Destination is refused: give it a Destination, or use mode 9. A relative path in a manifest is read from the manifest's own folder.
+- The padded conversion writes its 8-bit file next to the photo, no longer in `%TEMP%`: the photo's drive needs room for it while it is written.
+- `--dry-run` of `compress` and `copy-exif` ends with exit code 1 where the real run would refuse a file (v3.3.0 said 0): a script that reads a dry run's exit code sees the difference.
+
+### Rewrites keep everything, or leave the file alone
+
+- Every rewrite (`compress`, `copy-exif --compress-zip`, the padded conversion) is compared with its original tag by tag, on every page: a scanner's private tags, Lightroom's retouch settings, exact EXIF values, a camera's maker note, IPTC in a Photoshop block. Nothing is invented either. A difference is an ERROR and the original stays as it is.
+- Kinds of TIFF that ImageMagick writes wrong are left as they are, with the reason: `SKIP (not rewritten - ...)`, `OK+SKIP-ZIP (...)` in copy-exif. Among them a gray photo with an alpha stored one channel after the other (mode 8 and copy-exif in place lost the picture), gray with 0 = white, CIELab, floating-point and signed samples, and a page that holds more than its header says.
+- Every Deflate strip of a copy is inflated to its end before it counts, and a damaged Deflate source is reported instead of being rewritten. Where the copy replaces its source, LZW and PackBits strips are decoded first too.
+- A photo whose name has `[ ]` or `{ }` is always read as itself: `--generate-thumbnail` could compress it with the pixels of a twin in the same folder.
+
+### Nothing is replaced or deleted that was not checked
+
+- No output is written under its final name: it lands by one rename, and only over what the run saw there. A photo saved, changed or deleted by another program during a run is left as it is, and the line says so (exit 1).
+- Ctrl+C puts originals back first. What a killed run left is cleaned up by the next one; a file another program may own is set aside, never deleted.
+- Delete OLD_TIFFs deletes a backup only when its copy is proven complete: every page, every tag, every pixel. It never deletes the photo itself, also through a linked folder. Restore with Overwrite never replaces a photo edited since.
+- Mode 2 into its own input folder, and copy-exif with `--output-dir` the TIFF's own folder, named by another path (a junction, `subst`, a network name) are refused. A run that leaves an original in `OLD_TIFFs\` with nothing in its place ends with exit code 1.
+
+### Diagnose and the padded conversion
+
+- Diagnose reads the samples itself, every page and every channel: many times faster (45 real 16-bit TIFFs: 104 s before, 5 s now) and with almost no memory. New verdicts say why a file is not offered: `partly padded`, `padded, but not converted`, `not judged`.
+- The conversion proves every page before it writes, keeps every tag, and compares the 8-bit file with the original through two readers. A scan whose pages are all padded is converted with its preview and infrared page.
+
+### Speed and messages
+
+- No photo is copied to `%TEMP%` to be read: a photo with `[ ]` in its name is read through a hard link on its own drive.
+- Each copy costs about 1 s more per 45 MP 16-bit file (the strip check), and a few seconds per LZW file where the copy replaces its source.
+- `compress` and `copy-exif` now take a photo whose name starts with a date and a time in digits (`20190815_201908151430_scan.tif`): v3.3.0 left it out as a temporary file of its own, so such photos get their ZIP and their EXIF on the next run. A real temporary file a killed run left is left out by every command (v3.3.0's Diagnose and `thumbnails` took it for a photo).
+- A photo that cannot be opened says why, never `possibly corrupted`; Delete OLD_TIFFs says how far it is; the command lines the wizard shows can be pasted at a `cmd` prompt.
+
+The detailed history follows: the 29 development versions (3.4.0-dev1 to dev29, tags only, never published), and [bugs_fixed.md](bugs_fixed.md), rounds 35 to 61.
+
+---
+
 ## v3.4.0-dev29
 
 Development version, not published (tag only). Audit round 61, fix pass: the check of round 61 found one blocker.
 
-- **The temporary file a killed run leaves beside a photo with a date in front of its name is left out again**, by every command (`20190815_201908151430_scan.tif.<8 hex>_<12 hex>.tif`, and its staged name). Its name starts with the photo's date, and the rule of 3.4.0-dev27 read only that start: `thumbnails` made a thumbnail of it and Diagnose listed it (the padded conversion then converted it) since 3.4.0-dev27; in 3.4.0-dev28 `compress` rewrote it as a photo, or, the run after a kill, removed it as a leftover and then failed on it (`ERROR`, exit 1), and `copy-exif` listed it. Nothing of a photo was lost or changed. Only photos named `<8 digits>_<12 digits>_...`
+- **The temporary file a killed run leaves beside a photo with a date in front of its name is left out again**, by every command (`20190815_201908151430_scan.tif.<8 hex>_<12 hex>.tif`). Its name starts with the photo's date, and the rule of 3.4.0-dev27 read only that start: `thumbnails` made a thumbnail of it and Diagnose listed it (the padded conversion then converted it) since 3.4.0-dev27; in 3.4.0-dev28 `compress` rewrote it as a photo, or, the run after a kill, removed it as a leftover and then failed on it (`ERROR`, exit 1), and `copy-exif` listed it. Nothing of a photo was lost or changed. It concerns only photos named `<8 digits>_<12 digits>_...`.
 
 ---
 
