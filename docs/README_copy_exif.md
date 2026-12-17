@@ -158,7 +158,9 @@ alone. `--dry-run` skips the cap entirely (nothing runs).
    a unit -- a program wrote it, no camera does -- with a TIFF that has a Photoshop block is such an
    ERROR on every run, `... tag 296 [1] -> [2]`: ImageMagick takes the unit of the block, and the TIFF
    would say inches where the JPEG says none); a TIFF with a tag that
-   cannot be read for that is compressed as before, and its line says `[tags not checked: ...]`. A ZIP
+   cannot be read for that (a tag given twice, a tag of the Exif 3 type) keeps its EXIF and is not compressed:
+   `OK+SKIP-ZIP (the tags cannot be read: ...)`, as compress refuses it (since 3.4.0-dev27; 3.4.0-dev21 to dev26
+   compressed it with `[tags not checked: ...]`, and a private tag was lost). A ZIP
    that cannot be moved into place (the TIFF held open by another program) is `ERROR (move failed) | <name> | EXIF copied, the TIFF stays uncompressed`,
    and its staged file is removed
 9. What a killed run left next to the TIFFs (a staged file, exiftool's temp file of one) is

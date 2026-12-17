@@ -5,11 +5,11 @@ a file or printed something wrong. For each one: which versions wrote such files
 and what to do. Everything else that was fixed is in [bugs_fixed.md](bugs_fixed.md).
 
 Most of them are tags and metadata that a compressed file lost or gained next to its original.
-Six lost a photo; the last of them, the third entry below, was fixed in 3.4.0-dev21.
+Six lost a photo; the last of them, the fifth entry below, was fixed in 3.4.0-dev21.
 Others changed pixel values: a signed, 32-bit integer or 16-bit float TIFF rewritten in another sample
 format, a 32- or 64-bit float TIFF rewritten with its samples rounded, a 16-bit TIFF taken for padded
 and rounded to 8 bits, and some rare kinds (CIELab, a planar palette, an alpha at an odd depth, YCbCr at an odd depth, whole-number
-samples of 24 to 31 bits). One, the fourth entry below, makes a negative of some kinds of gray TIFF: but for
+samples of 24 to 31 bits). One, the sixth entry below, makes a negative of some kinds of gray TIFF: but for
 two kinds named there, it loses no sample.
 
 ## Find the files a version wrote
@@ -42,6 +42,48 @@ Not found this way: a file rewritten before v2.8.0, and the ZIP that `copy-exif 
 writes (it adds no history entry).
 
 ## The list, newest first
+
+### The padded conversion wrote a 16-bit TransferFunction into the 8-bit file -- 3.4.0-dev5 to 3.4.0-dev26
+
+**What:** a TransferFunction (tag 301) holds one table of 2 ^ depth values per channel: 3 x 65,536 in a 16-bit RGB
+file, 3 x 256 in an 8-bit one. The wizard's padded conversion carried a 16-bit file's table byte for byte into its
+8-bit file. The picture is right; libtiff, and the programs built on it, ignore the tag of that file (`Incorrect count
+for "TransferFunction"; tag ignored`). The 16-bit original is in `OLD_PADDED\`.
+
+**Which versions:** 3.4.0-dev5 to 3.4.0-dev26 (development versions), for a file whose path has no `%` (with a `%` the
+same file was refused: `FAILED: metadata not carried`). 3.4.0-dev4 and earlier dropped the tag (the entry "The wizard's
+padded conversion lost tags" below). Since 3.4.0-dev27 such a file is not converted: `padded, but not converted: its
+TransferFunction cannot be carried to 8 bits`. A padded file with a TransferFunction is rare: none among the test files.
+
+**Which files** (in `cmd`; tested on a file 3.4.0-dev5 converted, listed, and on its original and an 8-bit file with a
+table of 768 values, not listed):
+
+```
+exiftool -r -ext tif -ext tiff -if "$IFD0:BitsPerSample =~ /^8( |$)/ and ($IFD0:TransferFunction =~ /(\d+) bytes/)[0] > 100000" -p "$Directory/$FileName" "D:\Photos"
+```
+
+**What to do:** keep the original in `OLD_PADDED\` next to each file it lists. To drop the tag that nothing reads,
+`exiftool -IFD0:TransferFunction= <file>`; to have a table of the right size, put the original back and keep it 16-bit.
+
+### copy-exif `--compress-zip` replaced a TIFF whose tags cannot be read, and lost a private tag -- before 3.4.0-dev27
+
+**What:** a TIFF with a tag given twice, or a tag of the type the newer Exif 3 added, cannot be read by the toolkit's
+own tag reader, so the check that the ZIP carried every tag cannot be made. `copy-exif --compress-zip` replaced such a
+TIFF with its ZIP all the same; a tag nothing carries (a private tag of a program) was lost with it. In place nothing
+else is left of it; with `--output-dir` the TIFF in the input folder is whole.
+
+**Which versions:** every version before 3.4.0-dev27. 3.4.0-dev21 to dev26 said so in the line: `OK+ZIP [tags not
+checked: ...]`; earlier versions said `OK+ZIP`. `compress` refuses the same file (`ERROR (metadata not carried: the
+tags cannot be read ...)`). Since 3.4.0-dev27 copy-exif writes the EXIF and no ZIP: `OK+SKIP-ZIP (the tags cannot be
+read: ...)`. No such file is known among real photos.
+
+**Which files:** the logs of 3.4.0-dev21 to dev26 name them (PowerShell, in the folder the backend ran from):
+
+```
+Select-String -Path "Logs\Copy-S5Pro-Exif\*.log" -Pattern "tags not checked" -Encoding UTF8 | Format-List Filename, Line
+```
+
+**What to do:** nothing brings the lost tag back but a copy of the TIFF made before the run.
 
 ### A page whose header does not fit what it holds was compressed with part of it -- before 3.4.0-dev25 (inside LZW and PackBits strips: before 3.4.0-dev26)
 

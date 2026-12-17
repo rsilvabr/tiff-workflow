@@ -295,10 +295,9 @@ class ZipStaged(NamedTuple):
     """What _zip_staged did. Neither `error` nor `skip` set: the staged file may be registered for the move.
     `error`: the ERROR result line -- the staged file is gone, and so is the copy in
     --output-dir. `skip`: why the ZIP step was not even tried; nothing was written, the EXIF
-    copy (and the copy in --output-dir) stays: OK+SKIP-ZIP. `note`: what the OK line adds."""
+    copy (and the copy in --output-dir) stays: OK+SKIP-ZIP."""
     error: str = ""
     skip: str = ""
-    note: str = ""
 
 
 def _zip_staged(run, name, tiff_target, facts, write_dst, timeout, load_factor, drop_copy, own, decode):
@@ -336,6 +335,13 @@ def _zip_staged(run, name, tiff_target, facts, write_dst, timeout, load_factor, 
         # wrong with the file: the ZIP step is skipped and the copy kept (audit round 34;
         # until then an ERROR on every run).
         return ZipStaged(skip="associated alpha that is not opaque")
+    # Tags tiffraw cannot parse (a tag given twice, a type of Exif 3) cannot be checked after the
+    # write, and a tag nothing carries would go with no copy kept (audit round 60, the whole-series
+    # review's m1: round 55 compressed such a file with "[tags not checked]", and a private tag was
+    # lost). compress refuses the same file: the EXIF is in, no ZIP is written.
+    unparsed = tw.tags_unreadable(tiff_target)
+    if unparsed:
+        return ZipStaged(skip=f"the tags cannot be read: {unparsed}")
 
     def drop_staged():
         tw.remove_quietly(write_dst)
@@ -396,40 +402,14 @@ def _zip_staged(run, name, tiff_target, facts, write_dst, timeout, load_factor, 
     # The size and the metadata, read back by an independent reader as in compress (audit round 55,
     # round 53's m1): until then nothing looked at them, and the ZIP takes the TIFF's place.
     diff = tw.tiff_metadata_diff(tiff_target, write_dst)
-    note = ""
     if diff:
-        unparsed = _unparsed_tag(tiff_target)
-        if unparsed and _same_page_sizes(tiff_target, write_dst):
-            note = f" [tags not checked: {unparsed}]"
-        else:
-            drop_staged()
-            return ZipStaged(error=f"ERROR (metadata not carried: {diff[0]} - original untouched) "
-                                   f"| {name}")
+        drop_staged()
+        return ZipStaged(error=f"ERROR (metadata not carried: {diff[0]} - original untouched) "
+                               f"| {name}")
     if not tw.pixel_identical(tiff_target, write_dst, timeout, load_factor):
         drop_staged()
         return ZipStaged(error=f"ERROR (ZIP pixel verification failed - original untouched) | {name}")
-    return ZipStaged(note=note)
-
-
-def _unparsed_tag(tiff):
-    """What tiffraw cannot parse of a TIFF that can be read -- a tag given twice, a type of Exif 3
-    -- or "". Such a file has always been compressed here, and its picture comes out right (audit
-    round 55): it still is, and the line says that its tags were not checked."""
-    try:
-        tw.tiffraw.read_structure(tiff)
-    except tw.tiffraw.TiffRawError as e:
-        return "" if tw.open_problem(tiff) else tw.one_line(str(e))[:120]
-    return ""
-
-
-def _same_page_sizes(a, b):
-    """The same number of pages, each of the same width and height, read without the tags that
-    cannot be parsed. False when a file cannot be read."""
-    try:
-        sizes = [tw.tiffraw.page_numbers(p, (256, 257)) for p in (a, b)]
-    except tw.tiffraw.TiffRawError:
-        return False
-    return bool(sizes[0]) and sizes[0] == sizes[1]
+    return ZipStaged()
 
 
 def process_pair(run, p, write_dir, final_dir, load_factor):
@@ -727,7 +707,7 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
 
     drop_copy()
     head = "WARN (heuristic JPEG match)" if heur else "OK+ZIP"
-    return PairResult(f"{head}{zipped.note} | {name} <= {jpeg_name}{heur_suffix}{raw_suffix}",
+    return PairResult(f"{head} | {name} <= {jpeg_name}{heur_suffix}{raw_suffix}",
                       staged=staging_name,
                       src_length=read_length, src_mtime_ns=read_mtime_ns, dst_seen=dst_seen,
                       dst_seen_as=dst_seen_as)

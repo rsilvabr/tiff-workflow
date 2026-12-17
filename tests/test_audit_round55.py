@@ -529,8 +529,10 @@ def test_delete_keeps_a_backup_it_cannot_read_once(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("odd", ["a private tag twice", "a type of Exif 3"])
-def test_copy_exif_still_compresses_a_file_with_a_tag_nobody_reads(tmp_path, odd):
-    """Its tags cannot be checked after the ZIP, and the line says so; a wrong kind is refused."""
+def test_copy_exif_writes_no_zip_of_a_file_with_a_tag_nobody_reads(tmp_path, odd):
+    """Its tags cannot be checked after the ZIP: the EXIF is written and no ZIP (audit round 60, the
+    whole-series review's m1; until then `OK+ZIP [tags not checked: ...]`, and a private tag was lost).
+    A wrong kind is refused for that reason first."""
     files, folder = folder_of(tmp_path, {
         "good": [dict(colour(RGB), tags=ODD[odd])],
         "lost": [dict(gray(BLACK, ALPHA, planar=2), tags=ODD[odd])]},
@@ -539,9 +541,8 @@ def test_copy_exif_still_compresses_a_file_with_a_tag_nobody_reads(tmp_path, odd
     rc, out = run_backend(LANES[0], COPY_EXIF, ["--input-dir", folder, "--compress-zip"], tmp_path)
     assert rc == 0, out
     assert judged(before["good"], files["good"]) == ""
-    assert tiffgen.read(files["good"])[0][1][259] == (8,)
-    (line,) = [ln for ln in out.splitlines() if f"| {files['good'].name} <= " in ln]
-    assert "OK+ZIP [tags not checked: tag " in line, line
+    assert tiffgen.read(files["good"])[0][1][259] == (1,)
+    assert "OK+SKIP-ZIP (the tags cannot be read: tag " in out and f"| {files['good'].name}" in out, out
     assert f"OK+SKIP-ZIP (page 0 {LOST}) | {files['lost'].name}" in out, out
     assert np.array_equal(tiffgen.read(files["lost"])[0][0], before["lost"][0][0])
 

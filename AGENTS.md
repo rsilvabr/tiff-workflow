@@ -47,8 +47,12 @@ starts it.
   "padded" of what it did not read to the end: a page with the predictor whose differences could be padded is a
   `candidate` (the sums can leave the 8 bits), LZW, PackBits and tiles are `unread`, and ImageMagick settles those
   (`_page_by_magick` -> `_page_is_padded`: the plain name, one decode, colour and extra samples apart) -- after
-  `_unproven_page`, for it reads some kinds wrong. Only `padded` is offered; a file the conversion would refuse is
-  `refused`, with the reason (its samples ARE padded: the WRITE is wrong). Damage is an error, never a verdict.
+  `_unproven_page`, for it reads some kinds wrong (asked WITHOUT the decode: Diagnose writes nothing, round 60; the
+  conversion asks it again with it). Only `padded` is offered; a file the conversion would refuse is
+  `refused`, with the reason (its samples ARE padded: the WRITE is wrong; round 60: also a 16-bit page with a
+  tag of 2 ^ depth values, `_DEPTH_SIZED_TAGS` -- TransferFunction, GrayResponseCurve, ColorMap -- which no 8-bit copy
+  carries as it is: carried byte for byte libtiff ignores it, through the MIE container exiftool refuses it).
+  Damage is an error, never a verdict.
   `unfit` = the header does not fit the samples (round 56: no SamplesPerPixel, another number of strips or depths;
   round 57: an 8-bit page too, in a file with a 16-bit page -- the conversion rewrites it):
   not judged, and NEVER given to ImageMagick, which goes by the same header. A strip table is read only where it has
@@ -56,8 +60,8 @@ starts it.
   of uncompressed strips are taken as libtiff takes them (`_PageReader.strips`). The verdict and the cache (`"v": 2`,
   saved every 30 s; `refused` and errors never in it) authorise nothing: the conversion proves each file itself.
   **The padded conversion** (round 56) in order: `tw.file_identity`; `_prove_padded` -- EVERY 16-bit page padded, as the
-  file is now, the pages counted alike by the scan, `read_structure`, exiftool and ImageMagick -- before anything is
-  written; the write to a temp sibling NEXT TO THE PHOTO (the owner's decision; a folder the user names gets a
+  file is now, the pages counted alike by the scan, `read_structure`, exiftool and ImageMagick, no `_DEPTH_SIZED_TAGS`
+  -- before anything is written; the write to a temp sibling NEXT TO THE PHOTO (the owner's decision; a folder the user names gets a
   staged name); the metadata gate; the two witnesses; `tw.source_state` before the link and again before the rename.
   **Two witnesses**: ImageMagick's compare of every page pair, and `tiffraw.compare_samples`, which reads the WRITTEN
   file and the source itself. ImageMagick is the writer, and reads what it wrote wrong the same way twice (rounds 54, 55):
@@ -94,7 +98,8 @@ starts it.
   `_CMDLINE_SPILL_CHARS`.
 - `tiff_workflow/tiffraw.py` -- a TIFF reader of the standard library (audit round 36): the
   main chain of IFDs and the bytes of their tags (`read_structure`, `canonical`; `page_numbers`: a few
-  tags of every page, without judging the rest, round 55), the Deflate
+  tags of every page, without judging the rest, round 55; `page_tags`: which of them a page has and how many
+  values, none read -- a 16-bit TransferFunction has 196,608, more than `page_numbers` reads, round 60), the Deflate
   check of every strip (`check_deflate`, the first half of `tw.zip_integrity` since round 37), the samples of every
   16-bit page (`sample_scan`, round 55b: what Diagnose asks), every sample of a written file against its source
   (`compare_samples`, round 56: the second witness of the padded conversion), the fit check of every page at
@@ -102,7 +107,9 @@ starts it.
   LZW and PackBits strip and tile -- LZW and PackBits by decoders of its own, libtiff's rules, compared with imagecodecs
   in the tests; LZW in Python is ~10 MiB/s with the interpreter held, so it is asked where the original does not
   outlive the run: compress where the output replaces its source, copy-exif --compress-zip in place, the padded
-  conversion, Delete OLD_TIFFs and Restore; LZW read as libtiff 4.7 reads it -- past the 4,096th entry of a table with no Clear too, to its 5,119 places -- up to a code nobody can read; the limits it
+  conversion, Delete OLD_TIFFs and Restore -- never by Diagnose (round 60: 83 s against 8 s for 5 LZW photos); its
+  `stop` (the wizard's `_stopping`, the backends' `tw.tasks_stopping`, which `run_tasks` sets when it is left) is asked
+  between strips and between 1 MiB blocks of one, and raises `TiffStopped`, never "it fits"; LZW read as libtiff 4.7 reads it -- past the 4,096th entry of a table with no Clear too, to its 5,119 places -- up to a code nobody can read; the limits it
   does not see are listed in known_issues.md), and `append_tags`, which adds tags to a file THIS run
   wrote (a new IFD at the end, flushed, then one pointer swapped, then the file READ BACK --
   anything but "what it said plus the new tags" puts the pointer back and refuses; never an
@@ -188,8 +195,13 @@ starts it.
   round 43 (`land_copy`, `PairResult.dst_seen`); a destination `tw.presence` cannot read is
   `ERROR (tw.UNREADABLE_DESTINATION)` in both backends, also with `--overwrite`.
   The rename that replaces is `move_file_replacing` (`os.replace`, MoveFileEx REPLACE_EXISTING),
-  the only place `os.replace` appears; `shutil.move` appears nowhere (round 28: a delete
-  followed by a rename left a photo's place empty).
+  the backends' only one. `os.replace` appears in four more places, each a rename of a file the
+  same code wrote or proved, onto a name it chose and saw (round 60, the whole-series review's m6):
+  the padded landing (`_land_padded_conversion`: the converted file brought from the temp folder
+  the user named to its temp sibling; that sibling over the photo, after `_photo_changed`; the photo
+  to its `OLD_PADDED\` name, seen free, where no hard link can be made) and `tools/move_old_backups.py`
+  (its `.copying` file, compared by SHA-256, onto a destination it saw empty). Add no other;
+  `shutil.move` appears nowhere (round 28: a delete followed by a rename left a photo's place empty).
   The rename refuses a READ-ONLY destination: the attribute is cleared for the swap and
   restored when the swap fails; a hard link shares the attribute with the original
   (`_land_padded_conversion` in the wizard). A read-only original gets it back after the swap,
@@ -261,7 +273,8 @@ starts it.
   only when the second rule says so (`thumbnail_safe_source`); anything else is an ERROR.
   Delete OLD_TIFFs keeps a pair whose Deflate BACKUP is damaged (`BACKUP_DAMAGED`).
   copy-exif's ZIP passes the metadata gate too since round 55 (`_zip_staged`); a TIFF tiffraw cannot
-  parse is checked for its page sizes only, and its line says `[tags not checked: ...]`.
+  parse gets no ZIP, `OK+SKIP-ZIP (the tags cannot be read: ...)`, as compress refuses it (round 60; rounds 55-59
+  compressed it with `[tags not checked]`, and a private tag was lost).
   `pixel_identical` (and the wizard's `_pages_identical`) cannot see the colour under alpha 0 nor
   a float sample moved by one ulp (audit round 46, D-5, documented): a file with a float page is
   therefore never rewritten (`tw.layout_has_float`: SKIP in every mode, `OK+SKIP-ZIP` in

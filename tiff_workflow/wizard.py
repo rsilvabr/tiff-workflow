@@ -1384,9 +1384,9 @@ def _stopping() -> bool:
 def _run_pool(items: list, work, workers: int, on_done, error_result, verb: str,
               on_stop=None) -> None:
     """`work(item)` for every item on `workers` threads (Diagnose's check, the padded
-    conversion). Each result is handed to `on_done(n, result)` on THIS thread as soon as it
-    is in (n counts from 1); a work that raised is replaced by `error_result(item, exc)`.
-    A progress line every 25 items. On Ctrl+C the items not started yet are cancelled
+    conversion, Delete OLD_TIFFs' comparison). Each result is handed to `on_done(n, result)` on THIS
+    thread as soon as it is in (n counts from 1); a work that raised is replaced by
+    `error_result(item, exc)`. A progress line every 25 items (none when `verb` is empty). On Ctrl+C the items not started yet are cancelled
     instead of all being run first, and _stopping tells the running ones. With `on_stop` the pool
     then waits for those, and hands it every result nobody was given (the padded conversion: an 8-bit
     file that will not land). A second Ctrl+C ends the wait."""
@@ -1415,7 +1415,7 @@ def _run_pool(items: list, work, workers: int, on_done, error_result, verb: str,
                         result = error_result(futures[future], e)
                     on_done(done, result)
                     given.add(future)
-                    if done % 25 == 0 and done < total:
+                    if verb and done % 25 == 0 and done < total:
                         spent = time.time() - t_start
                         _say(f"  {done}/{total} {verb} in {_fmt_duration(spent)} -- about "
                              f"{_fmt_duration(spent / done * (total - done))} left", "cyan")
@@ -3507,7 +3507,7 @@ _COLOUR_NAMES = {"3": "palette", "8": "CIELab", "9": "ICCLab", "10": "ITULab"}
 _PAGES_UNREAD = "the pages cannot be read"
 
 
-def _unproven_page(path: Path, layout: List[Dict]) -> str:
+def _unproven_page(path: Path, layout: List[Dict], decode: bool = True) -> str:
     """"" when the pixel compares above can judge every page of `layout` (_tiff_sample_layout of
     `path`), else the first page they cannot, as "page N holds ...". A closed list, each kind
     measured in audit round 54 with one sample moved by 1, channel by channel: unsigned samples,
@@ -3518,7 +3518,10 @@ def _unproven_page(path: Path, layout: List[Dict]) -> str:
 
     Not judged either, at any depth, a page ImageMagick writes wrong, the same way on both sides
     of every compare: tw.written_wrong, the one question of every writer (audit round 55; the
-    checker's B2 and B3 of round 54). Its answer is a tw.WrittenWrong."""
+    checker's B2 and B3 of round 54). Its answer is a tw.WrittenWrong. `decode`: written_wrong's --
+    False for Diagnose alone, which writes nothing (audit round 60: it decoded every LZW and PackBits
+    16-bit file in Python, 12 times slower than 3.4.0-dev25); the conversion asks it again with the
+    decode before it writes (_prove_padded). Ctrl+C stops a decode at its next block (_stopping)."""
     for i, page in enumerate(layout):
         fmt, bits = str(page.get("fmt", "1")), str(page["bits"]).split()
         if fmt != "1":
@@ -3531,7 +3534,7 @@ def _unproven_page(path: Path, layout: List[Dict]) -> str:
         if page["cls"] not in ("gray", "rgb", "5"):
             return f"page {i} holds 16-bit {_COLOUR_NAMES.get(page['cls'], 'Photometric ' + page['cls'])} samples"
     try:
-        wrong = tw.written_wrong(str(path))
+        wrong = tw.written_wrong(str(path), decode=decode, stop=_stopping)
         if wrong:
             return wrong
         for i, tags in enumerate(tw.tiffraw.page_numbers(str(path), (262,))[:len(layout)]):
@@ -3651,7 +3654,7 @@ def _wrong_copy_refusal(old_path: Path, new_path: Path) -> str:
     ImageMagick, which reads them alike. Two files with the same bytes are no copy ImageMagick
     wrote, and pass. A backup that cannot be read for it is refused."""
     try:
-        wrong = tw.written_wrong(str(old_path))
+        wrong = tw.written_wrong(str(old_path), stop=_stopping)
     except (tw.tiffraw.TiffRawError, OSError) as e:
         return f"the pages of the backup cannot be read ({tw.one_line(str(e))[:200]})"
     if not wrong:
@@ -4077,17 +4080,40 @@ def _depth_by_magick(path: Path) -> str:
     raise _Unchecked(f"magick identify failed: {err}")
 
 
+#: Tags whose number of values follows the depth of the samples: one table of 2 ** BitsPerSample values
+#: (per channel). A 16-bit page holds 65,536 of them, where its 8-bit copy needs 256: carried byte for
+#: byte, libtiff ignores the tag of the copy ("Incorrect count"), and through the MIE container exiftool
+#: refuses to write it (audit round 60, the whole-series review's m3). The padded conversion refuses such
+#: a file, by either route. ColorMap's 16-bit pages (palette) are refused before it (_unproven_page).
+_DEPTH_SIZED_TAGS = {301: "TransferFunction", 291: "GrayResponseCurve", 320: "ColorMap"}
+
+
+def _depth_sized_tag(path: Path) -> str:
+    """"" or why the padded conversion refuses `path`: a 16-bit page holds a tag of _DEPTH_SIZED_TAGS,
+    which no 8-bit copy can carry as it is. Raises tw.tiffraw.TiffRawError where the tags cannot be read
+    (never "nothing there"). Their values are not read: 196,608 of them are more than page_numbers reads."""
+    depths = tw.tiffraw.page_numbers(str(path), (258,))
+    for i, tags in enumerate(tw.tiffraw.page_tags(str(path), tuple(_DEPTH_SIZED_TAGS))):
+        if i >= len(depths) or set(depths[i].get(258, [1])) != {16}:
+            continue
+        for code, name in _DEPTH_SIZED_TAGS.items():
+            if tags.get(code, (0, 0))[1]:
+                return f"{'' if i == 0 else f'page {i}: '}its {name} cannot be carried to 8 bits"
+    return ""
+
+
 def _layout_to_convert(path: Path) -> Tuple[List[Dict], str]:
     """(the sample layout of a padded file, "" or why the padded conversion refuses it:
-    _unproven_page, the conversion's own question). Samples that are padded are no promise that
-    ImageMagick reads or writes them right."""
+    _unproven_page, the conversion's own question, asked without the decode: Diagnose writes nothing,
+    and the conversion asks it again with it; audit round 60). Samples that are padded are no promise
+    that ImageMagick reads or writes them right."""
     why = tw.open_problem(path)
     if why:
         raise _Unchecked(f"cannot be opened: {why}")
     layout = _tiff_sample_layout(path)
     if layout is None:
         raise _Unchecked("ERROR: the sample layout cannot be read")
-    why = _unproven_page(path, layout)
+    why = _unproven_page(path, layout, decode=False)
     if why.startswith(_PAGES_UNREAD):
         raise _Unchecked(f"ERROR: {why}")
     return layout, why
@@ -4178,6 +4204,14 @@ def _file_verdict(path: Path, budget: Optional["_MemoryBudget"]) -> Tuple[str, s
         if refusal:         # a page ImageMagick reads wrong, next to one that is settled
             detail += f"; {_pages_text(open_)} not judged: {refusal}"
         return "partly" if padded else "real", detail, tuple(pages)
+    if not refusal:
+        # the conversion's own question (_prove_padded), asked of a file proven padded alone: a real
+        # photo with a TransferFunction is "real 16-bit" (audit round 60)
+        try:
+            refusal = _depth_sized_tag(path)
+        except tw.tiffraw.TiffRawError as e:
+            raise _Unchecked(f"ERROR: {_PAGES_UNREAD} ({tw.one_line(str(e))[:200]})") from None
+        open_ = []
     if refusal:
         return ("refused", ("not judged: " if open_ else "padded, but not converted: ") + refusal,
                 tuple(pages))
@@ -4216,9 +4250,7 @@ def _is_temp_file_name(name: str) -> bool:
     """A staged file or a temp sibling of this toolkit, by its name, as the backends leave them out:
     since audit round 56 the padded conversion writes next to the photos. Not one whose id is digits
     only: that is a photo with a date in front (tw.sweep_leftovers, condition 6)."""
-    m = tw.LEFTOVER_NAME_RE.search(name)
-    ids = re.search(r"([0-9a-f]{8})_([0-9a-f]{12})", m.group(0), re.I) if m else None
-    return ids is not None and not (ids.group(1) + ids.group(2)).isdigit()
+    return tw.is_leftover_name(name)
 
 
 def _diagnose_targets(roots, scope: str = "", skip_names: str = "",
@@ -4971,6 +5003,14 @@ def _prove_padded(path: Path) -> Tuple[List[Dict], Optional[Tuple[str, Optional[
     unproven = _unproven_page(path, layout)
     if unproven:
         return no("samples_not_judged", unproven)
+    # a tag of 65,536 values per channel no 8-bit copy carries as it is: refused by either route of the
+    # metadata, with or without a % in the path (audit round 60)
+    try:
+        depth_sized = _depth_sized_tag(path)
+    except tw.tiffraw.TiffRawError as e:
+        return no("page_layout_unreadable", tw.one_line(str(e))[:200])
+    if depth_sized:
+        return no("depth_sized_tag", depth_sized)
     if not any(_is_16bit_page(p) for p in layout):
         return no("not_16bit")      # an old verdict: the file is not what was diagnosed
     by_magick = _tiff_page_count(path)
@@ -5394,7 +5434,7 @@ def _padded_outcome(status: str, error: Optional[str],
     if status == "real_16bit":
         return (f"    SKIPPED: {error or 'the file holds'} real 16-bit data -- {kept}, "
                 "nothing written", "yellow")
-    if status == "not_proven":
+    if status in ("not_proven", "depth_sized_tag"):
         return f"    SKIPPED: {error} -- {kept}, nothing written", "yellow"
     if status == "page_layout_unreadable":
         return (f"    FAILED: page layout unreadable{': ' + error if error else ''} -- {kept}, "
@@ -5792,20 +5832,32 @@ def _purge_verify(items: list, cfg) -> Tuple[list, list, Dict]:
     # Python, about 10 MB a second: said first, and a line every _PURGE_PROGRESS_EVERY pairs or
     # _PURGE_PROGRESS_S seconds, so that a long decode does not look frozen (round 59's m3)
     _say(f"Comparing {len(items)} pair(s){_purge_decode_note(items)}...", "dim")
-    total, done, t_start = len(items), 0, time.time()
-    said = t_start
-    with _timeout_load(workers), \
-            concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
-        for item, (result, before) in zip(items, executor.map(_purge_check, items)):
-            checked_as[(item[0], item[1])] = before
-            if result:
-                (orphans if result[2] == _MISSING_PARENT else mismatches).append(result)
-            done += 1
-            now = time.time()
-            if done < total and (done % _PURGE_PROGRESS_EVERY == 0 or now - said >= _PURGE_PROGRESS_S):
-                said = now
-                _say(f"  {done}/{total} pairs compared in {_fmt_duration(now - t_start)} -- about "
-                     f"{_fmt_duration((now - t_start) / done * (total - done))} left", "cyan")
+    total, t_start = len(items), time.time()
+    said = [t_start]
+    got: Dict[int, Any] = {}
+
+    def done_one(done: int, result) -> None:
+        index, verdict = result
+        got[index] = verdict
+        now = time.time()
+        if done < total and (done % _PURGE_PROGRESS_EVERY == 0 or now - said[0] >= _PURGE_PROGRESS_S):
+            said[0] = now
+            _say(f"  {done}/{total} pairs compared in {_fmt_duration(now - t_start)} -- about "
+                 f"{_fmt_duration((now - t_start) / done * (total - done))} left", "cyan")
+
+    def failed(_item, exc):
+        raise exc               # as before: an exception nobody expected ends the purge, nothing deleted
+
+    # _run_pool, not a plain executor (audit round 60): on Ctrl+C the pairs not started are cancelled and
+    # a decode in flight stops at its next block (_stopping), where the `with` of an executor waited for
+    # every pair of the tree, each decoded to its end
+    _run_pool(list(enumerate(items)), lambda numbered: (numbered[0], _purge_check(numbered[1])), workers,
+              done_one, failed, "")
+    for index, item in enumerate(items):         # in the order of the pairs, whatever order they ended in
+        result, before = got[index]
+        checked_as[(item[0], item[1])] = before
+        if result:
+            (orphans if result[2] == _MISSING_PARENT else mismatches).append(result)
     return orphans, mismatches, checked_as
 
 

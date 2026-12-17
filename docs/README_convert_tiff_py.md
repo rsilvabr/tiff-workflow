@@ -271,6 +271,9 @@ difference (since 3.4.0-dev7).
 The time typed back to confirm must be a clock time within a minute of the computer's
 (`H:MM` or `HH:MM`; `99:99` passed until 3.4.0-dev15).
 
+Ctrl+C during the comparison stops it at once, and nothing is deleted (since 3.4.0-dev27; until then the
+comparison went on with every pair of the tree first, each LZW or PackBits backup decoded to its end).
+
 A "backup" that is the photo itself is never deleted (since 3.4.0-dev17): where `OLD_TIFFs` is a
 junction to the photo's own folder, or the two names are one file (a hard link), the file would be
 compared with itself. It is kept as `MISMATCH ... this is the photo itself, not a second copy of
@@ -291,14 +294,15 @@ the samples of the file itself and compares the two bytes of each one, on **ever
 infrared page or channel, a preview, an alpha and the colour under fully transparent pixels count too. It stops at the
 first block that proves a page real, so a real photo answers after its first 64 KB. Only a page stored in a way that is
 not read there (LZW, PackBits, tiles; a padded-looking page with a Deflate predictor) goes to ImageMagick. Nothing is
-written, and nothing is copied to `%TEMP%`. Until 3.4.0-dev21 ImageMagick decoded page 0 of each file (2 to 6 GB of memory and
+written, and nothing is copied to `%TEMP%`. Diagnose does not decode LZW or PackBits strips itself (3.4.0-dev26 did, 12
+times slower); the conversion does, before it writes (below). Until 3.4.0-dev21 ImageMagick decoded page 0 of each file (2 to 6 GB of memory and
 seconds per photo), and the other pages were not looked at.
 
 | Verdict | What it means | Offered for conversion |
 |---|---|---|
 | `PADDED` | every 16-bit page is 8-bit data (8-bit thumbnail pages do not matter) | **yes** |
 | `partly padded: page 0 padded, page 2 real 16-bit` | a page holds real 16-bit data, an infrared page for example | never |
-| `padded, but not converted: <reason>` | 8-bit data, but the conversion refuses the file: a kind that ImageMagick writes wrong, or that cannot be checked afterwards | never |
+| `padded, but not converted: <reason>` | 8-bit data, but the conversion refuses the file: a kind that ImageMagick writes wrong, or that cannot be checked afterwards, or a tag that cannot be carried to 8 bits (a TransferFunction) | never |
 | `not judged: <reason>` | only ImageMagick could read the page, and it reads that kind wrong; or the page does not fit its samples: it does not say how many channels it has, or holds another number of strips or bytes than it says | never |
 | `real 16-bit` | no page is padded | never |
 | `real 16-bit (the low byte of every sample of page 0 is 0)` | 8-bit data times 256. Turned into 8 bits its white would become brighter, so it is only named | never |
@@ -351,13 +355,16 @@ When padded files are found, the workflow offers to rewrite them as 8-bit ZIP. W
 
 Skipped, with the reason, and never changed: a file of a kind that ImageMagick writes wrong (the ones that compress refuses,
 [README_compress_tiff_zip.md](README_compress_tiff_zip.md)) or whose samples the comparison cannot judge (signed, premultiplied
-transparency, Lab or YCbCr at 16 bits); a file with a broken directory, or whose pages are not counted alike by the
+transparency, Lab or YCbCr at 16 bits); a file whose 16-bit page has a TransferFunction (or a GrayResponseCurve): a table
+of 65,536 values per channel that no 8-bit file can carry as it is, `SKIPPED: its TransferFunction cannot be carried to 8
+bits` (since 3.4.0-dev27; earlier versions carried it into the 8-bit file, where nothing reads it); a file with a broken directory, or whose pages are not counted alike by the
 wizard and ImageMagick. Diagnose asks nearly the same questions and does not offer such a file. A photo whose path
 has more than 233 characters needs a temp folder with a short path: the file next to it would pass Windows' 259.
 What earlier versions changed: [known_issues.md](known_issues.md).
 
 Ctrl+C ends the conversion in a few seconds: a file that is being put in its place is finished, the others stay as they
-were, and their 8-bit files are deleted. If the wizard is killed (the task manager, a power cut), the photo is
+were, and their 8-bit files are deleted. A file whose strips are being decoded stops at the next block (since
+3.4.0-dev27; 3.4.0-dev26 decoded it to its end). If the wizard is killed (the task manager, a power cut), the photo is
 still whole, under its own name or in `OLD_PADDED\`, and an 8-bit file can stay beside it, named
 `<photo>.tif.<8 hex>_<12 hex>.tif`. Diagnose leaves such files out and names each one. A Diagnose preset saved with the
 conversion (also when it finds nothing padded) and the menu's conversion remove those beside any photo they found, and so

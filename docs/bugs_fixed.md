@@ -12,6 +12,72 @@ This document tracks critical and significant bug fixes applied to the TIFF Work
 > that way now. Rounds 8-14 shipped after v2.2 and make up **v2.3**. Rounds 15-16 make up **v2.4**,
 > rounds 17-22 **v2.5**.
 
+## v3.4.0-dev27 - Audit round 60: the six minors of the whole-series review of rounds 41-59
+
+Tests: `tests/test_audit_round60.py`; `tests/test_audit_round55.py` and `tests/test_audit_round56.py` changed with it.
+
+### LOW - copy-exif `--compress-zip` replaced a TIFF whose tags cannot be read, and a private tag was lost (m1)
+**Issue:** where `tw.tiff_metadata_diff` could not read the source's tags (a tag given twice, a type of Exif 3) and the page
+sizes were equal, round 55 dropped the gate's answer: the ZIP took the TIFF's place with no copy kept, `OK+ZIP [tags not
+checked: ...]`, exit 0, and a private tag nothing carries was lost (`carry_missing_tags` cannot read such a file either, so
+decision 46 never fired). `compress --mode 8` refuses the same file.
+- **Fix:** `_zip_staged` asks `tw.tags_unreadable` before anything is written: such a file keeps its EXIF and gets no ZIP,
+  `OK+SKIP-ZIP (the tags cannot be read: ...)`. A metadata difference after the write is an ERROR, with no exception left
+  (`_same_page_sizes` and the OK line's note are gone). known_issues.md has the entry.
+- **Files:** `tiff_workflow/copy_exif_to_tiff.py` (`_zip_staged`, `ZipStaged`), `tiff_workflow/common.py` (`tags_unreadable`), `tests/test_backend_invariants.py` (FakeTools)
+
+### LOW - Diagnose decoded every LZW and PackBits 16-bit file in Python, and Ctrl+C did not stop a decode (m2)
+**Issue:** round 59 made `tw.written_wrong` decode compressed strips by default, and Diagnose asked it (`_layout_to_convert`
+-> `_unproven_page`) of every file ImageMagick settles: 5 real LZW photos, 650 MiB, took 83 s against 8 s, for a task that
+writes nothing. `page_fits` had no stop: after Ctrl+C Diagnose's threads decoded on for 50 s, and the pool of the conversion
+waits for its threads. A stop raised inside `fit()` would have been taken for "nothing can be told" -- "it fits".
+- **Fix:** `_unproven_page(..., decode=)`, False from `_layout_to_convert` alone; the conversion asks it again with the
+  decode (`_prove_padded`), and so do Delete OLD_TIFFs and Restore. `page_fits(..., stop=)` and `written_wrong(..., stop=)`:
+  asked between strips and between 1 MiB blocks of a strip that is decoded (`_until_stopped`), it raises `TiffStopped`,
+  which `fit()` and `compare_samples` pass on. The wizard passes `_stopping`; in the backends `run_tasks` sets
+  `tw.tasks_stopping` when it is left before its end (Ctrl+C), before it waits for the workers in flight. After Ctrl+C
+  Diagnose's threads end in 1.5 s (s6). A dry run of mode 8 still decodes: it says what the run will. Delete OLD_TIFFs
+  compared its pairs in an executor's `with`, which after Ctrl+C (or a pair that raised) waited for EVERY pair of the tree,
+  each decoded to its end (5 LZW backups, Ctrl+C at 3 s: 45 s); it runs in `_run_pool` now (pairs not started cancelled,
+  the one in flight told by `_stopping`; 3.3 s), its lists still in the order of the pairs.
+- **Files:** `tiff_workflow/tiffraw.py` (`page_fits`, `_PageReader.fit`/`stored`, `_decoded_length`, `_until_stopped`,
+  `compare_samples`), `tiff_workflow/common.py` (`written_wrong`, `run_tasks`, `tasks_stopping`), `tiff_workflow/wizard.py`
+  (`_unproven_page`, `_layout_to_convert`, `_wrong_copy_refusal`, `_purge_verify`, `_run_pool`)
+
+### LOW - the padded conversion wrote a 16-bit TransferFunction into the 8-bit file; with `%` in the path it refused it (m3)
+**Issue:** TransferFunction (301) has 2 ^ depth values per channel. The conversion carried a 16-bit file's 196,608 byte for
+byte (`carry_missing_tags`) and the gate called them equal; libtiff ignores the tag of the 8-bit file (`Incorrect count`).
+Through the MIE container (a `%` in the path) exiftool refuses to write it: `FAILED: metadata not carried`. Two paths, two
+answers. Since 3.4.0-dev5 (3.4.0-dev4 dropped the tag).
+- **Fix:** one rule before anything is written: a 16-bit page with a tag of `_DEPTH_SIZED_TAGS` (TransferFunction,
+  GrayResponseCurve, ColorMap -- the tags whose size follows the depth) is refused, `SKIPPED: its TransferFunction cannot be
+  carried to 8 bits -- original preserved, nothing written` (`_prove_padded`, status `depth_sized_tag`), and Diagnose calls
+  such a padded file `refused` (`_file_verdict`, after every page is judged: a real photo with one is `real 16-bit`). The
+  tags are read with `tiffraw.page_tags`, which reads no value: `page_numbers` refuses a tag of more than 65,535. known_issues.md
+  has the entry and a filter, tested on a file 3.4.0-dev5 converted.
+- **Files:** `tiff_workflow/wizard.py` (`_DEPTH_SIZED_TAGS`, `_depth_sized_tag`, `_prove_padded`, `_file_verdict`,
+  `_padded_outcome`), `tiff_workflow/tiffraw.py` (`page_tags`)
+
+### LOW - `thumbnails` made a thumbnail of a temp file (m4)
+**Issue:** `_discover` left out thumbnails and tool folders, not the staged files and temp siblings a killed run leaves
+(`<photo>.<8 hex>_<12 hex>.tif`), which compress, copy-exif and Diagnose leave out.
+- **Fix:** `tw.is_leftover_name`, Diagnose's rule moved to the common module: `tw.LEFTOVER_NAME_RE`, but not a name whose
+  id and hex are digits only -- a photo with a date in front (`20190815_201908151430_scan.tif`), which the bare pattern of
+  compress and copy-exif leaves out too. The log line names them.
+- **Files:** `tiff_workflow/generate_thumbnails.py` (`_discover`), `tiff_workflow/common.py` (`is_leftover_name`),
+  `tiff_workflow/wizard.py` (`_is_temp_file_name`)
+
+### LOW - six tests of round 56 failed in a shell without `PYTHONIOENCODING` (m5)
+**Issue:** `test_v8_killed_at_every_step`'s child prints a Japanese folder name to a pipe; under cp1252 (Git Bash) it died
+with `UnicodeEncodeError`. The product is not involved.
+- **Fix:** the child gets `PYTHONIOENCODING=utf-8`.
+- **Files:** `tests/test_audit_round56.py`
+
+### LOW - AGENTS.md said `os.replace` appears in one place; it appears in five (m6)
+- **Fix:** AGENTS.md names the four others (the padded landing's three renames, `tools/move_old_backups.py`'s verified
+  copy) and the rule they follow; `test_os_replace_is_where_agents_md_says` counts them.
+- **Files:** `AGENTS.md`, `tests/test_audit_round60.py`
+
 ## v3.4.0-dev26 - Audit round 59: the three minors of round 58's check
 
 Tests: `tests/test_audit_round59.py`. The round's check rejected its first commit (B1, m1-m3 of the check); the fix pass
@@ -398,7 +464,8 @@ range wraps around: a near-white pixel's blue of 255 became 0. `OK` in modes 0-7
 ### MEDIUM - copy-exif never checked the size and the metadata of its ZIP (round 53's m1)
 **Issue:** the pixel compare calls a cut of a flat border identical, and sees no tag; the ZIP replaces the TIFF.
 - **Fix:** `tw.tiff_metadata_diff` before the pixel gate, as in compress: `ERROR (metadata not carried: ...)`. A TIFF with a tag
-  tiffraw cannot parse cannot be checked: its page sizes are, and the line says `OK+ZIP [tags not checked: ...]`.
+  tiffraw cannot parse cannot be checked: its page sizes are, and the line says `OK+ZIP [tags not checked: ...]`
+  (round 60: such a file gets no ZIP, `OK+SKIP-ZIP (the tags cannot be read: ...)`).
 - **Two values that are no loss** (the fix pass, the checker's B2: the new check refused files that were
   compressed before; `_follows_the_tiff`, for compress, Delete OLD_TIFFs and Restore too). In a path with a `%` the Photoshop block goes through
   ImageMagick, which sets the resolution in it, and its display unit, to the TIFF's own -- which copy-exif just made the

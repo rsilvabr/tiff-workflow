@@ -71,6 +71,16 @@ UNKNOWN_IMAGE_PIXELS = 150000000
 LEFTOVER_NAME_RE = re.compile(
     r"^[0-9a-f]{8}_[0-9a-f]{12}_.+\.tiff?$|\.[0-9a-f]{8}_[0-9a-f]{12}\.tiff?$", re.I)
 
+
+def is_leftover_name(name):
+    """`name` is a staged file or a temp sibling of this toolkit (LEFTOVER_NAME_RE) -- but not one whose
+    id and hex are digits only: that is a photo with a date in front (`20190815_201908151430_scan.tif`;
+    _name_hex never writes such a name, condition 6 of sweep_leftovers). Diagnose's and thumbnails'
+    rule (audit round 60)."""
+    m = LEFTOVER_NAME_RE.search(name)
+    ids = re.search(r"([0-9a-f]{8})_([0-9a-f]{12})", m.group(0), re.I) if m else None
+    return ids is not None and not (ids.group(1) + ids.group(2)).isdigit()
+
 TIFF_EXT_RE = re.compile(r"^\.(tif|tiff)$", re.I)
 
 # Where the wizard's padded conversion (Diagnose, workflow 7) keeps each 16-bit original it
@@ -2319,6 +2329,18 @@ def _is_reduced(page, bo):
     return bool(vals) and int(vals[0]) & 1 == 1
 
 
+def tags_unreadable(path):
+    """What of the TIFF `path` tiffraw cannot parse, so that tiff_metadata_diff cannot compare its tags
+    -- a tag given twice, a type of Exif 3, no TIFF at all --, or "". "" too for a file that cannot be
+    opened: the steps after this one say why (open_problem). Asked by copy-exif before its ZIP, which
+    replaces the TIFF with no copy kept (audit round 60, the whole-series review's m1)."""
+    try:
+        tiffraw.read_structure(path)
+    except tiffraw.TiffRawError as e:
+        return "" if open_problem(path) else one_line(str(e))[:120]
+    return ""
+
+
 def tiff_metadata_diff(src, dst, lost_ok=(), thumb_page=False, may_change=frozenset(),
                        timeout=None):
     """The metadata gate of a rewrite (audit round 36, F2-1-01, F2-1-12; decisions 2, 45): what
@@ -3035,7 +3057,7 @@ def _page_written_wrong(index, tags):
     return ""
 
 
-def written_wrong(path, pages=None, picture=False, decode=True):
+def written_wrong(path, pages=None, picture=False, decode=True, stop=None):
     """The ONE question of audit round 55: does ImageMagick (7.1.2) write a page of this TIFF
     wrong, most of them the same way on both sides of every compare that reads through it? (Where
     the pixel compare does see it, modes 0-7 and 9 of compress make none.) The first such page
@@ -3065,7 +3087,10 @@ def written_wrong(path, pages=None, picture=False, decode=True):
     of LZW a second, with the interpreter held. False only where the original outlives the run (compress
     where the copy is written elsewhere -- modes 0 and 9 keep it in OLD_TIFFs, a copy mode writing to
     another folder leaves it --, copy-exif with --output-dir): Delete OLD_TIFFs and Restore ask it of the
-    backup with `decode` before it can go.
+    backup with `decode` before it can go; Diagnose, which writes nothing, without it (audit round 60).
+    `stop`: asked between two strips, and between two blocks of a strip that is decoded (None: the
+    stop of run_tasks, tasks_stopping); True raises tiffraw.TiffStopped (audit round 60: after Ctrl+C a
+    decode went on for 22 seconds).
 
     Asked by everything that writes a file from what ImageMagick reads: compress, copy-exif
     --compress-zip, thumbnails, the padded conversion; and by Delete OLD_TIFFs and Restore, of a
@@ -3085,7 +3110,7 @@ def written_wrong(path, pages=None, picture=False, decode=True):
         # goes by the header, and its copy holds the part of the samples the header names -- the
         # rest lost for good once Delete OLD_TIFFs lets the backup go. Its picture is the one every
         # reader shows: a thumbnail of it is right.
-        for i, why in tiffraw.page_fits(path, pages, decode):
+        for i, why in tiffraw.page_fits(path, pages, decode, stop or tasks_stopping):
             return WrittenWrong(f"page {i} does not fit its samples ({why}): ImageMagick reads only "
                                 f"what its header says", picture=False)
     return ""
@@ -4627,11 +4652,23 @@ def report_staged_leftovers(log, staging_dir, run_id):
 
 # --- Running the per-file work --------------------------------------
 
+#: Set when run_tasks is left before its end (Ctrl+C): a worker that reads a file itself in Python
+#: stops at its next block (tasks_stopping; audit round 60). Cleared when run_tasks starts a pool.
+_TASKS_STOPPED = threading.Event()
+
+
+def tasks_stopping():
+    """True once the pool of run_tasks was left before its end (Ctrl+C): the decode of a worker in
+    flight stops (written_wrong's `stop`) instead of going on to the end of the file."""
+    return _TASKS_STOPPED.is_set()
+
+
 def run_tasks(tasks, worker, workers):
     """Run `worker(task)` for every task, `workers` at a time, and yield (task, result)
     as each finishes, on the caller's thread: the caller logs, counts and moves files; the
     workers only run magick and exiftool. With one worker everything runs on the caller's
-    thread, in order. An exception in a worker is yielded as its result."""
+    thread, in order. An exception in a worker is yielded as its result. Left before its end
+    (Ctrl+C), it sets the stop of tasks_stopping before it waits for the workers in flight."""
     if workers <= 1 or len(tasks) <= 1:
         for t in tasks:
             try:
@@ -4640,6 +4677,7 @@ def run_tasks(tasks, worker, workers):
                 yield t, e
         return
     from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+    _TASKS_STOPPED.clear()
     pool = ThreadPoolExecutor(max_workers=workers)
     try:
         futures = {pool.submit(worker, t): t for t in tasks}
@@ -4654,6 +4692,10 @@ def run_tasks(tasks, worker, workers):
                     yield t, fut.result()
                 except Exception as e:
                     yield t, e
+    except BaseException:
+        # Ctrl+C, or the caller left the loop: a decode in flight stops at its next block
+        _TASKS_STOPPED.set()
+        raise
     finally:
         # also on Ctrl+C: nothing new starts, and the files in flight finish their step
         pool.shutdown(wait=True, cancel_futures=True)

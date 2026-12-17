@@ -1046,8 +1046,10 @@ STEPS = {"proven": 0, "half written": 1, "written": 1, "in exiftool": 2, "compar
 def killed(tmp_path, f, step, temp=""):
     child = tmp_path / "child.py"
     child.write_text(KILL_CHILD, encoding="utf-8")
+    # the child prints a Japanese folder name to a pipe: in a shell with no PYTHONIOENCODING (Git Bash)
+    # its cp1252 died on it (audit round 60, the whole-series review's m5)
     r = subprocess.run([sys.executable, "-B", str(child), str(ROOT), str(f), step, str(temp)],
-                       capture_output=True, timeout=300)
+                       capture_output=True, timeout=300, env={**os.environ, "PYTHONIOENCODING": "utf-8"})
     assert r.returncode == 77, (r.stdout + r.stderr).decode("utf-8", "replace")
 
 

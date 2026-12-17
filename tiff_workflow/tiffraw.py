@@ -224,6 +224,21 @@ def page_numbers(path, codes, last=None):
         raise TiffRawError(f"cannot parse {path}: {e}") from e
 
 
+def page_tags(path, codes):
+    """[{code: (type, the number of values)}] of every page of the main chain, for the tags `codes` that
+    are there, by the rules of page_numbers; no value is read (audit round 60: a TransferFunction of
+    196,608 values, which page_numbers refuses to read). TiffRawError as page_numbers."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            return [{code: entry[:2] for code, entry in entries.items()}
+                    for _bo, _big, entries in _page_entries(f, f.tell(), codes)]
+    except OSError as e:
+        raise TiffRawError(f"cannot read {path}: {e}") from e
+    except struct.error as e:
+        raise TiffRawError(f"cannot parse {path}: {e}") from e
+
+
 def _page_entries(f, file_size, codes, last=None):
     """(byte order, BigTIFF?, {code: (type, count, value field)}) of each page of the main chain, by
     the rules of page_numbers; none for a file that is no TIFF."""
@@ -841,14 +856,26 @@ class _Turned:
 _MEASURE_BLOCK = 1 << 20
 
 
-def _decoded_length(codec, f, at, count, idx):
+def _decoded_length(codec, f, at, count, idx, stop=None):
     """(the bytes the strip (or tile) at `at` decodes to, "" or why it stops short of its end: an LZW
     code libtiff cannot read, after the bytes before it). A Deflate strip that does not inflate whole
-    raises TiffDamaged."""
+    raises TiffDamaged. `stop`: asked before each block of stored LZW or PackBits bytes, which Python
+    decodes at a few MiB a second; True raises TiffStopped (audit round 60: Ctrl+C waited for a whole
+    strip, 22 seconds of them)."""
     if codec == "deflate":
         return _inflated_size(f, at, count, _MEASURE_BLOCK, idx), ""
     raw = _stored(f, at, count, _MEASURE_BLOCK, idx)
+    if stop is not None:
+        raw = _until_stopped(raw, stop)
     return (_lzw_length if codec == "lzw" else _packbits_length)(raw, idx)
+
+
+def _until_stopped(chunks, stop):
+    """`chunks`, with `stop` asked before each one."""
+    for data in chunks:
+        if stop():
+            raise TiffStopped("stopped")
+        yield data
 
 
 def _decoded(codec, f, at, count, chunk, idx):
@@ -953,7 +980,7 @@ def sample_scan(path, stop=None):
         raise TiffRawError(f"cannot parse {path}: {e}") from e
 
 
-def page_fits(path, pages=None, decode=True):
+def page_fits(path, pages=None, decode=True, stop=None):
     """[(page number, why)] of every page of the main chain whose header does not fit its samples, at
     any depth (audit round 58, round 57's m2): the check of sample_scan's `unfit`
     (_PageReader.prepare), asked by tw.written_wrong for every writer and for Delete OLD_TIFFs. A
@@ -975,7 +1002,8 @@ def page_fits(path, pages=None, decode=True):
     there, ImageMagick the rows of the tile before); an excess that is no whole number of rows or
     channels and is smaller than its strip, or than 4 KiB where the strip is smaller (hides():
     max(size, 4096)); fewer than 512 bytes; zeros; JPEG; the old-style
-    LZW."""
+    LZW. `stop`: asked between two strips or tiles, and between two blocks of one that is decoded; True
+    raises TiffStopped -- never "it fits" (audit round 60)."""
     found = []
     try:
         with open(path, "rb") as f:
@@ -985,7 +1013,7 @@ def page_fits(path, pages=None, decode=True):
             last = None if pages is None else max(pages, default=-1)
             for i, (bo, big, entries) in enumerate(_page_entries(f, file_size, _SCAN_TAGS, last)):
                 if pages is None or i in pages:
-                    why = _PageReader(f, bo, big, entries, file_size, i, room).fit(decode)
+                    why = _PageReader(f, bo, big, entries, file_size, i, room, stop).fit(decode)
                     if why:
                         found.append((i, why))
             return found
@@ -1338,6 +1366,8 @@ class _PageReader:
             self.stored(decode)
         except _Unfit as e:
             return str(e)
+        except TiffStopped:
+            raise               # no answer: never "it fits" (audit round 60)
         except (TiffRawError, struct.error):
             pass
         return ""
@@ -1356,7 +1386,8 @@ class _PageReader:
         what = "a tile" if self.tiled else "a strip"
         for at, count, size, whole, rows, width in self.pieces():
             self.going_on()
-            got, short = (count, "") if codec == "none" else _decoded_length(codec, f, at, count, self.idx)
+            got, short = (count, "") if codec == "none" else _decoded_length(codec, f, at, count, self.idx,
+                                                                            self.stop)
             if short and got < size:
                 # libtiff stops inside the rows the page says: it cannot read the page either
                 raise TiffDamaged(short)
@@ -1547,7 +1578,7 @@ def _compare_page(old, new):
             # the original's LZW and PackBits strips are read too (audit round 59): it was ImageMagick
             # alone for them. The new file is ImageMagick's Deflate
             why = page.prepare(*bits, codecs=page is old)
-        except TiffDamaged:
+        except (TiffDamaged, TiffStopped):
             raise
         except TiffRawError as e:
             why = str(e)

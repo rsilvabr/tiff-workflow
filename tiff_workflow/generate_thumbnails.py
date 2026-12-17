@@ -204,12 +204,16 @@ def _discover(log, input_roots, recurse, tool_output_names):
         log(f"cannot read folder (skipped): {d}", "WARN")
     # Ordered: which of two same-name sources claims photo_thumb.jpg must not vary by run.
     all_files = [by_path[k] for k in sorted(by_path)]
+    # a staged file or temp sibling a killed run left is no photo, as Diagnose leaves it out; a photo
+    # with a date in front of its name is (tw.is_leftover_name; audit round 60, the review's m4)
     files = [f for f in all_files
              if not tw.path_excluded(f.dir, f.input_root, tool_output_names)
-             and not THUMB_NAME_RE.search(f.stem)]
+             and not THUMB_NAME_RE.search(f.stem)
+             and not tw.is_leftover_name(f.name)]
     excluded = len(all_files) - len(files)
     if excluded > 0:
-        log(f"Excluded {excluded} file(s): existing thumbnails, or under {'; '.join(tool_output_names)}")
+        log(f"Excluded {excluded} file(s): existing thumbnails, temporary files of an interrupted run, "
+            f"or under {'; '.join(tool_output_names)}")
     return files
 
 

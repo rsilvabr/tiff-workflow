@@ -121,6 +121,9 @@ class FakeTools:
         self.metadata_diff = []
         self.lost = ()                # the tag codes finish_written_tiff could not carry
         m.setattr(tw, "tiff_metadata_diff", self._metadata_diff)
+        # the tags tiffraw cannot parse (audit round 60): "" = it parses them all
+        self.tags_unreadable = ""
+        m.setattr(tw, "tags_unreadable", lambda p: self.tags_unreadable)
         m.setattr(tw, "zip_integrity", self._integrity)
         m.setattr(tw, "pixel_identical", self._pixels)
         m.setattr(tw, "thumb_output_matches_source", self._thumb_match)
@@ -2239,6 +2242,17 @@ class TestCopyExif:
                             str(photo.parent), str(photo.parent), 1.0)
         assert r.line.startswith("ERROR (private tags 35244 would be lost - original untouched)")
         assert r.staged is None and "pixels" not in tools.events
+        assert sorted(os.listdir(photo.parent)) == [photo.name]
+
+    def test_tags_that_cannot_be_read_skip_the_zip_before_it_is_written(self, tools, photo):
+        """Audit round 60 (the whole-series review's m1): the gate cannot compare them, and the ZIP
+        takes the TIFF's place with no copy kept -- the EXIF is in, no ZIP is written."""
+        tools.tags_unreadable = "tag 315 of the IFD at 8 has an unknown type 129"
+        r = cx.process_pair(exif_run("--compress-zip"), pair(photo, photo.with_suffix(".jpg")),
+                            str(photo.parent), str(photo.parent), 1.0)
+        assert r.line.startswith("OK+SKIP-ZIP (the tags cannot be read: tag 315 of the IFD at 8 has an "
+                                 "unknown type 129) | "), r.line
+        assert r.staged is None and "magick" not in tools.events, tools.events
         assert sorted(os.listdir(photo.parent)) == [photo.name]
 
     def test_success_registers_the_staged_file_under_this_runs_id(self, tools, photo):
