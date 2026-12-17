@@ -3063,8 +3063,9 @@ def written_wrong(path, pages=None, picture=False, decode=True):
     holds that part alone. Never a question of `picture`. `decode` (audit round 59): the strips and
     tiles stored with Deflate, LZW or PackBits are decoded for it to their end -- in Python, a few MiB
     of LZW a second, with the interpreter held. False only where the original outlives the run (compress
-    in modes 0-7 and 9, copy-exif with --output-dir): Delete OLD_TIFFs and Restore ask it of the backup
-    with `decode` before it can go.
+    where the copy is written elsewhere -- modes 0 and 9 keep it in OLD_TIFFs, a copy mode writing to
+    another folder leaves it --, copy-exif with --output-dir): Delete OLD_TIFFs and Restore ask it of the
+    backup with `decode` before it can go.
 
     Asked by everything that writes a file from what ImageMagick reads: compress, copy-exif
     --compress-zip, thumbnails, the padded conversion; and by Delete OLD_TIFFs and Restore, of a

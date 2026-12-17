@@ -353,11 +353,13 @@ what the header says, and the rest would be lost with the original. Every progra
 the same picture; no camera, scanner or editor known here writes such a file. What is checked in every mode: the
 size of every uncompressed strip and tile, the number of strips and tiles, the channels and the depth. Rows hidden
 inside an LZW, PackBits or Deflate strip are found by decoding it (`a strip holds 4096 bytes once decoded (LZW) ...`,
-since 3.4.0-dev26), which mode 8 does, the one mode that keeps no copy of the original: decoding LZW takes a few seconds
-a file (about 10 MiB a second). Modes 0-7 and 9 write the copy of such a file and keep the original, and Delete
-OLD_TIFFs decodes the backup and keeps it (`WRONG_COPY`). A Deflate file is skipped by every mode anyway, and
-`--recompress-zip` calls one whose strip holds more `source damaged`. Never judged: the padding of a tile past the
-picture's edge (writers leave anything there), a JPEG strip, the LZW of before 1991. Ordinary
+since 3.4.0-dev26), wherever the output takes the photo's place with no copy kept: mode 8, mode 2 with `--output-dir`
+on its own input folder, mode 5 on a TIFF inside `ZIP\`. Decoding LZW takes a few seconds a file (about 10 MiB a
+second). Where the copy is written elsewhere and the original stays (modes 0 and 9 keep it in `OLD_TIFFs\`; the copy
+modes writing to another folder leave it in place), such a file is copied as before, and Delete OLD_TIFFs decodes the
+backup and keeps it (`WRONG_COPY`). A Deflate file is skipped by every mode anyway, and `--recompress-zip` calls one
+whose strip holds more `source damaged`. An LZW strip is read as libtiff reads it, up to a code nobody can read: past
+its rows such a code ends it. Never seen: rows hidden past the picture's edge in the padding of a tile or in the last strip, up to a whole strip (writers round both up and leave anything there; ImageMagick leaves the rows of the tile before); an excess that is no whole number of rows or channels and is smaller than its strip (and than 4 KiB); an excess under 512 bytes; an excess of zero bytes (taken for padding); a JPEG strip; the LZW of before 1991; a strip whose LZW stops, at a code nobody can read, inside its rows (nobody reads that strip). Ordinary
 gray, RGB and CMYK files are written as always, with transparency or infrared too. What earlier versions
 did to such a file: [known_issues.md](known_issues.md).
 

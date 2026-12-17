@@ -971,12 +971,23 @@ def _folder_refusal(run, t, name):
     return None
 
 
-def _decodes(opt):
-    """tw.written_wrong's `decode` (audit round 59): the compressed strips are decoded where the run
-    leaves no copy of the original -- mode 8. Modes 0 and 9 keep it in OLD_TIFFs, and Delete OLD_TIFFs
-    decodes it before it lets it go; the others write elsewhere. LZW costs seconds a file in Python,
-    with the interpreter held: every worker would wait on it."""
-    return opt["mode"] == 8
+def _replaces_source(mode, write_dst, final_dst, src):
+    """Whether the output takes its source's place with no copy of it kept: written in place (the
+    planned write_dst IS the source, a temp sibling swapped over it), or staged for a destination
+    that is the source itself (mode 2 with --output-dir on the input root, mode 5 inside ZIP/).
+    Modes 0/9 keep the original in OLD_TIFFs/; mode 8 has its own gates. Known before anything is
+    written: asked for the decode (_decodes) and after the write (replaces_source), one rule."""
+    return tw.same_path(write_dst, src) or (1 <= mode <= 7 and tw.same_path(final_dst, src))
+
+
+def _decodes(mode, write_dst, final_dst, src):
+    """tw.written_wrong's `decode` (audit round 59): the compressed strips are decoded where no copy
+    of the original outlives the run -- mode 8, and an output that replaces its source in modes 1-7
+    (_replaces_source; the fix pass of round 59: modes 2 and 5 can). Modes 0 and 9 keep it in
+    OLD_TIFFs, and Delete OLD_TIFFs decodes it before it lets it go; a copy written elsewhere leaves it
+    where it is. LZW costs seconds a file in Python, with the interpreter held: every worker would
+    wait on it."""
+    return mode == 8 or _replaces_source(mode, write_dst, final_dst, src)
 
 
 def _written_wrong_line(wrong, name, comp=None):
@@ -1115,7 +1126,8 @@ def _compress_job(run, t, load, own):
         if tw.tiff_has_float_page(src):
             return res(f"SKIP (not rewritten - {tw.FLOAT_NOT_REWRITTEN}) | {name}")
         try:
-            wrong = tw.written_wrong(src, (0,) if generate_thumb else None, decode=_decodes(opt))
+            wrong = tw.written_wrong(src, (0,) if generate_thumb else None,
+                                     decode=_decodes(mode, write_dst, final_dst, src))
         except tw.tiffraw.TiffRawError:
             wrong = ""          # the real run refuses it
         if wrong:
@@ -1174,7 +1186,8 @@ def _compress_job(run, t, load, own):
     # left. Refused before anything is written, as the alpha below; a file that cannot be read for
     # it is never taken for a good one.
     try:
-        wrong = tw.written_wrong(src, (0,) if generate_thumb else None, decode=_decodes(opt))
+        wrong = tw.written_wrong(src, (0,) if generate_thumb else None,
+                                 decode=_decodes(mode, write_dst, final_dst, src))
     except tw.tiffraw.TiffRawError as e:
         return refused(tw.pages_unreadable_line(src, name, e), "the pages cannot be read")
     if wrong:
@@ -1329,9 +1342,9 @@ def _compress_job(run, t, load, own):
     # This output REPLACES the original when it is written in place (temp sibling) -- and
     # also when it is staged (--staging-dir) for a destination that is the source itself
     # (mode 2 with --output-dir on the input root, mode 5 inside ZIP/). Modes 0/9 keep the
-    # original in OLD_TIFFs/ and mode 8 has its own gate below.
-    replaces_source = bool(in_place_final) or (
-        1 <= mode <= 7 and tw.same_path(final_dst, src))
+    # original in OLD_TIFFs/ and mode 8 has its own gate below. The rule the decode asked
+    # before the write (_replaces_source, with the planned write_dst).
+    replaces_source = _replaces_source(mode, t.write_dst, final_dst, src)
 
     # Tags of the source that could not be carried (decision 46): where the output takes the
     # original's place with no backup (mode 8, an in-place swap) nothing is written -- a SKIP

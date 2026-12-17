@@ -5788,13 +5788,45 @@ def _purge_verify(items: list, cfg) -> Tuple[list, list, Dict]:
     checked_as: Dict = {}
     workers = clamp_workers(cfg.config.last_workers or cfg.config.default_workers)
     workers = _memory_capped_pool_workers(workers, [it[0] for it in items if tw.is_tiff_name(str(it[0]))], tw.COMPARE_BYTES_PER_PIXEL, "copy verification")
+    # Every LZW and PackBits backup is decoded to its end before it may go (audit round 59), in
+    # Python, about 10 MB a second: said first, and a line every _PURGE_PROGRESS_EVERY pairs or
+    # _PURGE_PROGRESS_S seconds, so that a long decode does not look frozen (round 59's m3)
+    _say(f"Comparing {len(items)} pair(s){_purge_decode_note(items)}...", "dim")
+    total, done, t_start = len(items), 0, time.time()
+    said = t_start
     with _timeout_load(workers), \
             concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
         for item, (result, before) in zip(items, executor.map(_purge_check, items)):
             checked_as[(item[0], item[1])] = before
             if result:
                 (orphans if result[2] == _MISSING_PARENT else mismatches).append(result)
+            done += 1
+            now = time.time()
+            if done < total and (done % _PURGE_PROGRESS_EVERY == 0 or now - said >= _PURGE_PROGRESS_S):
+                said = now
+                _say(f"  {done}/{total} pairs compared in {_fmt_duration(now - t_start)} -- about "
+                     f"{_fmt_duration((now - t_start) / done * (total - done))} left", "cyan")
     return orphans, mismatches, checked_as
+
+
+#: Delete OLD_TIFFs' progress line: every so many pairs, or so many seconds (audit round 59).
+_PURGE_PROGRESS_EVERY = 25
+_PURGE_PROGRESS_S = 30
+
+
+def _purge_decode_note(items: list) -> str:
+    """What of the backups is LZW or PackBits, which the comparison decodes in Python: '' when none.
+    Read from each backup's first page (its Compression tag only)."""
+    size = 0
+    for old_file, _new_file, old_size in items:
+        try:
+            first = tw.tiffraw.page_numbers(str(old_file), (259,), 0)
+            if first and (first[0].get(259) or [1])[0] in (tw.tiffraw.COMPRESSION_LZW, tw.tiffraw.COMPRESSION_PACKBITS):
+                size += old_size
+        except (tw.tiffraw.TiffRawError, OSError):
+            pass
+    return (f" -- {_format_size(size)} of LZW or PackBits backups, each decoded to its end (about 10 MB a "
+            f"second)" if size else "")
 
 
 def _purge_report(folder: Path, old_dirs: list, items: list, orphans: list, mismatches: list) -> None:

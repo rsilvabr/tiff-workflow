@@ -668,9 +668,9 @@ def _lzw_steps(chunks, idx):
     """An LZW strip as libtiff's decoder reads it: (first, prevs, codes) for each run of codes. A new
     table starts with `first` (prevs and codes None); then its entry 258 + k is made of the entry of
     prevs[k] and the first byte of codes[k]'s. Ends at the End code, or where the bytes end, which
-    libtiff takes for one. TiffDamaged where libtiff refuses: a strip that does not start with a
-    Clear, a table that starts with no byte, or with more than 4,096 entries (and, for the callers, a
-    code not in the table yet)."""
+    libtiff takes for one. TiffDamaged where libtiff stops reading: a strip that does not start with a
+    Clear, a table that starts with no byte, a table past its 4,096 entries (its codes before that
+    point come first), and, for the callers, a code not in the table yet (_lzw_valid)."""
     codes = _LzwCodes(chunks, idx)
     cleared = False
     while True:
@@ -695,57 +695,94 @@ def _lzw_steps(chunks, idx):
                 code = body[special]
                 codes.back(special)
                 del body[special:]
+            full = made + len(body) > _LZW_ENTRIES
+            if full:
+                del body[_LZW_ENTRIES - made:]
             if body:
                 made += len(body)
-                if made > _LZW_ENTRIES:
-                    raise TiffDamaged(f"page {idx}: an LZW table has more than 4,096 entries")
                 prevs = [prev]
                 prevs += body
                 prev = prevs.pop()
                 yield None, prevs, body
+            if full:
+                raise TiffDamaged(f"page {idx}: an LZW table has more than 4,096 entries")
             if code == _LZW_END or (code is None and got_all < n):
                 return
             if code == _LZW_CLEAR:
                 break
 
 
+def _lzw_valid(start, codes):
+    """How many of `codes` the table takes, from a table of `start` entries: code k first makes entry
+    start + k, and may be that one at most."""
+    for k, code in enumerate(codes):
+        if code > start + k:
+            return k
+    return len(codes)
+
+
 def _lzw_length(chunks, idx):
-    """The bytes an LZW strip decodes to, counted without building them: the length of each entry of
-    the table is the length of the one it is made from, and one."""
+    """(the bytes an LZW strip decodes to, "" or why it stops short), counted without building them: the
+    length of each entry of the table is the length of the one it is made from, and one. As libtiff, it
+    decodes up to a code it cannot read (audit round 59's fix pass: VueScan wrote one past the rows of
+    a strip, and libtiff, which decodes only the rows its page says, never reaches it): what came
+    before it is the strip's."""
     total, lengths, last, made = 0, None, 0, 0
+
+    def segment():
+        # the codes but the last are each an entry's length less one; the last one's own
+        return sum(lengths, -256) - made + lengths[last] if lengths is not None else 0
     try:
         for first, prevs, codes in _lzw_steps(chunks, idx):
             if first is not None:
-                if lengths is not None:
-                    total += sum(lengths, -256) - made + lengths[last]
+                total += segment()
                 lengths, last, made = _LZW_LENGTHS[:], first, 0
                 continue
-            _grow(lengths, map(_PLUS_ONE, map(lengths.__getitem__, prevs)))
+            start = len(lengths)
+            try:
+                # a code not in the table yet shows as an IndexError: the entry made from it is read
+                # before it exists (each code may be at most the entry its own step makes)
+                _grow(lengths, map(_PLUS_ONE, map(lengths.__getitem__, prevs)))
+                if codes[-1] >= len(lengths):
+                    raise IndexError
+            except IndexError:
+                del lengths[start:]
+                good = _lzw_valid(start, codes)
+                _grow(lengths, map(_PLUS_ONE, map(lengths.__getitem__, prevs[:good])))
+                if good:
+                    last, made = codes[good - 1], made + good
+                return total + segment(), f"page {idx}: an LZW code that is not in its table yet"
             last, made = codes[-1], made + len(codes)
-        if lengths is not None:
-            # the codes but the last are each an entry's length less one; the last one's own
-            total += sum(lengths, -256) - made + lengths[last]
-    except IndexError:
-        raise TiffDamaged(f"page {idx}: an LZW code that is not in its table yet") from None
-    return total
+    except TiffDamaged as e:
+        return total + segment(), str(e)
+    return total + segment(), ""
 
 
 def _lzw_bytes(chunks, idx):
-    """The bytes of an LZW strip, a run of codes at a time."""
+    """The bytes of an LZW strip, a run of codes at a time, up to a code libtiff cannot read: then
+    TiffDamaged, after the bytes that came before it."""
     table = firsts = []
-    try:
-        for first, prevs, codes in _lzw_steps(chunks, idx):
-            if first is not None:
-                table, firsts = _LZW_ROOTS[:], _LZW_ROOTS[:]
-                yield table[first]
-                continue
+    for first, prevs, codes in _lzw_steps(chunks, idx):
+        if first is not None:
+            table, firsts = _LZW_ROOTS[:], _LZW_ROOTS[:]
+            yield table[first]
+            continue
+        start, bad = len(firsts), False
+        try:
             # the first byte of an entry is the first byte of the one it is made from; a code may be
             # the entry made at its own step, and its first byte is then known before the entry
             _grow(firsts, map(firsts.__getitem__, prevs))
-            _grow(table, map(operator.add, map(table.__getitem__, prevs), map(firsts.__getitem__, codes)))
-            yield b"".join(map(table.__getitem__, codes))
-    except IndexError:
-        raise TiffDamaged(f"page {idx}: an LZW code that is not in its table yet") from None
+            if codes[-1] >= len(firsts):
+                raise IndexError
+        except IndexError:                  # a code not in the table yet: the codes before it
+            del firsts[start:]
+            good = _lzw_valid(start, codes)
+            prevs, codes, bad = prevs[:good], codes[:good], True
+            _grow(firsts, map(firsts.__getitem__, prevs))
+        _grow(table, map(operator.add, map(table.__getitem__, prevs), map(firsts.__getitem__, codes)))
+        yield b"".join(map(table.__getitem__, codes))
+        if bad:
+            raise TiffDamaged(f"page {idx}: an LZW code that is not in its table yet")
 
 
 def _packbits_runs(chunks):
@@ -775,7 +812,8 @@ def _packbits_runs(chunks):
 
 
 def _packbits_length(chunks, _idx):
-    return sum(len(data) * times for runs in _packbits_runs(chunks) for data, times in runs)
+    """(the bytes a PackBits strip decodes to, ""): nothing stops it short (_packbits_runs)."""
+    return sum(len(data) * times for runs in _packbits_runs(chunks) for data, times in runs), ""
 
 
 def _packbits_bytes(chunks, _idx):
@@ -802,9 +840,11 @@ _MEASURE_BLOCK = 1 << 20
 
 
 def _decoded_length(codec, f, at, count, idx):
-    """The bytes the strip (or tile) at `at` decodes to, whole."""
+    """(the bytes the strip (or tile) at `at` decodes to, "" or why it stops short of its end: an LZW
+    code libtiff cannot read, after the bytes before it). A Deflate strip that does not inflate whole
+    raises TiffDamaged."""
     if codec == "deflate":
-        return _inflated_size(f, at, count, _MEASURE_BLOCK, idx)
+        return _inflated_size(f, at, count, _MEASURE_BLOCK, idx), ""
     raw = _stored(f, at, count, _MEASURE_BLOCK, idx)
     return (_lzw_length if codec == "lzw" else _packbits_length)(raw, idx)
 
@@ -925,9 +965,13 @@ def page_fits(path, pages=None, decode=True):
     tiles, the channels and the depth. `decode` (audit round 59, round 58's m1): every strip and tile
     stored with Deflate, LZW or PackBits is decoded to its end, and one that holds more rows than its
     page says does not fit either. LZW costs: a few MiB of stored bytes a second, in Python, so the
-    callers ask it where the original does not outlive the run (tw.written_wrong). Never judged: the
-    padding of a tile past the picture's edge (writers leave anything there, ImageMagick the rows of
-    the tile before), JPEG, the old-style LZW."""
+    callers ask it where the original does not outlive the run (tw.written_wrong). An LZW strip is
+    read up to a code nobody can read, as libtiff reads it: past its rows such a code ends it, inside
+    them the strip gives no answer. Not seen (hides(), zero_past()): rows past the picture's edge in the
+    padding of a tile or in the last strip, up to a whole one (writers round both up and leave anything
+    there, ImageMagick the rows of the tile before); an excess that is no whole number of rows or
+    channels and is smaller than its strip and 4 KiB; fewer than 512 bytes; zeros; JPEG; the old-style
+    LZW."""
     found = []
     try:
         with open(path, "rb") as f:
@@ -1136,15 +1180,19 @@ class _PageReader:
         else:
             parts = _decoded(codec, f, at, count, _SCAN_BLOCK, self.idx)
         seen = 0
-        for data in parts:
-            self.going_on()
-            start, seen = seen, seen + len(data)
-            if codec != "none":
-                if seen <= size:
-                    continue
-                data = data[max(0, size - start):]
-            if data.count(0) != len(data):
-                return False
+        try:
+            for data in parts:
+                self.going_on()
+                start, seen = seen, seen + len(data)
+                if codec != "none":
+                    if seen <= size:
+                        continue
+                    data = data[max(0, size - start):]
+                if data.count(0) != len(data):
+                    return False
+        except TiffDamaged:
+            if codec == "none" or seen < size:
+                raise                   # an LZW strip read up to a code libtiff cannot read: judged so far
         return True
 
     def strips(self, plane=None):
@@ -1188,7 +1236,10 @@ class _PageReader:
         left 5 and 6 in two of 3,859 strips of a real scan)."""
         total, rest = 0, b""
         decoded, past = self.codec in ("lzw", "packbits"), True
-        for data in _decoded(self.codec, self.f, at, count, _SCAN_BLOCK, self.idx):
+        parts = _decoded(self.codec, self.f, at, count, _SCAN_BLOCK, self.idx)
+        if decoded:
+            parts = self._up_to_a_bad_code(parts, size)
+        for data in parts:
             self.going_on()
             start, total = total, total + len(data)
             if total > whole and not decoded:
@@ -1209,6 +1260,20 @@ class _PageReader:
                                   f"rows {size}")
         elif total not in (size, whole):
             raise TiffDamaged(f"page {self.idx}: a strip has {total} bytes, expected {size}")
+
+    @staticmethod
+    def _up_to_a_bad_code(parts, size):
+        """The parts of an LZW strip up to a code libtiff cannot read, when that code comes after the
+        strip's `size` bytes: libtiff decodes those and stops, and never meets it (audit round 59's fix
+        pass: VueScan's pattern). Inside the rows it is damage."""
+        total = 0
+        try:
+            for data in parts:
+                total += len(data)
+                yield data
+        except TiffDamaged:
+            if total < size:
+                raise
 
     def scan(self):
         """(verdict, why) of the page, as PageSamples has them."""
@@ -1287,7 +1352,10 @@ class _PageReader:
         what = "a tile" if self.tiled else "a strip"
         for at, count, size, whole, rows, width in self.pieces():
             self.going_on()
-            got = count if codec == "none" else _decoded_length(codec, f, at, count, self.idx)
+            got, short = (count, "") if codec == "none" else _decoded_length(codec, f, at, count, self.idx)
+            if short and got < size:
+                # libtiff stops inside the rows the page says: it cannot read the page either
+                raise TiffDamaged(short)
             if self.wide_row and got > size:
                 wide = -(-width * self.bits * self.n_bits // 8)
                 if got in (wide * rows, wide * (rows if self.tiled else self.per_strip)):

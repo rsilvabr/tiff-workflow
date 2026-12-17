@@ -14,7 +14,44 @@ This document tracks critical and significant bug fixes applied to the TIFF Work
 
 ## v3.4.0-dev26 - Audit round 59: the three minors of round 58's check
 
-Tests: `tests/test_audit_round59.py`.
+Tests: `tests/test_audit_round59.py`. The round's check rejected its first commit (B1, m1-m3 of the check); the fix pass
+is the four entries just below.
+
+### HIGH - compress modes 2 and 5 wrote over the photo without decoding it (check's B1)
+**Issue:** the round decoded in mode 8 only. Mode 2 with `--output-dir` on its own input folder and mode 5 on a TIFF inside
+`ZIP\` also write over the photo, with no copy kept: a file whose LZW strip hides rows was `OK (LZW -> ZIP)`, its rows in no
+file any more, and the docs said modes 0-7 and 9 keep the original. Not new (every version did it), but the round's promise
+was false.
+- **Fix:** `_replaces_source(mode, write_dst, final_dst, src)`, the one rule of an output that takes its source's place (in place,
+  or modes 1-7 onto the source itself), asked before the write for the decode (`_decodes`: mode 8 or that rule, the dry run too)
+  and after it for `replaces_source`. The docs say "where the copy is written elsewhere and the original stays".
+- **Files:** `tiff_workflow/compress_tiff_zip.py` (`_replaces_source`, `_decodes`, `_compress_job`), docs
+
+### LOW - a code nobody can read past a strip's rows: no answer, and the second witness refused a photo libtiff reads (check's m2)
+**Issue:** the decoders refused a whole strip at its first bad code. libtiff decodes the rows its page says and stops, so a
+bad code after them (a real VueScan scan of the owner's, strip 836) is never met: the padded conversion refused such a photo
+(`FAILED ... an LZW code that is not in its table yet`), and page_fits gave no answer, so rows hidden before such a code went
+unseen.
+- **Fix:** `_lzw_length` returns the length up to the bad code and why it stopped; `_lzw_bytes` yields the bytes before it, then
+  raises. page_fits judges that length (a strip that stops inside its rows gives no answer: nobody reads it); `samples_of` ends
+  a strip there when the code lies past its rows, and calls it damage inside them. Codes are checked only where the fast path
+  fails (`_lzw_valid`).
+- **Files:** `tiff_workflow/tiffraw.py` (`_lzw_steps`, `_lzw_valid`, `_lzw_length`, `_lzw_bytes`, `_decoded_length`,
+  `_PageReader.stored`, `zero_past`, `samples_of`, `_up_to_a_bad_code`)
+
+### LOW - the shapes that still hide rows were not named (check's m1)
+**Issue:** the docs listed a tile's padding, JPEG and the old-style LZW as what is not seen; three more shapes pass, also on
+dev25 for uncompressed strips: the last strip holding a whole strip, an excess that is no whole number of rows and smaller than
+its strip, and fewer than 512 bytes; and an excess of zeros is taken for padding.
+- **Fix:** CHANGELOG, known_issues, README_compress and the docstrings name them all; tests pin each (`test_the_limits_the_docs_name`).
+  The rules are as they were (the owner's call).
+- **Files:** docs, `tiff_workflow/tiffraw.py` (`page_fits`' docstring)
+
+### LOW - Delete OLD_TIFFs decoded every LZW backup with no line on the screen (check's m3)
+**Issue:** 4 pairs of a real 61.5 MiB LZW scan: 22 s with nothing printed (5 s before the round).
+- **Fix:** `_purge_verify` says how much of the backups is LZW or PackBits before it starts (`_purge_decode_note`), and a line every
+  25 pairs or 30 seconds: `25/120 pairs compared in 2m -- about 8m left`.
+- **Files:** `tiff_workflow/wizard.py` (`_purge_verify`, `_purge_decode_note`)
 
 ### MEDIUM - rows hidden in an LZW or PackBits strip were still rewritten, and Delete OLD_TIFFs let the backup go (m1)
 **Issue:** round 58's `page_fits` measured the size of uncompressed strips only. One LZW or PackBits strip of 64 rows on a page that

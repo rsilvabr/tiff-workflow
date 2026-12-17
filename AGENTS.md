@@ -101,8 +101,9 @@ starts it.
   its own depth (`page_fits`, round 58: `tw.written_wrong` asks it; round 59: with `decode` it decodes every Deflate,
   LZW and PackBits strip and tile -- LZW and PackBits by decoders of its own, libtiff's rules, compared with imagecodecs
   in the tests; LZW in Python is ~10 MiB/s with the interpreter held, so it is asked where the original does not
-  outlive the run: compress mode 8, copy-exif --compress-zip in place, the padded conversion, Delete OLD_TIFFs and
-  Restore; never judged: a tile's padding, which writers fill with anything), and `append_tags`, which adds tags to a file THIS run
+  outlive the run: compress where the output replaces its source, copy-exif --compress-zip in place, the padded
+  conversion, Delete OLD_TIFFs and Restore; LZW read as libtiff reads it, up to a code nobody can read; the limits it
+  does not see are listed in known_issues.md), and `append_tags`, which adds tags to a file THIS run
   wrote (a new IFD at the end, flushed, then one pointer swapped, then the file READ BACK --
   anything but "what it said plus the new tags" puts the pointer back and refuses; never an
   original; an offset tag, also one typed LONG, is in `POINTER_TAGS` and never appended). No import
@@ -281,8 +282,9 @@ starts it.
   not planar (a negative); CIELab (an a or b of -1 becomes 0; its thumbnail is fine); whole numbers of more than 23
   bits (`_EXACT_BITS`: it keeps a sample as a 32-bit float; thumbnail fine); at any depth, a page whose header
   does not fit its samples (`tiffraw.page_fits`, round 58: it reads what the header says; thumbnail fine; round 59:
-  `written_wrong(decode=)`, the compressed strips decoded where the original goes -- compress passes `_decodes(opt)`,
-  True in mode 8 only). And where modes 0-7
+  `written_wrong(decode=)`, the compressed strips decoded where the original goes -- compress passes `_decodes(...)`:
+  mode 8 or `_replaces_source`, the ONE rule of an output that replaces its source, which replaces_source asks too
+  (mode 2 on its own input folder, mode 5 inside ZIP\; the fix pass of round 59)). And where modes 0-7
   and 9 write without a pixel compare, the ones a compare does see: palette that is planar or has an extra
   that is not one alpha, one alpha at an odd depth (`_ALPHA_DEPTHS_WRONG`), YCbCr not of 8 or 16 bits (it
   wraps around outside the RGB range): search for such kinds through mode 1 too, never mode 8 alone, at

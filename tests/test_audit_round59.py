@@ -47,6 +47,7 @@ from test_audit_round57 import converted_folder, entry_of  # noqa: E402
 
 from tiff_workflow import common as tw  # noqa: E402
 from tiff_workflow import tiffraw  # noqa: E402
+from tiff_workflow import wizard as ct  # noqa: E402
 
 __all__ = ["plain_screen", "no_age"]          # fixtures
 
@@ -85,9 +86,18 @@ def wrong_line(why):
 # --- the decoders ---------------------------------------------------------------------------------------
 
 def slow_lzw(data):
-    """libtiff's LZWDecode (tif_lzw.c) written out code by code: the reference. ValueError where libtiff
-    refuses."""
-    pos, nbits, out, table, old = 0, 9, bytearray(), None, 0
+    """libtiff's LZWDecode (tif_lzw.c) written out code by code: the reference. (the bytes, "" or why
+    libtiff stops there): what it decoded before a code it cannot read is the strip's (round 59's fix
+    pass: libtiff decodes the rows its page says, and never meets a bad code past them)."""
+    out = bytearray()
+    try:
+        return bytes(_slow_lzw(data, out)), ""
+    except ValueError as e:
+        return bytes(out), str(e)
+
+
+def _slow_lzw(data, out):
+    pos, nbits, table, old = 0, 9, None, 0
     bits = len(data) * 8
 
     def get():
@@ -153,9 +163,18 @@ def pieces(data, size):
 
 
 def decoded(data, size=1 << 16):
-    """(the bytes, the length) of an LZW strip, read `size` bytes at a time."""
-    return (b"".join(tiffraw._lzw_bytes(pieces(data, size), 0)),
-            tiffraw._lzw_length(pieces(data, size), 0))
+    """(the bytes, the length, "" or why it stops short) of an LZW strip, read `size` bytes at a time:
+    the bytes up to a code libtiff cannot read, and _lzw_bytes raises there."""
+    parts = []
+    try:
+        for part in tiffraw._lzw_bytes(pieces(data, size), 0):
+            parts.append(part)
+        raised = False
+    except tiffraw.TiffDamaged:
+        raised = True
+    length, short = tiffraw._lzw_length(pieces(data, size), 0)
+    assert raised is bool(short)
+    return b"".join(parts), length, short
 
 
 def libtiff_packbits(raw):
@@ -195,37 +214,38 @@ def test_lzw_decodes_as_libtiff_writes_it(what, clear_every):
     data = lzw_inputs()[what]
     stream = tiffgen.lzw(data, clear_every)
     for size in (1, 3, 1 << 16):
-        assert decoded(stream, size) == (data, len(data)), size
+        assert decoded(stream, size) == (data, len(data), ""), size
 
 
 def test_lzw_ends_and_refusals_are_libtiffs():
     data = lzw_inputs()["smooth"][:50_000]
     stream = tiffgen.lzw(data)
-    assert decoded(stream + b"\xff" * 100) == (data, len(data))            # past the End: nothing
+    assert decoded(stream + b"\xff" * 100) == (data, len(data), "")        # past the End: nothing
     no_end = lzw_of_codes([256, 97, 98, 258, 99])                         # the bytes end: an End
-    assert decoded(no_end) == (slow_lzw(no_end), len(slow_lzw(no_end))) == (b"ababc", 5)
-    assert decoded(lzw_of_codes([256, 256, 97, 256, 98, 257])) == (b"ab", 2)
-    assert decoded(lzw_of_codes([257, 97])) == (b"", 0)
-    refused = {"no Clear first": [97, 98, 257],
-               "a code not in the table yet": [256, 97, 260, 257],
-               "a table that starts with no byte": [256, 300, 257],
-               "a table of more than 4,096 entries": [256, 97, *range(258, 258 + 3839), 257]}
+    assert decoded(no_end) == (b"ababc", 5, "") and slow_lzw(no_end) == (b"ababc", "")
+    assert decoded(lzw_of_codes([256, 256, 97, 256, 98, 257])) == (b"ab", 2, "")
+    assert decoded(lzw_of_codes([257, 97])) == (b"", 0, "")
     full = [256, 97, *range(258, 258 + 3838), 256, 98, 257]                # 3838 entries: whole
-    assert decoded(lzw_of_codes(full))[0] == slow_lzw(lzw_of_codes(full))
-    for why, codes in refused.items():
+    assert decoded(lzw_of_codes(full))[:2] == (slow_lzw(lzw_of_codes(full))[0], len(slow_lzw(lzw_of_codes(full))[0]))
+    # where libtiff stops: what came before the code is the strip's, and the reason is said
+    stopped = {"no Clear first": ([97, 98, 257], b""),
+               "a code not in the table yet": ([256, 97, 98, 260, 99, 257], b"ab"),
+               "the same, the last code of its run": ([256, 97, 98, 300], b"ab"),
+               "a table that starts with no byte": ([256, 97, 256, 300, 257], b"a"),
+               "a table of more than 4,096 entries": ([256, 97, *range(258, 258 + 3839), 257], None)}
+    for why, (codes, before) in stopped.items():
         stream = lzw_of_codes(codes)
-        with pytest.raises(ValueError):
-            slow_lzw(stream)
-        for read in (tiffraw._lzw_bytes, tiffraw._lzw_length):
-            with pytest.raises(tiffraw.TiffDamaged):
-                b"".join(read([stream], 0)) if read is tiffraw._lzw_bytes else read([stream], 0)
+        want, libtiff_why = slow_lzw(stream)
+        got, length, short = decoded(stream)
+        assert libtiff_why and short and (got, length) == (want, len(want)), why
+        assert before is None or got == before, why
     with pytest.raises(tiffraw.TiffRawError) as e:           # libtiff's LZW of before 1991
         tiffraw._lzw_length([b"\x00\x01\x02"], 0)
     assert not isinstance(e.value, tiffraw.TiffDamaged)
 
 
 def test_lzw_against_the_reference_on_damaged_strips():
-    """Bytes flipped and strips cut short: the same bytes as libtiff's rules, or refused by both."""
+    """Bytes flipped and strips cut short: the same bytes as libtiff's rules, up to where both stop."""
     rng = random.Random(7)
     agreed = refused = 0
     for _ in range(300):
@@ -234,19 +254,13 @@ def test_lzw_against_the_reference_on_damaged_strips():
         for _ in range(rng.randrange(1, 4)):
             stream[rng.randrange(len(stream))] ^= 1 << rng.randrange(8)
         stream = bytes(stream[:rng.randrange(1, len(stream) + 1)])
-        try:
-            want = slow_lzw(stream)
-        except ValueError:
-            want = None
+        want, why = slow_lzw(stream)
         if stream[:1] == b"\0" and len(stream) > 1 and stream[1] & 1:
             continue                    # old-style: not read here
-        try:
-            got = decoded(stream, rng.choice([1, 5, 4096]))
-        except tiffraw.TiffDamaged:
-            got = None
-        assert got == (None if want is None else (want, len(want)))
-        agreed += want is not None
-        refused += want is None
+        got, length, short = decoded(stream, rng.choice([1, 5, 4096]))
+        assert (got, length, bool(short)) == (want, len(want), bool(why))
+        agreed += not why
+        refused += bool(why)
     assert agreed > 50 and refused > 10
 
 
@@ -257,7 +271,7 @@ def test_packbits_as_libtiff_reads_it():
         want = libtiff_packbits(raw)
         for size in (1, 2, 64):
             assert b"".join(tiffraw._packbits_bytes(pieces(raw, size), 0)) == want
-            assert tiffraw._packbits_length(pieces(raw, size), 0) == len(want)
+            assert tiffraw._packbits_length(pieces(raw, size), 0) == (len(want), "")
 
 
 def test_the_decoders_against_imagecodecs():
@@ -265,7 +279,7 @@ def test_the_decoders_against_imagecodecs():
     rng = random.Random(11)
     for _ in range(60):
         data = bytes(rng.randrange(rng.choice([3, 256])) for _ in range(rng.choice([0, 9, 3000, 90_000])))
-        assert decoded(imagecodecs.lzw_encode(data)) == (data, len(data))
+        assert decoded(imagecodecs.lzw_encode(data)) == (data, len(data), "")
         assert b"".join(tiffraw._packbits_bytes([imagecodecs.packbits_encode(data)], 0)) == data
 
 
@@ -358,6 +372,33 @@ def test_mode_8_refuses_it(tmp_path, monkeypatch, capsys, dry):
 
 
 @need_tools
+@pytest.mark.parametrize("how", ["mode 2 into the input folder", "mode 5 inside ZIP", "mode 2 elsewhere"])
+def test_a_copy_mode_that_replaces_its_source_decodes(tmp_path, monkeypatch, capsys, how):
+    """Round 59's B1: mode 2 with --output-dir on the input folder and mode 5 on a TIFF inside ZIP\\ write
+    over the photo, with no copy kept. dev26 decoded in mode 8 only: `OK (LZW -> ZIP)`, the hidden rows in no
+    file any more. They decode where the output replaces its source now (the rule of replaces_source); a
+    copy written elsewhere does not (control: the photo stays as it is)."""
+    p, why = HIDDEN["LZW, 8-bit gray"]
+    root = tmp_path / FOLDER
+    folder = root / "ZIP" if "mode 5" in how else root
+    folder.mkdir(parents=True)
+    f, fits = folder / PHOTO, folder / "b [2] fits.tif"
+    tiffgen.write(f, p)
+    tiffgen.write(fits, FIT["LZW, RGB, predictor, 3 strips"])
+    before = md5(f)
+    out_dir = tmp_path / "out 夏 [1]" if "elsewhere" in how else root
+    args = ["--output-dir", str(out_dir)] if "mode 2" in how else []
+    rc, out = compress(root, monkeypatch, capsys, 2 if "mode 2" in how else 5, *args)
+    assert rc == 0, out
+    assert md5(f) == before, out
+    assert f"OK (LZW -> ZIP) | {fits.name}" in out, out
+    if "elsewhere" in how:
+        assert f"OK (LZW -> ZIP) | {f.name}" in out and (out_dir / f.name).is_file(), out
+    else:
+        assert f"SKIP (not rewritten - {wrong_line(why)}) | {f.name}" in out, out
+
+
+@need_tools
 def test_mode_0_keeps_the_original_and_delete_old_tiffs_keeps_it(tmp_path, monkeypatch, capsys):
     """Mode 0 does not decode (it keeps the original). dev25's Delete OLD_TIFFs then said `[OK]` and deleted
     the backup, the only file with the lower rows; it decodes it now, and keeps it (WRONG_COPY), and so does
@@ -438,15 +479,21 @@ def test_the_second_witness_reads_lzw_and_packbits(tmp_path):
     assert tuple(tiffraw.compare_samples(str(old), str(new))[0]) == (None, "the original: the old-style LZW")
 
 
-def strip_longer(path, index, extra):
-    """Strip `index` of page 0 (LZW) decoded, `extra` bytes added, written again at the end of the file."""
+def strip_longer(path, index, extra, keep=None, bad_end=False):
+    """Strip `index` of page 0 (LZW) decoded, its first `keep` bytes (all) and `extra` bytes after them,
+    written again at the end of the file; `bad_end`: ending with a code not in the table, no End."""
     b = bytearray(path.read_bytes())
-    tables = [struct.unpack_from("<I", b, entry_of(b, 0, code) + 8)[0] for code in (273, 279)]
-    at, count = (struct.unpack_from("<I", b, table + 4 * index)[0] for table in tables)
-    data = slow_lzw(bytes(b[at:at + count])) + extra
-    new = tiffgen.lzw(data)
-    struct.pack_into("<I", b, tables[0] + 4 * index, len(b))
-    struct.pack_into("<I", b, tables[1] + 4 * index, len(new))
+    where = []                          # of the offset and the size: in the entry (one strip) or a table
+    for code in (273, 279):
+        e = entry_of(b, 0, code)
+        one = struct.unpack_from("<HHI", b, e)[2] == 1
+        where.append(e + 8 if one else struct.unpack_from("<I", b, e + 8)[0] + 4 * index)
+    at, count = (struct.unpack_from("<I", b, w)[0] for w in where)
+    data, why = slow_lzw(bytes(b[at:at + count]))
+    assert not why and data
+    new = tiffgen.lzw(data[:keep] + extra, bad_end=bad_end)
+    struct.pack_into("<I", b, where[0], len(b))
+    struct.pack_into("<I", b, where[1], len(new))
     path.write_bytes(bytes(b + new))
 
 
@@ -466,6 +513,81 @@ def test_a_writers_few_bytes_more_are_no_samples(tmp_path):
     assert tiffraw.page_fits(str(old)) == [(0, "a strip holds 1230 bytes once decoded (LZW), and its rows 246")]
     with pytest.raises(tiffraw.TiffDamaged):
         tiffraw.compare_samples(str(old), str(new))
+
+
+def test_a_bad_code_past_the_rows_is_libtiffs_end(tmp_path):
+    """Round 59's m2: VueScan ended a strip of a real scan with a code not in its table, right after its
+    rows; libtiff decodes the rows and never meets it. dev26 refused the whole strip: the second witness
+    called a padded photo damaged (`FAILED ... an LZW code that is not in its table yet`), and page_fits
+    gave no answer, so rows hidden before such a code went unseen. Decoded up to the code now: past the
+    rows it ends the strip; inside them the strip cannot be read, by libtiff either."""
+    old, new = tmp_path / "old [1] 夏.tif", tmp_path / "new.tif"
+    p = padded(rows=1, compression=LZW, lzw="libtiff")
+    tiffgen.write(new, tiffgen.page(p["planes"] // 257, RGB, bits=8, rows=1, compression=8))
+    tiffgen.write(old, p)
+    strip_longer(old, 5, b"", bad_end=True)                       # VueScan: the rows, then the code
+    assert tiffraw.page_fits(str(old)) == []
+    assert tuple(tiffraw.compare_samples(str(old), str(new))[0]) == (True, "")
+    tiffgen.write(old, p)
+    strip_longer(old, 5, b"", keep=100, bad_end=True)            # the code inside the rows
+    assert tiffraw.page_fits(str(old)) == []                      # no answer: nobody reads that strip
+    with pytest.raises(tiffraw.TiffDamaged):
+        tiffraw.compare_samples(str(old), str(new))
+    f = a_photo(tmp_path, rows_hidden(1, 8, compression=LZW, lzw="libtiff"))
+    strip_longer(f, 0, b"", bad_end=True)                          # 32 rows hidden, then the code
+    assert tiffraw.page_fits(str(f)) == [(0, "a strip holds 4096 bytes once decoded (LZW), and its rows 2048")]
+
+
+def last_strip_whole(**kw):
+    """100 rows in strips of 64: the last one holds 64 rows where the page needs 36."""
+    return page(1, 8, h=128, rows=64, tags=[(257, 4, [100])], **kw)
+
+
+LIMITS = {
+    "the last strip holds a whole strip": last_strip_whole(compression=LZW, lzw="libtiff"),
+    "the same, uncompressed": last_strip_whole(),
+    "99 rows and 1 byte more in a strip of 100": None,
+    "fewer than 512 bytes more": None,
+    "rows of zeros": None,
+}
+
+
+@pytest.mark.parametrize("case", LIMITS)
+def test_the_limits_the_docs_name(tmp_path, case):
+    """What page_fits does not see, decoded or not, as the docs say (round 59's m1): the rows of a last
+    strip, up to a whole strip, past the picture; an excess that is no whole number of rows or channels
+    and smaller than the strip (and than 4 KiB); fewer than 512 bytes; bytes that are all 0."""
+    f = tmp_path / FOLDER / PHOTO
+    if LIMITS[case] is not None:
+        a_photo(tmp_path, LIMITS[case])
+    else:
+        rows = {"99 rows and 1 byte more in a strip of 100": (100, 99 * 64 + 1),
+                "fewer than 512 bytes more": (32, 500), "rows of zeros": (32, 32 * 64)}[case][0]
+        more = {"99 rows and 1 byte more in a strip of 100": 99 * 64 + 1, "fewer than 512 bytes more": 500,
+                "rows of zeros": 32 * 64}[case]
+        a_photo(tmp_path, page(1, 8, h=rows, rows=rows, compression=LZW, lzw="libtiff"))
+        extra = bytes(more) if case == "rows of zeros" else (bytes(range(1, 256)) * 30)[:more]
+        strip_longer(f, 0, extra)
+    assert tiffraw.page_fits(str(f)) == [] and tw.written_wrong(str(f)) == ""
+
+
+@need_tools
+def test_delete_old_tiffs_says_how_far_it_is(tmp_path, monkeypatch, capsys):
+    """Round 59's m3: every LZW backup is decoded before it may go, in Python, and the purge printed
+    nothing until the end (4 pairs of a real 61.5 MiB scan: 22 s of silence). It says what it decodes,
+    and a line every so many pairs."""
+    folder = tmp_path / FOLDER
+    folder.mkdir(parents=True)
+    for i in range(3):
+        tiffgen.write(folder / f"a [{i}] 50%off.tif", FIT["LZW, RGB, predictor, 3 strips"])
+    rc, out = compress(folder, monkeypatch, capsys, 0)
+    assert rc == 0 and out.count("OK (LZW -> ZIP)") == 3, out
+    monkeypatch.setattr(ct, "_PURGE_PROGRESS_EVERY", 1)
+    capsys.readouterr()
+    assert purge(monkeypatch, folder) is True
+    out = capsys.readouterr().out
+    assert "Comparing 3 pair(s) -- " in out and "of LZW or PackBits backups, each decoded to its end" in out, out
+    assert "  1/3 pairs compared in " in out and "  2/3 pairs compared in " in out, out
 
 
 # --- m2: what libtiff reads whole fits ---------------------------------------------------------------------

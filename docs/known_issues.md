@@ -56,14 +56,14 @@ one and deleted it.
 holds three was refused after the write (`sample layout changed`). 3.4.0-dev25 refuses such a file where its strips are
 stored uncompressed, at any depth (`SKIP (not rewritten - page 0 does not fit its samples (...) ...)`, `OK+SKIP-ZIP` in
 copy-exif), but not where the rows are inside an LZW or PackBits strip (`OK (LZW -> ZIP)`), and its Delete OLD_TIFFs
-deleted the backup of such a one (`[OK]`). Since 3.4.0-dev26 those strips are decoded: `compress` in mode 8 and
-`copy-exif --compress-zip` in place refuse that file too (`... (a strip holds 4096 bytes once decoded (LZW), and its rows
-2048) ...`), and Delete OLD_TIFFs and Restore decode every backup and keep such a one (`WRONG_COPY (page 0 does not fit its
-samples ...)`). Modes 0-7 and 9 still write the copy of it, as before: they keep the original (modes 0 and 9 in
-`OLD_TIFFs\`, where Delete OLD_TIFFs now keeps it; the others write elsewhere), and decoding LZW takes a few seconds a
-file. No version sees rows hidden in the padding of a tile (past the
-picture's edge: writers leave anything there, ImageMagick the rows of the tile before), in a JPEG strip, or in the LZW
-of before 1991. Such files are rare: no camera, scanner or editor known here writes one, and none of 18,206 TIFFs of a
+deleted the backup of such a one (`[OK]`). Since 3.4.0-dev26 those strips are decoded wherever the output takes the
+photo's place with no copy kept: `compress` in mode 8, in mode 2 into its own input folder and in mode 5 on a TIFF inside
+`ZIP\`, and `copy-exif --compress-zip` in place refuse that file too (`... (a strip holds 4096 bytes once decoded (LZW),
+and its rows 2048) ...`), and Delete OLD_TIFFs and Restore decode every backup and keep such a one (`WRONG_COPY (page 0
+does not fit its samples ...)`). Where the copy is written elsewhere and the original stays (modes 0 and 9 keep it in
+`OLD_TIFFs\`, where Delete OLD_TIFFs now keeps it; a copy mode writing to another folder leaves it in place), the copy is
+still written, as before: decoding LZW takes a few seconds a file. No version sees these: rows hidden past the picture's edge in the padding of a tile or in the last strip, up to a whole strip (writers round both up and leave anything there; ImageMagick leaves the rows of the tile before); an excess that is no whole number of rows or channels and is smaller than its strip (and than 4 KiB); an excess under 512 bytes; an excess of zero bytes (taken for padding); a JPEG strip; the LZW of before 1991; a strip whose LZW stops, at a code nobody can read, inside its rows (nobody reads that strip).
+Such files are rare: no camera, scanner or editor known here writes one, and none of 18,206 TIFFs of a
 real library is one (all its LZW strips decoded).
 
 **Which files:** the copy cannot be told from a good one. Run Delete OLD_TIFFs of 3.4.0-dev26 or later over the folder:

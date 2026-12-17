@@ -44,11 +44,12 @@ def _lzw(data):
     return int(ones.ljust(-(-len(ones) // 8) * 8, "0"), 2).to_bytes(-(-len(ones) // 8), "big")
 
 
-def lzw(data, clear_every=None):
+def lzw(data, clear_every=None, bad_end=False):
     """TIFF's LZW as libtiff writes it (tif_lzw.c, LZWEncode): codes of 9 to 12 bits, each code adds
     its entry to the table, the code widens one entry later than the table needs it (the decoder's
     "early change"), and a full table Clears. `clear_every`: a Clear after so many codes too, as
-    libtiff's ratio check does (audit round 59)."""
+    libtiff's ratio check does (audit round 59). `bad_end`: a code not in the table yet instead of
+    the End, as VueScan wrote one (its widest at that width: the table never has it yet)."""
     out, bits, width = [], 0, 0
 
     def put(code, w):
@@ -79,7 +80,7 @@ def lzw(data, clear_every=None):
         free += 1
         if free > (1 << w) - 1 and w < 12:
             w += 1
-    put(257, w)
+    put((1 << w) - 1 if bad_end else 257, w)
     pad = -width % 8
     return (bits << pad).to_bytes((width + pad) // 8, "big")
 
