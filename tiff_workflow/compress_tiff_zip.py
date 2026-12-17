@@ -2327,8 +2327,9 @@ def _collect_files(run, mode, input_roots):
             if tw.path_excluded(f.dir, root, SKIPPED_BACKUP_NAMES):
                 backups += 1
                 continue
-            # staged/temp files an interrupted run left behind
-            if tw.LEFTOVER_NAME_RE.search(f.name):
+            # staged/temp files an interrupted run left behind -- not a photo with a date in front of its
+            # name (tw.is_leftover_name, thumbnails' and Diagnose's rule; audit round 61, round 60's check m4)
+            if tw.is_leftover_name(f.name):
                 leftovers += 1
                 continue
             if tw.path_excluded(f.dir, root, run.exclude_names):

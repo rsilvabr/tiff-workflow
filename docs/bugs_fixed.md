@@ -12,6 +12,42 @@ This document tracks critical and significant bug fixes applied to the TIFF Work
 > that way now. Rounds 8-14 shipped after v2.2 and make up **v2.3**. Rounds 15-16 make up **v2.4**,
 > rounds 17-22 **v2.5**.
 
+## v3.4.0-dev28 - Audit round 61: the five minors of round 60's check
+
+Tests: `tests/test_audit_round61.py`. The last round before v3.4.0. Nothing here lost or changed a photo.
+
+### LOW - compress and copy-exif left out a photo with a date in front of its name (m4)
+**Issue:** a photo named `20190815_201908151430_scan.tif` has the shape of a staged file (`<8 hex>_<12 hex>_<name>`) with
+digits only. compress (`WARN Skipped 1 staged/temp file(s)`, then `No TIFF files found`, exit 0) and copy-exif (`No TIFFs
+found`, no line naming it) left it out with the bare `tw.LEFTOVER_NAME_RE`, since v3.0.0; thumbnails, Diagnose and the
+sweep already knew such a name is a photo (`tw.is_leftover_name`: `_name_hex` never writes digits only). Nothing was lost:
+the photo never got its ZIP or its EXIF. None such on the owner's library.
+- **Fix:** both ask `tw.is_leftover_name`. A real temp sibling or staged file is still left out.
+- **Files:** `tiff_workflow/compress_tiff_zip.py` (the plan's leftover filter), `tiff_workflow/copy_exif_to_tiff.py` (`_add_sources`)
+
+### LOW - the stop of `run_tasks` stayed set after its pool (m3)
+**Issue:** `run_tasks` set `_TASKS_STOPPED` when its pool was left early and cleared it only when a later call started a
+POOL. In the same process a later serial run (one worker or one file) found it set: every decode of `written_wrong` raised
+`TiffStopped`, `ERROR (the pages cannot be read) | ... | stopped`. Fails closed, and no user saw it (each backend run is its
+own process, and the wizard never calls `run_tasks`); the suite runs backends in-process.
+- **Fix:** cleared in `run_tasks`'s `finally`, after `pool.shutdown(wait=True)`: the workers in flight have seen it by then.
+- **Files:** `tiff_workflow/common.py` (`run_tasks`)
+
+### Docs (m1, m2, m5)
+- **m1:** the TransferFunction entry of known_issues.md told the history of a page-0 TransferFunction only. Measured on dev4,
+  dev5 and dev26: dev5-dev26 carried a page-0 TransferFunction or GrayResponseCurve; with a `%` only the TransferFunction
+  of page 0 was refused; a table on a later page was carried by dev23-dev26 (earlier versions skipped such a file); dev4
+  dropped page 0's table. The entry, its title and the notes in CHANGELOG dev27, round 60's section here and
+  README_convert_tiff_py.md say so. The filter now reads the first three pages and both tags (`-m`: without it a page
+  that lacks one of the tags is never listed), in `cmd` and in PowerShell 7 (single quotes: in double quotes PowerShell
+  empties `$IFD0...` and the old line listed nothing); the top of the page says how to turn any of its `cmd` lines into
+  PowerShell. `tests/test_audit_round61.py` runs it. exiftool cannot delete a GrayResponseCurve: the entry says so.
+- **m2:** Diagnose does not decode since round 60, so it lists a padded file whose rows hide inside an LZW or PackBits
+  strip as `PADDED`; the conversion decodes it and skips it, nothing written. README_convert_tiff_py.md (the `not judged`
+  row and "does not offer such a file") and CHANGELOG dev22 and dev27 say so. No code change.
+- **m5:** CHANGELOG dev27 dated the loss of copy-exif's ZIP from dev21: every version before replaced such a TIFF.
+- **Files:** `docs/known_issues.md`, `docs/CHANGELOG.md`, `docs/README_convert_tiff_py.md`, `docs/bugs_fixed.md`
+
 ## v3.4.0-dev27 - Audit round 60: the six minors of the whole-series review of rounds 41-59
 
 Tests: `tests/test_audit_round60.py`; `tests/test_audit_round55.py` and `tests/test_audit_round56.py` changed with it.
@@ -47,8 +83,10 @@ waits for its threads. A stop raised inside `fit()` would have been taken for "n
 ### LOW - the padded conversion wrote a 16-bit TransferFunction into the 8-bit file; with `%` in the path it refused it (m3)
 **Issue:** TransferFunction (301) has 2 ^ depth values per channel. The conversion carried a 16-bit file's 196,608 byte for
 byte (`carry_missing_tags`) and the gate called them equal; libtiff ignores the tag of the 8-bit file (`Incorrect count`).
-Through the MIE container (a `%` in the path) exiftool refuses to write it: `FAILED: metadata not carried`. Two paths, two
-answers. Since 3.4.0-dev5 (3.4.0-dev4 dropped the tag).
+Through the MIE container (a `%` in the path) exiftool refuses to write a TransferFunction of page 0: `FAILED: metadata not
+carried`. Two paths, two answers. A GrayResponseCurve, and a table on a later page (such files are converted since
+3.4.0-dev23), were carried on both paths. Since 3.4.0-dev5 (3.4.0-dev4 dropped page 0's table; the history as round 61
+measured it on dev4, dev5 and dev26).
 - **Fix:** one rule before anything is written: a 16-bit page with a tag of `_DEPTH_SIZED_TAGS` (TransferFunction,
   GrayResponseCurve, ColorMap -- the tags whose size follows the depth) is refused, `SKIPPED: its TransferFunction cannot be
   carried to 8 bits -- original preserved, nothing written` (`_prove_padded`, status `depth_sized_tag`), and Diagnose calls

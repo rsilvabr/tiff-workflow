@@ -303,7 +303,7 @@ seconds per photo), and the other pages were not looked at.
 | `PADDED` | every 16-bit page is 8-bit data (8-bit thumbnail pages do not matter) | **yes** |
 | `partly padded: page 0 padded, page 2 real 16-bit` | a page holds real 16-bit data, an infrared page for example | never |
 | `padded, but not converted: <reason>` | 8-bit data, but the conversion refuses the file: a kind that ImageMagick writes wrong, or that cannot be checked afterwards, or a tag that cannot be carried to 8 bits (a TransferFunction) | never |
-| `not judged: <reason>` | only ImageMagick could read the page, and it reads that kind wrong; or the page does not fit its samples: it does not say how many channels it has, or holds another number of strips or bytes than it says | never |
+| `not judged: <reason>` | only ImageMagick could read the page, and it reads that kind wrong; or the page does not fit its samples: it does not say how many channels it has, or holds another number of strips or bytes than it says (rows hidden inside an LZW or PackBits strip are not seen here: such a file is `PADDED`, and the conversion skips it, below) | never |
 | `real 16-bit` | no page is padded | never |
 | `real 16-bit (the low byte of every sample of page 0 is 0)` | 8-bit data times 256. Turned into 8 bits its white would become brighter, so it is only named | never |
 | `8-bit (not 16-bit)`, `16-bit signed-integer` ... | no page has ordinary 16-bit samples | never |
@@ -357,8 +357,12 @@ Skipped, with the reason, and never changed: a file of a kind that ImageMagick w
 [README_compress_tiff_zip.md](README_compress_tiff_zip.md)) or whose samples the comparison cannot judge (signed, premultiplied
 transparency, Lab or YCbCr at 16 bits); a file whose 16-bit page has a TransferFunction (or a GrayResponseCurve): a table
 of 65,536 values per channel that no 8-bit file can carry as it is, `SKIPPED: its TransferFunction cannot be carried to 8
-bits` (since 3.4.0-dev27; earlier versions carried it into the 8-bit file, where nothing reads it); a file with a broken directory, or whose pages are not counted alike by the
-wizard and ImageMagick. Diagnose asks nearly the same questions and does not offer such a file. A photo whose path
+bits` (since 3.4.0-dev27; 3.4.0-dev5 to dev26 carried it into the 8-bit file, where nothing reads it -- a TransferFunction
+of page 0 with a `%` in the path excepted, which was refused); a file with a broken directory, or whose pages are not counted alike by the
+wizard and ImageMagick. Diagnose asks nearly the same questions and does not offer such a file, but for one kind: it
+does not decode, so a file whose rows hide inside an LZW or PackBits strip is listed as `PADDED`. The conversion decodes it
+first and skips it, nothing written: `SKIPPED: page 0 does not fit its samples (a strip holds 8118 bytes once decoded
+(LZW), and its rows 4920): ImageMagick reads only what its header says -- original preserved`. A photo whose path
 has more than 233 characters needs a temp folder with a short path: the file next to it would pass Windows' 259.
 What earlier versions changed: [known_issues.md](known_issues.md).
 

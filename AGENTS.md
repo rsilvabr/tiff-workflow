@@ -108,7 +108,7 @@ starts it.
   in the tests; LZW in Python is ~10 MiB/s with the interpreter held, so it is asked where the original does not
   outlive the run: compress where the output replaces its source, copy-exif --compress-zip in place, the padded
   conversion, Delete OLD_TIFFs and Restore -- never by Diagnose (round 60: 83 s against 8 s for 5 LZW photos); its
-  `stop` (the wizard's `_stopping`, the backends' `tw.tasks_stopping`, which `run_tasks` sets when it is left) is asked
+  `stop` (the wizard's `_stopping`, the backends' `tw.tasks_stopping`, which `run_tasks` sets when it is left and clears once its pool has shut down, round 61) is asked
   between strips and between 1 MiB blocks of one, and raises `TiffStopped`, never "it fits"; LZW read as libtiff 4.7 reads it -- past the 4,096th entry of a table with no Clear too, to its 5,119 places -- up to a code nobody can read; the limits it
   does not see are listed in known_issues.md), and `append_tags`, which adds tags to a file THIS run
   wrote (a new IFD at the end, flushed, then one pointer swapped, then the file READ BACK --

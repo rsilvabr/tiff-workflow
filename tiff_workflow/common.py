@@ -4653,7 +4653,9 @@ def report_staged_leftovers(log, staging_dir, run_id):
 # --- Running the per-file work --------------------------------------
 
 #: Set when run_tasks is left before its end (Ctrl+C): a worker that reads a file itself in Python
-#: stops at its next block (tasks_stopping; audit round 60). Cleared when run_tasks starts a pool.
+#: stops at its next block (tasks_stopping; audit round 60). Cleared when run_tasks starts a pool, and
+#: again once its pool has shut down (audit round 61, round 60's check m3: a later serial run in the same
+#: process found it still set, and every decode said "stopped").
 _TASKS_STOPPED = threading.Event()
 
 
@@ -4699,3 +4701,5 @@ def run_tasks(tasks, worker, workers):
     finally:
         # also on Ctrl+C: nothing new starts, and the files in flight finish their step
         pool.shutdown(wait=True, cancel_futures=True)
+        # every worker has ended: the stop was theirs, and the next run of this process starts clear
+        _TASKS_STOPPED.clear()

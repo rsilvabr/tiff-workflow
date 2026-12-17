@@ -715,9 +715,10 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
 
 def _add_sources(run, files):
     """The TIFFs among `files` (a folder's listing), remembered as sources of this run. A temp
-    sibling or a staged file a killed run left behind is not a photo."""
+    sibling or a staged file a killed run left behind is not a photo; a photo with a date in front of its
+    name is (tw.is_leftover_name; audit round 61, round 60's check m4)."""
     tiffs = [f for f in files
-             if tw.is_tiff_name(f.name) and not tw.LEFTOVER_NAME_RE.search(f.name)]
+             if tw.is_tiff_name(f.name) and not tw.is_leftover_name(f.name)]
     for f in tiffs:
         run.sources.setdefault(f.path.lower(), f.path)
     return tiffs

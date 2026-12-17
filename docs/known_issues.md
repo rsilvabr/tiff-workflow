@@ -28,6 +28,11 @@ The part between the slashes is a regular expression on the version: `([0-2]\.|3
 is every version before 3.4.0-dev2. The originals in `OLD_TIFFs\` carry no entry of the toolkit
 and are not listed.
 
+**cmd or PowerShell.** The exiftool lines of this page are written for `cmd`. Pasted in PowerShell
+they list nothing and say only `files failed condition`: PowerShell takes each `$` inside double
+quotes for its own. In PowerShell, put each argument that holds a `$` in single quotes instead,
+and write each `'` inside it twice (`|| ''` becomes `|| ''''`). Two entries give both forms.
+
 **A folder whose path has Japanese letters** (or any your Windows does not write in its own
 language): exiftool answers `No matching files`, which reads like "nothing is wrong". Every
 exiftool command of this page has that limit. Name the folder above it, or go into it and give a
@@ -43,27 +48,46 @@ writes (it adds no history entry).
 
 ## The list, newest first
 
-### The padded conversion wrote a 16-bit TransferFunction into the 8-bit file -- 3.4.0-dev5 to 3.4.0-dev26
+### The padded conversion wrote a 16-bit TransferFunction or GrayResponseCurve into the 8-bit file -- 3.4.0-dev5 to 3.4.0-dev26
 
 **What:** a TransferFunction (tag 301) holds one table of 2 ^ depth values per channel: 3 x 65,536 in a 16-bit RGB
-file, 3 x 256 in an 8-bit one. The wizard's padded conversion carried a 16-bit file's table byte for byte into its
-8-bit file. The picture is right; libtiff, and the programs built on it, ignore the tag of that file (`Incorrect count
-for "TransferFunction"; tag ignored`). The 16-bit original is in `OLD_PADDED\`.
+file, 3 x 256 in an 8-bit one. A GrayResponseCurve (tag 291) holds one of 2 ^ depth values. The wizard's padded
+conversion carried a 16-bit page's table byte for byte into the 8-bit file. The picture is right; libtiff, and the
+programs built on it, ignore the tag of that file (`Incorrect count for "TransferFunction"; tag ignored`). The 16-bit
+original is in `OLD_PADDED\`.
 
-**Which versions:** 3.4.0-dev5 to 3.4.0-dev26 (development versions), for a file whose path has no `%` (with a `%` the
-same file was refused: `FAILED: metadata not carried`). 3.4.0-dev4 and earlier dropped the tag (the entry "The wizard's
-padded conversion lost tags" below). Since 3.4.0-dev27 such a file is not converted: `padded, but not converted: its
-TransferFunction cannot be carried to 8 bits`. A padded file with a TransferFunction is rare: none among the test files.
+**Which versions** (development versions only):
 
-**Which files** (in `cmd`; tested on a file 3.4.0-dev5 converted, listed, and on its original and an 8-bit file with a
-table of 768 values, not listed):
+- a table on page 0: 3.4.0-dev5 to 3.4.0-dev26. With a `%` in the path, a TransferFunction on page 0 was refused
+  (`FAILED: metadata not carried`); a GrayResponseCurve was carried all the same.
+- a table on a later page (a scan's preview or infrared page): 3.4.0-dev23 to 3.4.0-dev26, with or without a `%`.
+  Before 3.4.0-dev23 the conversion skipped a file whose other pages are not thumbnails.
+- 3.4.0-dev4 and earlier dropped the table of page 0 (the entry "The wizard's padded conversion lost tags" below).
+
+Since 3.4.0-dev27 such a file is not converted: `padded, but not converted: its TransferFunction cannot be carried to 8
+bits` (`page 1: its ...` for a later page). Such files are rare: none among the test files, and none of 18,206 TIFFs of
+a real library has either tag.
+
+**Which files**, in `cmd` (the first three pages of each file; for a file of more pages, add the same clause for `IFD3`):
 
 ```
-exiftool -r -ext tif -ext tiff -if "$IFD0:BitsPerSample =~ /^8( |$)/ and ($IFD0:TransferFunction =~ /(\d+) bytes/)[0] > 100000" -p "$Directory/$FileName" "D:\Photos"
+exiftool -m -r -ext tif -ext tiff -if "($IFD0:BitsPerSample.$IFD0:TransferFunction.$IFD0:GrayResponseCurve) =~ /^8\D.*\d{6,} bytes/ or ($IFD1:BitsPerSample.$IFD1:TransferFunction.$IFD1:GrayResponseCurve) =~ /^8\D.*\d{6,} bytes/ or ($IFD2:BitsPerSample.$IFD2:TransferFunction.$IFD2:GrayResponseCurve) =~ /^8\D.*\d{6,} bytes/" -p "$Directory/$FileName" "D:\Photos"
 ```
 
-**What to do:** keep the original in `OLD_PADDED\` next to each file it lists. To drop the tag that nothing reads,
-`exiftool -IFD0:TransferFunction= <file>`; to have a table of the right size, put the original back and keep it 16-bit.
+In PowerShell the same line with single quotes:
+
+```
+exiftool -m -r -ext tif -ext tiff -if '($IFD0:BitsPerSample.$IFD0:TransferFunction.$IFD0:GrayResponseCurve) =~ /^8\D.*\d{6,} bytes/ or ($IFD1:BitsPerSample.$IFD1:TransferFunction.$IFD1:GrayResponseCurve) =~ /^8\D.*\d{6,} bytes/ or ($IFD2:BitsPerSample.$IFD2:TransferFunction.$IFD2:GrayResponseCurve) =~ /^8\D.*\d{6,} bytes/' -p '$Directory/$FileName' "D:\Photos"
+```
+
+(Tested in both, on the files 3.4.0-dev26 converted -- a TransferFunction on page 0, one on page 1, a
+GrayResponseCurve -- listed; and on their originals, a real 16-bit photo with a TransferFunction and 8-bit files with
+tables of their own size, not listed. `tests/test_audit_round61.py` runs it. `-m` matters: without it a page that lacks
+one of the tags is never listed.)
+
+**What to do:** keep the original in `OLD_PADDED\` next to each file it lists. To drop a TransferFunction that nothing
+reads, `exiftool -IFD0:TransferFunction= <file>` (`-IFD1:` for page 1); exiftool cannot delete a GrayResponseCurve.
+To have a table of the right size, put the original back and keep it 16-bit.
 
 ### copy-exif `--compress-zip` replaced a TIFF whose tags cannot be read, and lost a private tag -- before 3.4.0-dev27
 
