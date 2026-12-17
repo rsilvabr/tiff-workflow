@@ -12,6 +12,44 @@ This document tracks critical and significant bug fixes applied to the TIFF Work
 > that way now. Rounds 8-14 shipped after v2.2 and make up **v2.3**. Rounds 15-16 make up **v2.4**,
 > rounds 17-22 **v2.5**.
 
+## v3.4.0-dev25 - Audit round 58: the four minors of round 57's check
+
+Tests: `tests/test_audit_round58.py`.
+
+### MEDIUM - compress and copy-exif rewrote a page whose header does not fit its samples, and Delete OLD_TIFFs let the backup go (m2)
+**Issue:** the fit check of round 57 was the padded conversion's alone. `compress` (every mode) and `copy-exif --compress-zip` wrote
+an 8-bit gray page whose one strip holds 64 rows while the page says 32 on ImageMagick's word, which goes by the header: `OK
+(Uncompressed -> ZIP)`, the copy holding 32 rows. In mode 8 the other 32 were in no file any more; in mode 0 they were in the backup,
+and Delete OLD_TIFFs compared the two through ImageMagick, called them the same and deleted it. Older than 3.4.0-dev22.
+- **Fix:** `tiffraw.page_fits(path, pages)` asks `_PageReader.prepare` -- the check of sample_scan's `unfit` -- of every page at its own
+  depth (rows of 1 to 7 bits rounded up to a byte, as libtiff counts them); a page whose samples it cannot place gives no answer.
+  `tw.written_wrong` asks it (never for a thumbnail: its picture is the one every reader shows), so every writer refuses such a file
+  before writing, the dry run says so, and Delete OLD_TIFFs and Restore keep the backup (`WRONG_COPY`). Read over 18,206 TIFFs of
+  the owner's library and the 160 fixtures: none is unfit.
+- **Files:** `tiff_workflow/tiffraw.py` (`page_fits`, `_PageReader.fit`, `prepare`, `strips`), `common.py` (`written_wrong`)
+
+### LOW - a ZIP larger than the photo dropped the 8-bit copy of a photo that was gone (m1)
+**Issue:** `_finalize_padded` asked whether the photo was still the one converted only for a smaller ZIP. With a larger one it
+printed `OK`, then `SKIPPED (ZIP larger than original)`, and deleted the 8-bit file: a photo another program had deleted in that
+instant lost its only whole copy (owner's decision 42). Older than round 56.
+- **Fix:** the photo is asked before the OK line, for every size: gone or unreadable, the 8-bit file stays and is named; changed, it
+  goes, the photo stays, and the file is a failure of the run.
+- **Files:** `tiff_workflow/wizard.py` (`_finalize_padded`)
+
+### LOW - what the sweep removed or set aside was on the screen only (m3)
+**Issue:** a Diagnose preset that converts sweeps beside the photos (round 57), and its report -- the only record of an unattended
+run -- did not say what was deleted, nor that a file another exiftool left was set aside as a photo's possible only whole copy. The
+line said "next to the files this run writes" of photos the run did not write.
+- **Fix:** `_sweep_logger` puts the lines of both sweeps in the report too (`Swept before the conversion ...`, a warning as
+  `WARNING: ...`); `tw.report_swept(..., where=)`: `next to the photos Diagnose found`. The backends' lines are as they were.
+- **Files:** `tiff_workflow/wizard.py` (`_sweep_logger`, `_sweep_beside_photos`, `_sweep_before_conversion`,
+  `_compress_padded_files`, `_run_diagnose_journal`), `common.py` (`report_swept`)
+
+### LOW - known_issues' filter missed an unfit first page (m4)
+**Issue:** the exiftool filter of the newest entry read `IFD1` and named only the later pages.
+- **Fix:** the entry says to write `IFD0` for the first page and gives that line; tested in `cmd` on a hostile path.
+- **Files:** `docs/known_issues.md`
+
 ## v3.4.0-dev24 - Audit round 57: the three minors of round 56's check
 
 Tests: `tests/test_audit_round57.py`.

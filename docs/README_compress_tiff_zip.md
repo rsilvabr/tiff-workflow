@@ -346,7 +346,11 @@ all rare: a gray file with an alpha or another extra channel stored one channel 
 (MinIsWhite) and an extra channel, marked `PlanarConfiguration` 2, or of another depth than 1, 8 or 16 bits
 (it came out as a negative), CIELab, a palette file that is marked `PlanarConfiguration` 2 or has an extra
 channel other than one alpha, an alpha at an odd depth (gray of 1 or 4 bits, RGB of 10), whole-number samples
-of 24 bits or more, and YCbCr of another depth than 8 or 16 bits. Ordinary
+of 24 bits or more, and YCbCr of another depth than 8 or 16 bits. And, since 3.4.0-dev25, at any depth, a page whose
+header does not fit what it holds (`page 0 does not fit its samples (a strip has 4096 bytes, and its rows 2048) ...`:
+one strip holds 64 rows where the page says 32, or the page says one channel and holds three): ImageMagick reads only
+what the header says, and the rest would be lost with the original. Every program that goes by the header shows
+the same picture; no camera, scanner or editor known here writes such a file. Ordinary
 gray, RGB and CMYK files are written as always, with transparency or infrared too. What earlier versions
 did to such a file: [known_issues.md](known_issues.md).
 

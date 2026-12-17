@@ -615,6 +615,34 @@ def sample_scan(path, stop=None):
         raise TiffRawError(f"cannot parse {path}: {e}") from e
 
 
+def page_fits(path, pages=None):
+    """[(page number, why)] of every page of the main chain whose header does not fit its samples, at
+    any depth (audit round 58, round 57's m2): the check of sample_scan's `unfit`
+    (_PageReader.prepare), asked by tw.written_wrong for every writer and for Delete OLD_TIFFs. A
+    reader that goes by the header -- ImageMagick -- sees a part of the samples (one strip holds 64
+    rows where the page says 32), and a copy it writes holds that part alone. `pages`: only these
+    page numbers (None: every page). A page whose samples cannot be placed is not listed
+    (_PageReader.fit): nothing is decided on it. [] for a file that is no TIFF. TiffRawError as
+    page_numbers, when the file or its chain cannot be read."""
+    found = []
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            file_size = f.tell()
+            room = _Room(file_size)
+            last = None if pages is None else max(pages, default=-1)
+            for i, (bo, big, entries) in enumerate(_page_entries(f, file_size, _SCAN_TAGS, last)):
+                if pages is None or i in pages:
+                    why = _PageReader(f, bo, big, entries, file_size, i, room).fit()
+                    if why:
+                        found.append((i, why))
+            return found
+    except OSError as e:
+        raise TiffRawError(f"cannot read {path}: {e}") from e
+    except struct.error as e:
+        raise TiffRawError(f"cannot parse {path}: {e}") from e
+
+
 class _Room:
     """The bytes the strips, and the tables, of all pages can have together: the file's. Pages that
     share them can claim any number (audit round 56: 3,000 pages that pointed at one table took 39
@@ -680,12 +708,14 @@ class _PageReader:
     def prepare(self, bits):
         """"" when strips() can give the samples of this page of `bits` bits each, else the reason it
         cannot (the page is `unread`). Every strip is in the file then, and none is shared. Raises
-        _Unfit, TiffDamaged."""
-        self.bytes = bits // 8
+        _Unfit, TiffDamaged. `bits` below 8, or no multiple of it, only for the fit check
+        (page_fits): a row then has its bits rounded up to a byte, as libtiff counts it."""
+        self.bits, self.bytes = bits, bits // 8
         self.samples, photometric = self.one(277, 1), self.one(262, 1)
         if self.width <= 0 or self.height <= 0 or self.samples <= 0:
             raise _Unfit(f"its size is {self.width}x{self.height} with {self.samples} samples")
-        n_bits, colours = self.entries[258][1], _COLOURS.get(photometric, 1)
+        n_bits = self.entries[258][1] if 258 in self.entries else 1
+        colours = _COLOURS.get(photometric, 1)
         if n_bits not in (1, self.samples) or self.samples < colours:
             said = "" if 277 in self.entries else " (it has no SamplesPerPixel)"
             raise _Unfit(f"it says {self.samples} sample(s) per pixel{said}, and "
@@ -697,7 +727,9 @@ class _PageReader:
         self.deflate, planes = compression in COMPRESSION_DEFLATE, self.samples if self.planar else 1
         # libtiff (and tifffile) take no notice of a Predictor tag on an uncompressed page
         self.predicted = self.deflate and predictor == 2
-        self.row = self.width * self.bytes * (1 if self.planar else self.samples)
+        # libtiff's scanline: the bits of a row rounded up to a byte (the same as width * bytes *
+        # samples at 8, 16, ... bits)
+        self.row = -(-self.width * bits * (1 if self.planar else self.samples) // 8)
         if self.tiled:
             across, down = self.one(322, 0), self.one(323, 0)
             if across <= 0 or down <= 0:
@@ -758,7 +790,7 @@ class _PageReader:
                 if alone and (count < size or at + count > self.file_size):
                     count = size
                 if count > size and at + count <= self.file_size:
-                    more, channel = count - size, self.width * self.bytes * rows
+                    more, channel = count - size, -(-self.width * self.bits // 8) * rows
                     if count != whole and more >= 512 and (
                             more % self.row == 0 or more % channel == 0 or more >= max(size, 4096)):
                         raise _Unfit(f"a strip has {count} bytes, and its rows {size}")
@@ -824,6 +856,27 @@ class _PageReader:
             self.damage = e
         except TiffRawError:
             pass
+
+    def fit(self):
+        """page_fits of this page: why its header does not fit its samples (prepare's _Unfit, at its
+        own depth), or "" where it fits or where nothing can be told: no size, samples of several
+        depths, subsampled YCbCr (its rows are not counted so), old-style JPEG, and whatever prepare
+        cannot read or finds outside the file -- no answer, as fit_eight."""
+        if 256 not in self.entries or 257 not in self.entries:
+            return ""               # no picture to place: nothing to tell
+        try:
+            self.width, self.height = self.one(256, 0), self.one(257, 0)
+            bits = set(self.values(258, 1))
+            if len(bits) != 1 or not 1 <= min(bits) <= 64 or self.one(259, 1) == 6:
+                return ""
+            if self.one(262, 1) == 6 and self.values(530, 2)[:2] != [1, 1]:
+                return ""
+            self.prepare(bits.pop())
+        except _Unfit as e:
+            return str(e)
+        except (TiffRawError, struct.error):
+            pass
+        return ""
 
     def bands(self, rows):
         """The picture from its top down, `rows` rows at a time, for compare_samples: [the 8-bit values

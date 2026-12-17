@@ -4284,14 +4284,27 @@ def _diagnose_targets(roots, scope: str = "", skip_names: str = "",
     return sorted(found)
 
 
-def _sweep_beside_photos(photos: List[Path], leftovers: List[Path], converted=()) -> None:
+def _sweep_logger(record: Optional[List[str]]):
+    """The `log` of tw.report_swept and its kin in the wizard: on the screen, and into `record`, the
+    lines of a Diagnose preset's report (audit round 58, round 57's m3: a preset can run unattended,
+    and its report was the only record of what was deleted beside the photos, or set aside)."""
+    def log(text, level=""):
+        _say(f"  {text}", "yellow" if level == "WARN" else "dim")
+        if record is not None:
+            warn = level == "WARN" and not text.startswith("NOTE")
+            record.append(f"  {'WARNING: ' if warn else ''}{text}")
+    return log
+
+
+def _sweep_beside_photos(photos: List[Path], leftovers: List[Path], converted=(),
+                         record: Optional[List[str]] = None) -> None:
     """What a killed run left beside ANY photo Diagnose found, not only beside those this conversion
     writes (audit round 57, round 56's m3: once its photo was converted by the next run, nothing
     swept a killed run's 8-bit file, and it stayed beside the photos for good). The six conditions of
     tw.sweep_leftovers as they are -- an hour old, the photo there, another run's id, ... --, each
     photo its own source; only in the folders that hold such a file. Run where the conversion is
     on, also when nothing is padded. Not the `converted` photos: the conversion sweeps beside them
-    (_sweep_before_conversion)."""
+    (_sweep_before_conversion). `record`: the lines go there too (_sweep_logger)."""
     def key(p):
         return os.path.normcase(os.path.abspath(str(p)))
     folders = {key(p.parent) for p in leftovers}
@@ -4299,10 +4312,8 @@ def _sweep_beside_photos(photos: List[Path], leftovers: List[Path], converted=()
     pairs = [(str(p), str(p)) for p in photos if key(p.parent) in folders and key(p) not in skip]
     if not pairs:
         return
-
-    def log(text, level=""):
-        _say(f"  {text}", "yellow" if level == "WARN" else "dim")
-    tw.report_swept(log, tw.sweep_leftovers(pairs, tw.new_run_id(), False), False)
+    tw.report_swept(_sweep_logger(record), tw.sweep_leftovers(pairs, tw.new_run_id(), False), False,
+                    "next to the photos Diagnose found")
 
 
 def _fmt_duration(seconds: float) -> str:
@@ -4715,8 +4726,9 @@ def _run_diagnose_journal(cfg, entry: Dict, title: str, unattended: bool = False
                if by_status["refused"] else []),
              f"Other bit depth: {len(by_status['other'])}",
              f"Errors: {len(by_status['error'])}"]
+    swept: List[str] = []           # what the sweeps say, for the report too (audit round 58)
     if convert:
-        _sweep_beside_photos(files, leftovers, [f for f, _ in by_status["padded"]])
+        _sweep_beside_photos(files, leftovers, [f for f, _ in by_status["padded"]], swept)
     if convert and by_status["padded"]:
         padded = [f for f, _ in by_status["padded"]]
         _say(f"\nConverting {len(padded)} padded file(s) to 8-bit ZIP...", "cyan")
@@ -4724,7 +4736,7 @@ def _run_diagnose_journal(cfg, entry: Dict, title: str, unattended: bool = False
         # temp_dir cannot be made; this phase re-read the saved value and ended in a
         # traceback. No folder saved, or none that can be made: next to the photos.
         temp_dir = _usable_temp_dir(d.get("temp_dir"), "yellow")
-        done = _compress_padded_files(padded, temp_dir, workers, cfg)
+        done = _compress_padded_files(padded, temp_dir, workers, cfg, record=swept)
         n = (done or {}).get("converted", 0) if isinstance(done, dict) else 0
         conv_failed = list((done or {}).get("failed", [])) if isinstance(done, dict) else []
         lines.insert(lines.index(f"Errors: {len(by_status['error'])}") + 1,
@@ -4735,6 +4747,9 @@ def _run_diagnose_journal(cfg, entry: Dict, title: str, unattended: bool = False
             # which file it was.
             lines += ["", "Conversion FAILED (no photo replaced; each line says what was kept):"]
             lines += [f"  {f} -- {why}" for f, why in conv_failed]
+    if swept:
+        lines += ["", "Swept before the conversion (old temporary files named like this toolkit's):",
+                  *swept]
     if by_status["padded"]:
         lines += ["", "Padded 8-bit (16-bit files holding 8-bit data):"]
         lines += [f"  {f}" for f, _ in by_status["padded"]]
@@ -5484,19 +5499,21 @@ def _finalize_padded(n: int, total: int, result: PaddedResult, failed: list) -> 
         _say(f"    FAILED: {why}", "red")
         return not_landed(why, drop=not isinstance(why, _KeptCopy))
 
-    if size_zip < size_orig:
-        # before the line that says OK, and before the folder is made
-        changed = _photo_changed(final_dst, result.seen, tmp8)
-        if changed:
-            _say(f"    FAILED: {changed}", "red")
-            return not_landed(changed, drop=not isinstance(changed, _KeptCopy))
+    # before the line that says OK, and before the folder is made -- for every size: a ZIP larger
+    # than the photo dropped the 8-bit copy of a photo another program had deleted, under an OK
+    # (audit round 58, round 57's m1)
+    changed = _photo_changed(final_dst, result.seen, tmp8)
+    if changed:
+        _say(f"    FAILED: {changed}", "red")
+        return not_landed(changed, drop=not isinstance(changed, _KeptCopy))
 
     _say(["    ", ("OK", "green"), f" {_format_size(size_orig)} -> {_format_size(size_zip)} "
           f"({ratio:.1f}% smaller, EXIF preserved)"])
 
     if size_zip >= size_orig:
         _say("    SKIPPED (ZIP larger than original)", "dim")
-        _drop_temp(tmp8)
+        if not _drop_temp(tmp8):
+            _say(f"    Could not delete the temporary file {tmp8}", "yellow")
         return False
     if result.one_witness:
         _say(f"    Compared by ImageMagick alone: {result.one_witness}", "dim")
@@ -5555,13 +5572,13 @@ def _conversion_bytes(path: Path, pixels: int) -> int:
     return largest * tw.COMPARE_BYTES_PER_PIXEL + others * 2 * tw.CONVERT_BYTES_PER_PIXEL
 
 
-def _sweep_before_conversion(files: List[Path], temp_dir: Optional[Path]) -> None:
+def _sweep_before_conversion(files: List[Path], temp_dir: Optional[Path],
+                             record: Optional[List[str]] = None) -> None:
     """What a killed run left beside the files this run converts, as the backends sweep it: removed
     only on tw.sweep_leftovers' six conditions (an hour old, the photo there, ...); in a temp folder
     the user named reported, never removed. And the old temp files of the toolkit in %TEMP%, the
-    alias folders of a wizard that ended."""
-    def log(text, level=""):
-        _say(f"  {text}", "yellow" if level == "WARN" else "dim")
+    alias folders of a wizard that ended. `record`: the lines go there too (_sweep_logger)."""
+    log = _sweep_logger(record)
     run_id = tw.new_run_id()
     tw.report_swept(log, tw.sweep_leftovers([(str(f), str(f)) for f in files], run_id, False), False)
     tw.report_temp_sweep(log, False, {os.path.dirname(os.path.abspath(str(f))) for f in files})
@@ -5569,7 +5586,8 @@ def _sweep_before_conversion(files: List[Path], temp_dir: Optional[Path]) -> Non
         tw.report_staged_leftovers(log, str(temp_dir), run_id)
 
 
-def _compress_padded_files(padded_files: list, temp_dir: Optional[Path], workers: int, cfg: "ConfigManager"):
+def _compress_padded_files(padded_files: list, temp_dir: Optional[Path], workers: int, cfg: "ConfigManager",
+                           record: Optional[List[str]] = None):
     """
     Compress padded 8-bit TIFFs to 8-bit ZIP.
     Converts 16-bit to 8-bit then ZIP compresses. Preserves EXIF via exiftool.
@@ -5583,12 +5601,13 @@ def _compress_padded_files(padded_files: list, temp_dir: Optional[Path], workers
     preset's `"temp_dir": null`) = next to each photo, so the landing is a rename and nothing of a
     photo is written to another disk (the owner's decision, audit round 56; it was %TEMP%).
     Every temporary name holds an id of its own: another run's files are never touched.
+    `record`: what the sweep before the conversion says goes there too (a preset's report).
     """
     converted = 0
     failed: List[Tuple[Path, str]] = []
     if temp_dir is not None:
         temp_dir.mkdir(parents=True, exist_ok=True)
-    _sweep_before_conversion(padded_files, temp_dir)
+    _sweep_before_conversion(padded_files, temp_dir, record)
 
     # Same per-file memory budget as Diagnose: the workers asked for run, and a huge scan
     # waits for room instead of sizing every worker for itself.

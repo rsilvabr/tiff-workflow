@@ -5,11 +5,11 @@ a file or printed something wrong. For each one: which versions wrote such files
 and what to do. Everything else that was fixed is in [bugs_fixed.md](bugs_fixed.md).
 
 Most of them are tags and metadata that a compressed file lost or gained next to its original.
-Six lost a photo; the last of them, the second entry below, was fixed in 3.4.0-dev21.
+Six lost a photo; the last of them, the third entry below, was fixed in 3.4.0-dev21.
 Others changed pixel values: a signed, 32-bit integer or 16-bit float TIFF rewritten in another sample
 format, a 32- or 64-bit float TIFF rewritten with its samples rounded, a 16-bit TIFF taken for padded
 and rounded to 8 bits, and some rare kinds (CIELab, a planar palette, an alpha at an odd depth, YCbCr at an odd depth, whole-number
-samples of 24 to 31 bits). One, the third entry below, makes a negative of some kinds of gray TIFF: but for
+samples of 24 to 31 bits). One, the fourth entry below, makes a negative of some kinds of gray TIFF: but for
 two kinds named there, it loses no sample.
 
 ## Find the files a version wrote
@@ -43,6 +43,29 @@ writes (it adds no history entry).
 
 ## The list, newest first
 
+### A page whose header does not fit what it holds was compressed with part of it -- before 3.4.0-dev25
+
+**What:** a page of a TIFF says how many rows, channels and bits it has, and where its strips are. A made-up or damaged
+file can hold more than it says: one strip of 64 rows where the page says 32. `compress` (every mode) and `copy-exif
+--compress-zip` rewrote such a page through ImageMagick, which goes by what the page says: the copy holds the 32 rows
+the header names. Every program that goes by the header shows the same picture in both files; the other rows were only
+in the original. In modes 0 and 9 the original went to `OLD_TIFFs\`, and Delete OLD_TIFFs took the copy for a complete
+one and deleted it.
+
+**Which versions:** every version before 3.4.0-dev25 (`OK (Uncompressed -> ZIP)`); a page that says one channel and
+holds three was refused after the write (`sample layout changed`). Since 3.4.0-dev25 such a file is not rewritten, at any
+depth (`SKIP (not rewritten - page 0 does not fit its samples (...) ...)`, `OK+SKIP-ZIP` in copy-exif), and Delete
+OLD_TIFFs and Restore keep the backup of one an earlier version rewrote (`WRONG_COPY (page 0 does not fit its samples
+...)`). Such files are rare: no camera, scanner or editor known here writes one, and none of 18,206 TIFFs of a real
+library is one.
+
+**Which files:** the copy cannot be told from a good one. Run Delete OLD_TIFFs of this version over the folder: it reads
+every backup in `OLD_TIFFs\` and keeps such a one, named in its list with `WRONG_COPY (page N does not fit its samples`.
+Of a photo compressed in mode 8, or by `copy-exif --compress-zip` in place, nothing else is left.
+
+**What to do:** keep the backups Delete OLD_TIFFs names so: each is the whole file. Restore keeps both files of such a
+pair; to have the original in the photo's place, move it there yourself.
+
 ### An 8-bit page whose header does not fit what it holds lost part of it in the padded conversion -- before 3.4.0-dev24
 
 **What:** a page of a TIFF says how many channels it has and of how many bits. A made-up or damaged file can
@@ -60,10 +83,16 @@ The original is in `OLD_PADDED\`, and Delete OLD_TIFFs keeps it (its pages are n
 are rare: no camera, scanner or editor known here writes one.
 
 **Which files:** the original says it, the converted file does not. This lists the files whose second page
-gives more depths than channels (in `cmd`; for a page after it, write `IFD2`, `IFD3` ... for `IFD1`):
+gives more depths than channels (in `cmd`; for a later page write `IFD2`, `IFD3` ... for `IFD1`):
 
 ```
 exiftool -r -ext tif -ext tiff -if "$IFD1:BitsPerSample and scalar(split / /, $IFD1:BitsPerSample) != ($IFD1:SamplesPerPixel or 1)" -p "$Directory/$FileName" "D:\Photos"
+```
+
+and this the files whose first page does (`IFD0`):
+
+```
+exiftool -r -ext tif -ext tiff -if "$IFD0:BitsPerSample and scalar(split / /, $IFD0:BitsPerSample) != ($IFD0:SamplesPerPixel or 1)" -p "$Directory/$FileName" "D:\Photos"
 ```
 
 **What to do:** for each file it lists in an `OLD_PADDED\` folder, keep that original: do not delete it by hand.

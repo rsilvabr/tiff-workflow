@@ -3058,6 +3058,9 @@ def written_wrong(path, pages=None, picture=False):
     - whole-number samples of more than 23 bits: values are rounded (_EXACT_BITS);
     - YCbCr of another depth than 8 or 16 bits: it becomes RGB, and a value outside the RGB range
       wraps around (a near-white pixel's blue of 255 is written as 0). It is read right.
+    And, at any depth, a page whose header does not fit its samples (tiffraw.page_fits, the check of
+    the padded conversion; audit round 58): it is read as far as the header says, and the copy
+    holds that part alone. Never a question of `picture`.
 
     Asked by everything that writes a file from what ImageMagick reads: compress, copy-exif
     --compress-zip, thumbnails, the padded conversion; and by Delete OLD_TIFFs and Restore, of a
@@ -3072,6 +3075,14 @@ def written_wrong(path, pages=None, picture=False):
             wrong = _page_written_wrong(i, tags)
             if wrong and (wrong.picture or not picture):
                 return wrong
+    if not picture:
+        # a page whose header does not fit its samples (audit round 58, round 57's m2): ImageMagick
+        # goes by the header, and its copy holds the part of the samples the header names -- the
+        # rest lost for good once Delete OLD_TIFFs lets the backup go. Its picture is the one every
+        # reader shows: a thumbnail of it is right.
+        for i, why in tiffraw.page_fits(path, pages):
+            return WrittenWrong(f"page {i} does not fit its samples ({why}): ImageMagick reads only "
+                                f"what its header says", picture=False)
     return ""
 
 
@@ -4182,14 +4193,16 @@ def sweep_leftovers(pairs, run_id, dry_run):
     return Swept(removed, kept, set_aside, leftovers)
 
 
-def report_swept(log, swept, dry_run):
+def report_swept(log, swept, dry_run, where=None):
     """The lines of a sweep_leftovers result, on the caller's thread: what was removed (up to
     ten names), what was set aside (each), what of that shape was kept, and the `.leftover`
-    files of earlier runs. No line claims who left a file (audit round 49, B-8)."""
+    files of earlier runs. No line claims who left a file (audit round 49, B-8). `where`: the
+    files they were next to, where that is not the files this run writes (audit round 58:
+    Diagnose sweeps beside photos it does not write)."""
     if swept.removed:
         verb = "Would remove" if dry_run else "Removed"
-        log(f"{verb} {len(swept.removed)} old temporary file(s) named like this toolkit's, next "
-            f"to the files this run writes")
+        log(f"{verb} {len(swept.removed)} old temporary file(s) named like this toolkit's, "
+            f"{where or 'next to the files this run writes'}")
         for path in swept.removed[:10]:
             log(f"  {path}")
         if len(swept.removed) > 10:
@@ -4204,8 +4217,9 @@ def report_swept(log, swept, dry_run):
             f"or their original is missing): {kept[0][0]} ({kept[0][1]})"
             + (f" and {len(kept) - 1} more" if len(kept) > 1 else ""), "WARN")
     if swept.leftovers:
-        log(f"NOTE: {swept.leftovers} file(s) set aside by an earlier run (*.leftover) next to the "
-            f"files of this run - compare each with its photo, then delete it yourself", "WARN")
+        log(f"NOTE: {swept.leftovers} file(s) set aside by an earlier run (*.leftover) "
+            f"{where or 'next to the files of this run'} - compare each with its photo, then "
+            f"delete it yourself", "WARN")
 
 
 def set_aside_note(swept, source):

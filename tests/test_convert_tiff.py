@@ -956,7 +956,11 @@ class TestPhase7SweepGaps:
         failed = []
         for size_zip in (1000, 1001):
             tmp8.write_bytes(b"EIGHTBIT")
-            r = convert_tiff.PaddedResult("p 1.tif", folder, "ok", 1000, size_zip, 0.0, True, None, tmp8)
+            # the photo as the worker saw it: asked before the OK line for every size since audit
+            # round 58 (round 57's m1)
+            st = (folder / "p 1.tif").stat()
+            r = convert_tiff.PaddedResult("p 1.tif", folder, "ok", 1000, size_zip, 0.0, True, None, tmp8,
+                                          (st.st_size, st.st_mtime_ns))
             assert convert_tiff._finalize_padded(1, 1, r, failed) is False
             assert (folder / "p 1.tif").read_bytes() == b"ORIGINAL"
             assert not (folder / "OLD_PADDED").exists() and not tmp8.exists()

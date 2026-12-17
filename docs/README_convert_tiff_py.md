@@ -360,7 +360,8 @@ still whole, under its own name or in `OLD_PADDED\`, and an 8-bit file can stay 
 `<photo>.tif.<8 hex>_<12 hex>.tif`. Diagnose leaves such files out and names each one. A Diagnose preset saved with the
 conversion (also when it finds nothing padded) and the menu's conversion remove those beside any photo they found, and so
 does a compress run in place over that photo: only when the file is more than an hour old and its photo is there. A Diagnose that only reports leaves them: delete them yourself, or run one that converts. In a temp folder that you
-named they are only reported: delete them yourself.
+named they are only reported: delete them yourself. A preset's report (below) lists what was removed, and what was set aside
+(`WARNING: Set aside ...`: a file another exiftool left beside a photo, which may be its only whole copy).
 
 In a folder whose path has a `%`, the tags go through a temporary container, as in compress: a file whose IPTC was edited
 without updating its `IPTCDigest` (exiftool: "IPTCDigest is not current") is refused there (`FAILED: metadata not
@@ -388,7 +389,8 @@ only counts the files and never converts.
 Workflow 7 asks one more question for this: **"Repeat/preset: also convert the padded files
 it finds?"** (default no, label `[report only]`). Answered yes (label `[converts padded]`), the
 repeat or preset runs the same conversion as the menu right after the check, unattended
-too: every page of every file proven first, the original kept in `OLD_PADDED/`. The report adds `Converted to 8-bit now: N of M`. A preset saved by
+too: every page of every file proven first, the original kept in `OLD_PADDED/`. The report adds `Converted to 8-bit now: N of M`,
+and what the sweep before the conversion removed or set aside beside the photos (since 3.4.0-dev25). A preset saved by
 an earlier version has no answer and only reports.
 
 Diagnose remembers each verdict (real 16-bit, padded, partly padded, not 16-bit) with the file's size

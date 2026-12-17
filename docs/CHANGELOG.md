@@ -10,6 +10,17 @@ the [GitHub Releases page](https://github.com/rsilvabr/tiff-workflow/releases).
 
 ---
 
+## v3.4.0-dev25
+
+Development version, not published (tag only). Audit round 58: the four minors of round 57's check.
+
+- **A TIFF whose header does not fit what it holds is never rewritten**, at any depth: `compress` in every mode says `SKIP (not rewritten - page 0 does not fit its samples (...): ImageMagick reads only what its header says)`, `copy-exif --compress-zip` writes the EXIF and no ZIP (`OK+SKIP-ZIP`), and Delete OLD_TIFFs keeps the backup of such a file that an earlier version compressed (`WRONG_COPY`). Example: one strip holds 64 rows where the page says 32; the copy held the 32 the header names, and once the backup was deleted the others were lost ([known_issues.md](known_issues.md)). No real photo known here is such a file: 18,206 TIFFs read, none
+- **The padded conversion keeps the 8-bit copy of a photo deleted in the instant its ZIP came out larger than the photo**, and names it. It was deleted too, under an `OK` line
+- **A Diagnose preset's report lists what the sweep removed or set aside beside the photos** (`WARNING: Set aside ...` for a file another exiftool left, which may be a photo's only whole copy). It was on the screen only. The line says `next to the photos Diagnose found`
+- known_issues.md: the filter for the conversion of 3.4.0-dev23 says how to look at the first page (`IFD0`)
+
+---
+
 ## v3.4.0-dev24
 
 Development version, not published (tag only). Audit round 57: the three minors of round 56's check.

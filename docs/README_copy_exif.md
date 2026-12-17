@@ -149,7 +149,8 @@ alone. `--dry-run` skips the cap entirely (nothing runs).
 8. With `--compress-zip`, a TIFF with associated alpha that is not opaque keeps its EXIF and is
    not compressed: `OK+SKIP-ZIP (associated alpha that is not opaque)` (ImageMagick would change
    the alpha; an ERROR until v3.2). The same for a TIFF that ImageMagick writes wrong
-   (`OK+SKIP-ZIP (page 0 is gray ...)`, since 3.4.0-dev21: the kinds are in
+   (`OK+SKIP-ZIP (page 0 is gray ...)`, since 3.4.0-dev21, and a page whose header does not fit what it
+   holds, since 3.4.0-dev25: the kinds are in
    `docs/README_compress_tiff_zip.md`). The ZIP's size and metadata are compared with the TIFF's before it
    lands (since 3.4.0-dev21: `ERROR (metadata not carried: ...)`, the TIFF stays; the resolution inside a
    Photoshop block may follow the TIFF's new one, the JPEG's. A JPEG whose EXIF gives a resolution without
