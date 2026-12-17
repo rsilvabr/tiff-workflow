@@ -47,6 +47,7 @@ from test_audit_round57 import converted_folder, entry_of  # noqa: E402
 
 from tiff_workflow import common as tw  # noqa: E402
 from tiff_workflow import tiffraw  # noqa: E402
+from tiff_workflow import compress_tiff_zip as cz  # noqa: E402
 from tiff_workflow import wizard as ct  # noqa: E402
 
 __all__ = ["plain_screen", "no_age"]          # fixtures
@@ -125,7 +126,7 @@ def _slow_lzw(data, out):
             out += table[code]
             old = code
             continue
-        if len(table) >= 4096:
+        if len(table) >= 5119:                       # libtiff 4.7's CSIZE
             raise ValueError("table full")
         if code < len(table):
             entry = table[code]
@@ -225,14 +226,15 @@ def test_lzw_ends_and_refusals_are_libtiffs():
     assert decoded(no_end) == (b"ababc", 5, "") and slow_lzw(no_end) == (b"ababc", "")
     assert decoded(lzw_of_codes([256, 256, 97, 256, 98, 257])) == (b"ab", 2, "")
     assert decoded(lzw_of_codes([257, 97])) == (b"", 0, "")
-    full = [256, 97, *range(258, 258 + 3838), 256, 98, 257]                # 3838 entries: whole
+    # past the 4,096th entry libtiff 4.7 reads on, to its 5,119 places (codes of 12 bits name none of them)
+    full = [256, 97, *range(258, 4096), *[97] * 1023, 256, 98, 257]
     assert decoded(lzw_of_codes(full))[:2] == (slow_lzw(lzw_of_codes(full))[0], len(slow_lzw(lzw_of_codes(full))[0]))
     # where libtiff stops: what came before the code is the strip's, and the reason is said
     stopped = {"no Clear first": ([97, 98, 257], b""),
                "a code not in the table yet": ([256, 97, 98, 260, 99, 257], b"ab"),
                "the same, the last code of its run": ([256, 97, 98, 300], b"ab"),
                "a table that starts with no byte": ([256, 97, 256, 300, 257], b"a"),
-               "a table of more than 4,096 entries": ([256, 97, *range(258, 258 + 3839), 257], None)}
+               "a table past libtiff's 5,119 places": ([256, 97, *range(258, 4096), *[97] * 1024, 257], None)}
     for why, (codes, before) in stopped.items():
         stream = lzw_of_codes(codes)
         want, libtiff_why = slow_lzw(stream)
@@ -398,6 +400,40 @@ def test_a_copy_mode_that_replaces_its_source_decodes(tmp_path, monkeypatch, cap
         assert f"SKIP (not rewritten - {wrong_line(why)}) | {f.name}" in out, out
 
 
+def hidden_in(tmp_path, mode):
+    """The hidden-rows LZW photo where `mode` takes it: (the folder to give compress, the photo, its args)."""
+    root = tmp_path / FOLDER
+    folder = root
+    if mode in (6, 7):                  # these two look for an export folder
+        folder = root / "_EXPORT" / next(p.default for p in cz.PARAMS if p.name == "export_tiff_subfolder")
+    folder.mkdir(parents=True)
+    tiffgen.write(folder / PHOTO, HIDDEN["LZW, 8-bit gray"][0])
+    return root, folder / PHOTO, ["--output-dir", str(tmp_path / "out 夏 [1]")] if mode == 2 else []
+
+
+@need_tools
+@pytest.mark.parametrize("mode", range(10))
+def test_the_dry_run_says_what_the_run_does(tmp_path, monkeypatch, capsys, mode):
+    """The second fix pass of round 59 (its check's B1): bbd6e48's dry run of modes 0 and 9 decoded --
+    with no temp sibling made, its write_dst IS the source -- and said `SKIP (not rewritten ...)` of a file
+    the real run converts, `OK (LZW -> ZIP)`, keeping the original in OLD_TIFFs (and ten times slower on
+    LZW). The dry run is the run's forecast, in every mode."""
+    root, f, args = hidden_in(tmp_path, mode)
+    before = md5(f)
+    with monkeypatch.context() as m:
+        if mode in (0, 9):              # they keep the original: never decoded, in the dry run either
+            m.setattr(tiffraw, "_decoded_length", lambda *a: pytest.fail("decoded in a mode that keeps it"))
+        rc, dry = compress(root, monkeypatch, capsys, mode, *args, "--dry-run")
+    assert rc == 0 and md5(f) == before, dry
+    rc, out = compress(root, monkeypatch, capsys, mode, *args)
+    assert rc == 0, out
+    line = next(ln for ln in out.splitlines() if f"| {PHOTO}" in ln and "] " in ln)
+    status = line.split("] ", 1)[1].split(" | ")[0]
+    want = status.replace("OK (", "DRY (", 1) if status.startswith("OK (") else status
+    assert f"{want} | {PHOTO}" in dry, (status, dry)
+    assert status.startswith("SKIP (not rewritten") is (mode == 8), status
+
+
 @need_tools
 def test_mode_0_keeps_the_original_and_delete_old_tiffs_keeps_it(tmp_path, monkeypatch, capsys):
     """Mode 0 does not decode (it keeps the original). dev25's Delete OLD_TIFFs then said `[OK]` and deleted
@@ -536,6 +572,21 @@ def test_a_bad_code_past_the_rows_is_libtiffs_end(tmp_path):
     f = a_photo(tmp_path, rows_hidden(1, 8, compression=LZW, lzw="libtiff"))
     strip_longer(f, 0, b"", bad_end=True)                          # 32 rows hidden, then the code
     assert tiffraw.page_fits(str(f)) == [(0, "a strip holds 4096 bytes once decoded (LZW), and its rows 2048")]
+
+
+def test_rows_past_a_full_table_are_seen(tmp_path):
+    """The second fix pass of round 59 (its check's m1): a strip with no Clear at the full table, its
+    hidden rows after the 4,096th entry. libtiff 4.7 reads them (its table has 5,119 places); bbd6e48
+    stopped at 4,096, judged the strip short of its rows and gave no answer, and mode 8 rewrote the photo."""
+    data = samples(1, 128, 64, 8)
+    f = a_photo(tmp_path, page(1, 8, h=128, rows=128, compression=LZW, lzw="past full",
+                               tags=[(257, 4, [100]), (278, 4, [100])]))
+    assert tiffraw.page_fits(str(f)) == [(0, "a strip holds 8192 bytes once decoded (LZW), and its rows 6400")]
+    stream = tiffgen.lzw(data.astype("uint8").tobytes(), past_full=True)
+    assert decoded(stream) == (data.astype("uint8").tobytes(), 8192, "")
+    assert len(slow_lzw(stream)[0]) == 8192
+    whole = a_photo(tmp_path / "w", page(1, 8, h=128, rows=128, compression=LZW, lzw="past full"))
+    assert tiffraw.page_fits(str(whole)) == []
 
 
 def last_strip_whole(**kw):

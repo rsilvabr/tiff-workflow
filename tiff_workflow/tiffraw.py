@@ -540,10 +540,12 @@ _CODECS = {1: "none", 8: "deflate", 32946: "deflate", COMPRESSION_LZW: "lzw",
            COMPRESSION_PACKBITS: "packbits"}
 _CODEC_NAMES = {"deflate": "Deflate", "lzw": "LZW", "packbits": "PackBits"}
 #: The codes of one LZW table after its first (a byte): (bits, how many). libtiff widens the code one
-#: entry before the table needs it (TIFF 6.0's "early change") and refuses a code once the table has
-#: its 4,096 entries: the last run here is one code more than a table takes.
-_LZW_RUNS = ((9, 253), (10, 512), (11, 1024), (12, 2048), (12, 2))
-_LZW_ENTRIES = 4096 - 258
+#: entry before the table needs it (TIFF 6.0's "early change"). Its table (CSIZE) has 5,119 places, not
+#: 4,096: past the 4,096th entry libtiff 4.7 reads on, codes of 12 bits making entries no code can name,
+#: and refuses a code once all 5,119 are made (the second fix pass of round 59: rows past the 4,096th
+#: entry were not seen). The last run here is one code more than a table takes.
+_LZW_RUNS = ((9, 253), (10, 512), (11, 1024), (12, 2048), (12, 1025))
+_LZW_ENTRIES = 5119 - 258
 _LZW_CLEAR, _LZW_END = 256, 257
 #: Codes of w bits start at the same place in a byte every PERIOD codes.
 _LZW_PERIOD = {9: 8, 10: 4, 11: 8, 12: 2}
@@ -669,8 +671,8 @@ def _lzw_steps(chunks, idx):
     table starts with `first` (prevs and codes None); then its entry 258 + k is made of the entry of
     prevs[k] and the first byte of codes[k]'s. Ends at the End code, or where the bytes end, which
     libtiff takes for one. TiffDamaged where libtiff stops reading: a strip that does not start with a
-    Clear, a table that starts with no byte, a table past its 4,096 entries (its codes before that
-    point come first), and, for the callers, a code not in the table yet (_lzw_valid)."""
+    Clear, a table that starts with no byte, a table past libtiff's 5,119 places (its codes before
+    that point come first), and, for the callers, a code not in the table yet (_lzw_valid)."""
     codes = _LzwCodes(chunks, idx)
     cleared = False
     while True:
@@ -705,7 +707,7 @@ def _lzw_steps(chunks, idx):
                 prev = prevs.pop()
                 yield None, prevs, body
             if full:
-                raise TiffDamaged(f"page {idx}: an LZW table has more than 4,096 entries")
+                raise TiffDamaged(f"page {idx}: an LZW table has more than 5,119 entries")
             if code == _LZW_END or (code is None and got_all < n):
                 return
             if code == _LZW_CLEAR:
@@ -966,11 +968,13 @@ def page_fits(path, pages=None, decode=True):
     stored with Deflate, LZW or PackBits is decoded to its end, and one that holds more rows than its
     page says does not fit either. LZW costs: a few MiB of stored bytes a second, in Python, so the
     callers ask it where the original does not outlive the run (tw.written_wrong). An LZW strip is
-    read up to a code nobody can read, as libtiff reads it: past its rows such a code ends it, inside
+    read up to a code nobody can read, as libtiff 4.7 reads it (past the 4,096th entry of a table with
+    no Clear too, to its 5,119 places): past its rows such a code ends it, inside
     them the strip gives no answer. Not seen (hides(), zero_past()): rows past the picture's edge in the
     padding of a tile or in the last strip, up to a whole one (writers round both up and leave anything
     there, ImageMagick the rows of the tile before); an excess that is no whole number of rows or
-    channels and is smaller than its strip and 4 KiB; fewer than 512 bytes; zeros; JPEG; the old-style
+    channels and is smaller than its strip, or than 4 KiB where the strip is smaller (hides():
+    max(size, 4096)); fewer than 512 bytes; zeros; JPEG; the old-style
     LZW."""
     found = []
     try:

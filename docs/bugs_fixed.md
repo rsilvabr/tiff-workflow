@@ -15,7 +15,33 @@ This document tracks critical and significant bug fixes applied to the TIFF Work
 ## v3.4.0-dev26 - Audit round 59: the three minors of round 58's check
 
 Tests: `tests/test_audit_round59.py`. The round's check rejected its first commit (B1, m1-m3 of the check); the fix pass
-is the four entries just below.
+is the four entries after the next three. A second check rejected the fix pass (B1, m1, m2 of that check); the second fix
+pass is the three entries just below.
+
+### MEDIUM - the dry run of modes 0 and 9 decoded, and said SKIP of a file the run converts (second check's B1)
+**Issue:** the fix pass's `_replaces_source` took "the planned write_dst is the source" for a write in place. A dry run makes
+no temp sibling, so in modes 0 and 9 -- which keep the original in `OLD_TIFFs\` -- its write_dst is the source: the dry run
+decoded every LZW file (0.8 s -> 8.9 s on 4 real scans) and said `SKIP (not rewritten - ...)` where the run says `OK (LZW ->
+ZIP)`. A regression of the fix pass; no photo at risk.
+- **Fix:** `_replaces_source` is never true in modes 0 and 9; the real runs answer as before in every mode. A test runs the dry
+  run and the run of modes 0-9 on the hidden-rows file and compares their status, and fails if modes 0 and 9 decode.
+- **Files:** `tiff_workflow/compress_tiff_zip.py` (`_replaces_source`)
+
+### LOW - rows past the 4,096th entry of an LZW table with no Clear were not seen (second check's m1)
+**Issue:** libtiff 4.7's LZW table has 5,119 places (CSIZE): past the 4,096th entry it reads on, codes of 12 bits making entries no
+code can name. tiffraw stopped at the 4,096th, judged the strip short of its rows and gave no answer: rows hidden after it were
+rewritten in mode 8 and deleted with the backup, while the docs said LZW is read as libtiff reads it.
+- **Fix:** `_LZW_ENTRIES` is 5,119 - 258 and the last run of 12 bits takes 1,025 codes; a table past its 5,119 places stops as
+  libtiff stops. Checked against libtiff 4.7.2 (Pillow): 60 random strips that run past the full table decode alike, and at the
+  5,119th place both stop at the same byte. `tiffgen.lzw(past_full=True)` writes such a strip for the tests.
+- **Files:** `tiff_workflow/tiffraw.py` (`_LZW_RUNS`, `_LZW_ENTRIES`, `_lzw_steps`), `tests/tiffgen.py`
+
+### LOW - "smaller than its strip (and than 4 KiB)" said less than the rule lets through (second check's m2)
+**Issue:** `hides()` passes an excess that is no whole number of rows or channels when it is smaller than `max(size, 4096)`; the
+docs read as smaller than both.
+- **Fix:** "smaller than its strip, or than 4 KiB where the strip is smaller", in CHANGELOG, known_issues, README_compress and
+  `page_fits`' docstring.
+- **Files:** docs, `tiff_workflow/tiffraw.py`
 
 ### HIGH - compress modes 2 and 5 wrote over the photo without decoding it (check's B1)
 **Issue:** the round decoded in mode 8 only. Mode 2 with `--output-dir` on its own input folder and mode 5 on a TIFF inside

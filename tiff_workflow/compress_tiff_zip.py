@@ -973,11 +973,14 @@ def _folder_refusal(run, t, name):
 
 def _replaces_source(mode, write_dst, final_dst, src):
     """Whether the output takes its source's place with no copy of it kept: written in place (the
-    planned write_dst IS the source, a temp sibling swapped over it), or staged for a destination
-    that is the source itself (mode 2 with --output-dir on the input root, mode 5 inside ZIP/).
-    Modes 0/9 keep the original in OLD_TIFFs/; mode 8 has its own gates. Known before anything is
-    written: asked for the decode (_decodes) and after the write (replaces_source), one rule."""
-    return tw.same_path(write_dst, src) or (1 <= mode <= 7 and tw.same_path(final_dst, src))
+    planned write_dst IS the source, a temp sibling swapped over it: mode 8 without a staging folder,
+    a copy mode onto its source), or staged for a destination that is the source itself (mode 2 with
+    --output-dir on the input root, mode 5 inside ZIP/). Never modes 0 and 9: they keep the original
+    in OLD_TIFFs/ -- and their dry run makes no temp sibling, so its write_dst IS the source (the
+    second fix pass of round 59: the dry run decoded and said SKIP where the run says OK). Known before
+    anything is written: asked for the decode (_decodes) and after the write (replaces_source)."""
+    return mode not in (0, 9) and (tw.same_path(write_dst, src) or (
+        1 <= mode <= 7 and tw.same_path(final_dst, src)))
 
 
 def _decodes(mode, write_dst, final_dst, src):

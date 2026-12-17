@@ -44,19 +44,21 @@ def _lzw(data):
     return int(ones.ljust(-(-len(ones) // 8) * 8, "0"), 2).to_bytes(-(-len(ones) // 8), "big")
 
 
-def lzw(data, clear_every=None, bad_end=False):
+def lzw(data, clear_every=None, bad_end=False, past_full=False):
     """TIFF's LZW as libtiff writes it (tif_lzw.c, LZWEncode): codes of 9 to 12 bits, each code adds
     its entry to the table, the code widens one entry later than the table needs it (the decoder's
     "early change"), and a full table Clears. `clear_every`: a Clear after so many codes too, as
     libtiff's ratio check does (audit round 59). `bad_end`: a code not in the table yet instead of
-    the End, as VueScan wrote one (its widest at that width: the table never has it yet)."""
+    the End, as VueScan wrote one (its widest at that width: the table never has it yet). `past_full`:
+    no Clear at the full table: codes of 12 bits go on, making entries no code names, as libtiff 4.7
+    reads them up to its 5,119 places (a Clear just before)."""
     out, bits, width = [], 0, 0
 
     def put(code, w):
         nonlocal bits, width
         bits, width = (bits << w) | code, width + w
     table = {bytes((i,)): i for i in range(256)}
-    free, w, codes = 258, 9, 0
+    free, w, codes, seg = 258, 9, 0, 0
     put(256, w)
     cur = b""
     for byte in data:
@@ -65,14 +67,16 @@ def lzw(data, clear_every=None, bad_end=False):
             cur = nxt
             continue
         put(table[cur], w)
-        codes += 1
-        table[nxt] = free
-        free += 1
-        if free == 4094 or (clear_every and codes % clear_every == 0 and free <= (1 << w) - 1):
+        codes, seg = codes + 1, seg + 1
+        if free < 4096 or not past_full:
+            table[nxt] = free
+            free += 1
+        if (free == 4094 and not past_full) or (past_full and seg == 5119 - 257) or (
+                clear_every and codes % clear_every == 0 and free <= (1 << w) - 1):
             put(256, w)
             table = {bytes((i,)): i for i in range(256)}
-            free, w = 258, 9
-        elif free > (1 << w) - 1:
+            free, w, seg = 258, 9, 0
+        elif free > (1 << w) - 1 and w < 12:
             w += 1
         cur = bytes((byte,))
     if cur:
@@ -103,7 +107,10 @@ def _stored(block, p, end):
     rows = [block]
     if p["compression"] == 32773:           # row by row, as the specification has it
         rows = [block[y:y + 1] for y in range(len(block))]
-    encode = lzw if p["compression"] == 5 and p.get("lzw") == "libtiff" else _ENCODE[p["compression"]]
+    encode = _ENCODE[p["compression"]]
+    if p["compression"] == 5 and p.get("lzw") in ("libtiff", "past full"):
+        def encode(d):
+            return lzw(d, past_full=p["lzw"] == "past full")
     data = b"".join(encode(_pack(r, p["bits"], end)) for r in rows)
     return data.translate(_TURNED) if p["fill"] == 2 else data
 
@@ -114,7 +121,8 @@ def page(planes, photometric, bits=8, extras=(), planar=1, rows=7, deflate=False
     ExtraSamples values; `tags` more entries, [(code, type, [values])], which replace the page's own
     of the same code. Two of them may share a code, and a type nobody knows takes its 4 bytes as
     they are: files other readers refuse. `tile`: (height, width); `fill`: the FillOrder. `lzw`:
-    "libtiff" writes LZW as libtiff does (lzw()), every code width; else codes of 9 bits."""
+    "libtiff" writes LZW as libtiff does (lzw()), every code width, "past full" with no Clear at the
+    full table (lzw(past_full=True)); else codes of 9 bits."""
     compression = compression or (8 if deflate else 1)
     return {"predictor": predictor, "compression": compression, "tile": tile, "fill": fill, "lzw": lzw,
             "planes": np.asarray(planes), "photometric": photometric, "bits": bits,
