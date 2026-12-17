@@ -10,6 +10,14 @@ the [GitHub Releases page](https://github.com/rsilvabr/tiff-workflow/releases).
 
 ---
 
+## v3.4.0-dev29
+
+Development version, not published (tag only). Audit round 61, fix pass: the check of round 61 found one blocker.
+
+- **The temporary file a killed run leaves beside a photo with a date in front of its name is left out again**, by every command (`20190815_201908151430_scan.tif.<8 hex>_<12 hex>.tif`, and its staged name). Its name starts with the photo's date, and the rule of 3.4.0-dev27 read only that start: `thumbnails` made a thumbnail of it and Diagnose listed it (the padded conversion then converted it) since 3.4.0-dev27; in 3.4.0-dev28 `compress` rewrote it as a photo, or, the run after a kill, removed it as a leftover and then failed on it (`ERROR`, exit 1), and `copy-exif` listed it. Nothing of a photo was lost or changed. Only photos named `<8 digits>_<12 digits>_...`
+
+---
+
 ## v3.4.0-dev28
 
 Development version, not published (tag only). Audit round 61: the five minors of round 60's check.
@@ -27,7 +35,7 @@ Development version, not published (tag only). Audit round 60: the six minors of
 - **`copy-exif --compress-zip` no longer compresses a TIFF whose tags cannot be read** (a tag given twice, a tag of the newer Exif 3 type): it writes the EXIF and no ZIP, `OK+SKIP-ZIP (the tags cannot be read: ...)`, as `compress` refuses the same file. Every version before let the ZIP take the TIFF's place (`OK+ZIP`; since 3.4.0-dev21 `OK+ZIP [tags not checked: ...]`), and a private tag that nothing carries was lost with it; no such file is known among real photos
 - **Diagnose is fast again on LZW and PackBits 16-bit files**: 3.4.0-dev26 decoded each of them in Python before ImageMagick read it again (5 real LZW photos, 650 MiB: 83 s, now 8 s). Diagnose writes nothing, so it no longer decodes: a padded file whose rows hide inside an LZW or PackBits strip is listed as `PADDED` again, and the conversion, which decodes it first, skips it (`SKIPPED: page 0 does not fit its samples ... -- original preserved`), nothing written. The conversion of a padded file still decodes it before it writes, and so do every writer where the original does not outlive the run (its dry run too: it says what the run will), Delete OLD_TIFFs and Restore. **Ctrl+C stops such a decode** at its next block, in the wizard and in the backends: in 3.4.0-dev26 Diagnose's threads went on for 50 s after it. Delete OLD_TIFFs also stops comparing after Ctrl+C: it went on with every pair of the tree first (5 LZW backups: 45 s, now at once)
 - **A padded 16-bit file with a TransferFunction is not converted**: `padded, but not converted: its TransferFunction cannot be carried to 8 bits`, and the conversion says `SKIPPED: ... -- original preserved, nothing written`. Its 65,536 values per channel were carried byte for byte into the 8-bit file, where libtiff, and the programs built on it, ignore the tag (since 3.4.0-dev5; with a `%` in the path a TransferFunction of page 0 was refused, `FAILED: metadata not carried`). The same for a GrayResponseCurve or ColorMap of a 16-bit page: a GrayResponseCurve, and a table on a later page (since 3.4.0-dev23), were carried with or without a `%`. Which files, in `cmd` and PowerShell: [known_issues.md](known_issues.md). A real photo with one is still `real 16-bit`
-- `thumbnails` no longer makes a thumbnail of the temporary file a killed run left beside a photo (`<photo>.<8 hex>_<12 hex>.tif`), as Diagnose leaves it out; a photo whose name starts with a date of that shape (`20190815_201908151430_scan.tif`) still gets one
+- `thumbnails` no longer makes a thumbnail of the temporary file a killed run left beside a photo (`<photo>.<8 hex>_<12 hex>.tif`), as Diagnose leaves it out; a photo whose name starts with a date of that shape (`20190815_201908151430_scan.tif`) still gets one. (The temporary file of such a dated photo was still taken for a photo, by `thumbnails` and Diagnose, until 3.4.0-dev29)
 
 ---
 

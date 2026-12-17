@@ -1,4 +1,4 @@
-"""Audit round 61 (3.4.0-dev28): the minors of round 60's check.
+"""Audit round 61 (3.4.0-dev28, and its fix pass 3.4.0-dev29): the minors of round 60's check.
 
 m3: tw.tasks_stopping stayed set once a pool of run_tasks was left early, and only a later POOL cleared it:
 a later serial run in the same process (one worker, or one file) had every decode say "stopped". It is
@@ -7,7 +7,9 @@ cleared once the pool has shut down.
 m4: compress and copy-exif left out a photo with a date in front of its name
 (`20190815_201908151430_scan.tif`: the staged shape with digits only), as a killed run's temp file;
 compress called it one, copy-exif said nothing. Both now ask tw.is_leftover_name, as thumbnails and
-Diagnose do. A real temp sibling is still left out.
+Diagnose do. A real temp sibling is still left out -- also the one of a dated photo, since the fix pass:
+tw.is_leftover_name took `20190815_201908151430_scan.tif.<id>_<hex>.tif` for a photo (the staged shape matched the
+photo's own date at the start), and so did every command that asks it (round 61's check, B1).
 
 m1 (docs): the filter of docs/known_issues.md for the 16-bit tables the padded conversion carried into an 8-bit
 file finds a GrayResponseCurve and a table on a later page too, in cmd and in PowerShell.
@@ -22,6 +24,7 @@ import time
 from pathlib import Path
 
 import numpy as np
+import pytest
 import tifffile
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -35,10 +38,13 @@ from backends import COMPRESS, COPY_EXIF, LANES  # noqa: E402
 from test_audit_round34 import make_jpeg  # noqa: E402
 from test_audit_round34 import run as run_backend  # noqa: E402
 from test_audit_round45 import need_tools  # noqa: E402
+from test_audit_round53 import thumbnails  # noqa: E402
 from test_audit_round55 import md5  # noqa: E402
 from test_audit_round60 import a_photo, colour  # noqa: E402
+from test_auditfix_r1_landing import set_times_old  # noqa: E402
 
 from tiff_workflow import common as tw  # noqa: E402
+from tiff_workflow import wizard as ct  # noqa: E402
 
 DATED = "20190815_201908151430_scan.tif"
 
@@ -202,3 +208,100 @@ def test_the_known_issues_filter_lists_the_files_that_carry_a_16_bit_table(tmp_p
     r = subprocess.run(["exiftool", "-@", "-"], input=data.encode("utf-8"), capture_output=True, timeout=120)
     listed = sorted(n for n in r.stdout.decode("utf-8").splitlines() if n)
     assert listed == ["grc8.tif", "tf8 page0.tif", "tf8 page1.tif"], (data, r.stderr)
+
+
+# --- the fix pass (round 61's check, B1): the leftovers of a photo with a date in front of its name -----
+
+def _leftovers_of(photo, run_id):
+    """Every shape a killed run leaves of `photo`: its temp sibling, a temp sibling of that (versions before
+    3.4.0-dev8), and its staged name."""
+    sibling = tw.new_temp_sibling_path(str(photo), run_id)
+    return [Path(sibling), Path(tw.new_temp_sibling_path(sibling, run_id)),
+            photo.parent / tw.staged_name(run_id, photo.name)]
+
+
+@pytest.mark.parametrize("photo", [DATED, "a [1] 50%off.tif", "20190815_201908151430_scan.TIFF"])
+def test_every_leftover_shape_is_named_so_and_the_sweep_agrees(photo):
+    """3de7ef9: the temp siblings of a dated photo said "a photo" (the staged shape matched the photo's own
+    date at the start). The name rule and the sweep's own matcher (which knows the target) say the same."""
+    run_id = tw.new_run_id()
+    targets = {photo.lower(): "the source"}
+    assert not tw.is_leftover_name(photo) and tw._sweep_match(photo, targets) is None
+    for left in _leftovers_of(Path(photo), run_id):
+        assert tw.is_leftover_name(left.name), left.name
+        assert tw._sweep_match(left.name, targets) == ("the source", run_id), left.name
+
+
+def test_names_of_digits_only_are_photos():
+    for name in ("20190815_201908151430_scan.tif", "x.20190815_201908151430.tif",
+                 "20190815_201908151430_scan.tif.20190815_201908151430.tif", "photo.tif"):
+        assert not tw.is_leftover_name(name), name
+
+
+def _dated_with_leftovers(tmp_path, old=False):
+    """A dated photo, a plain one, and every leftover shape of each (fresh, or two hours old)."""
+    dated = a_photo(tmp_path, colour(), name=DATED)
+    plain = a_photo(tmp_path, colour())
+    run_id = tw.new_run_id()
+    lefts = [*_leftovers_of(dated, run_id), *_leftovers_of(plain, run_id)]
+    for left in lefts:
+        left.write_bytes(dated.read_bytes())
+        if old:
+            set_times_old(left)
+    return dated, plain, lefts
+
+
+@need_tools
+def test_compress_leaves_the_leftovers_of_a_dated_photo_alone(tmp_path):
+    """3de7ef9: `OK (Uncompressed -> ZIP) | 20190815_201908151430_scan.tif.<id>_<hex>.tif`: a fresh temp
+    sibling rewritten as a photo."""
+    dated, plain, lefts = _dated_with_leftovers(tmp_path)
+    before = {p: md5(p) for p in lefts}
+    rc, out = run_backend(LANES[0], COMPRESS, ["--input-dir", dated.parent, "--mode", "8"], tmp_path)
+    assert rc == 0, out
+    assert _compression(dated) == 8 and _compression(plain) == 8, out
+    assert {p: md5(p) for p in lefts} == before, out
+    assert "Skipped 6 staged/temp file(s)" in out, out
+
+
+@need_tools
+@pytest.mark.parametrize("mode", ["8", "0"])
+def test_an_old_leftover_of_a_dated_photo_is_swept_without_an_error(tmp_path, mode):
+    """3de7ef9, the run after a kill: the sibling was listed, then the sweep removed it, then its task failed
+    (`ERROR (cannot read the original)` in mode 8, `ERROR (the original changed after it was planned ...)` in
+    mode 0), exit 1."""
+    dated, plain, lefts = _dated_with_leftovers(tmp_path, old=True)
+    before = {p: md5(p) for p in lefts}
+    rc, out = run_backend(LANES[0], COMPRESS, ["--input-dir", dated.parent, "--mode", mode], tmp_path)
+    assert rc == 0 and "ERROR" not in out, out
+    assert all(not p.exists() or md5(p) == before[p] for p in lefts), out    # swept, or left as it was
+    assert not lefts[0].exists() and not lefts[3].exists(), out              # the temp siblings: swept
+    names = {p.name for p in dated.parent.rglob("*.tif")}
+    assert not any(tw.is_leftover_name(n) for n in names), names
+
+
+@need_tools
+def test_copy_exif_leaves_the_leftovers_of_a_dated_photo_alone(tmp_path):
+    """3de7ef9: `MISS ... no matching JPEG` for the dated photo's temp sibling, which it listed as a TIFF."""
+    dated, plain, lefts = _dated_with_leftovers(tmp_path)
+    for tif in (dated, plain):
+        make_jpeg(tif.with_suffix(".jpg"), tmp_path / "plain")
+    before = {p: md5(p) for p in lefts}
+    rc, out = run_backend(LANES[0], COPY_EXIF, ["--input-dir", dated.parent, "--compress-zip"], tmp_path)
+    assert rc == 0, out
+    assert f"OK+ZIP | {dated.name} <= " in out and f"OK+ZIP | {plain.name} <= " in out, out
+    assert "TIFFs: 2 | JPEGs: 2" in out and not any(f"| {p.name}" in out for p in lefts), out
+    assert {p: md5(p) for p in lefts} == before, out
+
+
+@need_tools
+def test_thumbnails_and_diagnose_leave_the_leftovers_of_a_dated_photo_out(tmp_path, monkeypatch, capsys):
+    """3de7ef9 (and dev27): a thumbnail of the dated photo's temp sibling, and Diagnose listed it (so the padded
+    conversion converted it and put its 16-bit copy in OLD_PADDED\\)."""
+    dated, plain, lefts = _dated_with_leftovers(tmp_path)
+    assert ct._diagnose_targets([dated.parent]) == sorted([dated, plain])
+    capsys.readouterr()
+    rc, out = thumbnails(dated.parent, monkeypatch, capsys)
+    assert rc == 0, out
+    made = sorted(p.name for p in dated.parent.iterdir() if p.suffix.lower() == ".jpg")
+    assert made == sorted([f"{dated.stem}_thumb.jpg", f"{plain.stem}_thumb.jpg"]), out

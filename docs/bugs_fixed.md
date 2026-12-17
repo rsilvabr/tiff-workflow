@@ -12,9 +12,24 @@ This document tracks critical and significant bug fixes applied to the TIFF Work
 > that way now. Rounds 8-14 shipped after v2.2 and make up **v2.3**. Rounds 15-16 make up **v2.4**,
 > rounds 17-22 **v2.5**.
 
-## v3.4.0-dev28 - Audit round 61: the five minors of round 60's check
+## v3.4.0-dev28 and dev29 - Audit round 61: the five minors of round 60's check, and a fix pass
 
 Tests: `tests/test_audit_round61.py`. The last round before v3.4.0. Nothing here lost or changed a photo.
+
+### MEDIUM - the temp file of a photo with a date in front of its name was taken for a photo (fix pass, the check's B1; 3.4.0-dev29)
+**Issue:** `tw.is_leftover_name` matched `LEFTOVER_NAME_RE` once and read the id of that match. For
+`20190815_201908151430_scan.tif.<id>_<hex>.tif` (the temp sibling of a dated photo) the STAGED alternative matched first,
+at the start -- the photo's own date, digits only -- and the name was called a photo. Since dev27 thumbnails made a
+thumbnail of it and Diagnose listed it (the padded conversion converted it, its 16-bit copy in `OLD_PADDED\`); since dev28
+compress rewrote a fresh one in place (mode 8) or archived it (mode 0), and an hour-old one was listed, removed by the
+sweep, then failed (`ERROR (cannot read the original)`, `ERROR (the original changed after it was planned ...)`, exit 1);
+copy-exif listed it. Round 61's tests built the sibling of the plain photo only.
+- **Fix:** the temp-sibling ending and the staged start are read each on its own (`_LEFTOVER_TEMP_END`,
+  `_LEFTOVER_STAGED_START`); either one whose id and hex are not digits only is a leftover. The one rule of compress,
+  copy-exif, thumbnails and Diagnose (and so the conversion). The sweep's own matcher, which reads a target's name,
+  was right; a test asks both of every shape. Delete OLD_TIFFs and Restore list no photos by this rule: they pair a
+  backup with its copy by name, and a leftover pairs with nothing.
+- **Files:** `tiff_workflow/common.py` (`is_leftover_name`)
 
 ### LOW - compress and copy-exif left out a photo with a date in front of its name (m4)
 **Issue:** a photo named `20190815_201908151430_scan.tif` has the shape of a staged file (`<8 hex>_<12 hex>_<name>`) with
@@ -22,7 +37,8 @@ digits only. compress (`WARN Skipped 1 staged/temp file(s)`, then `No TIFF files
 found`, no line naming it) left it out with the bare `tw.LEFTOVER_NAME_RE`, since v3.0.0; thumbnails, Diagnose and the
 sweep already knew such a name is a photo (`tw.is_leftover_name`: `_name_hex` never writes digits only). Nothing was lost:
 the photo never got its ZIP or its EXIF. None such on the owner's library.
-- **Fix:** both ask `tw.is_leftover_name`. A real temp sibling or staged file is still left out.
+- **Fix:** both ask `tw.is_leftover_name`. A real temp sibling or staged file is still left out (the one of a dated photo
+  only since the fix pass above).
 - **Files:** `tiff_workflow/compress_tiff_zip.py` (the plan's leftover filter), `tiff_workflow/copy_exif_to_tiff.py` (`_add_sources`)
 
 ### LOW - the stop of `run_tasks` stayed set after its pool (m3)

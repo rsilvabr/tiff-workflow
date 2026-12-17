@@ -72,14 +72,29 @@ LEFTOVER_NAME_RE = re.compile(
     r"^[0-9a-f]{8}_[0-9a-f]{12}_.+\.tiff?$|\.[0-9a-f]{8}_[0-9a-f]{12}\.tiff?$", re.I)
 
 
+#: The two shapes of LEFTOVER_NAME_RE, each read on its own: the id and the hex of the END of a temp
+#: sibling's name, and of the START of a staged one.
+_LEFTOVER_TEMP_END = re.compile(r"\.([0-9a-f]{8})_([0-9a-f]{12})\.tiff?$", re.I)
+_LEFTOVER_STAGED_START = re.compile(r"^([0-9a-f]{8})_([0-9a-f]{12})_.+\.tiff?$", re.I)
+
+
+def _written_by_this_toolkit(m):
+    """A match of one leftover shape whose id and hex are not digits only (_name_hex never writes those)."""
+    return m is not None and not (m.group(1) + m.group(2)).isdigit()
+
+
 def is_leftover_name(name):
     """`name` is a staged file or a temp sibling of this toolkit (LEFTOVER_NAME_RE) -- but not one whose
     id and hex are digits only: that is a photo with a date in front (`20190815_201908151430_scan.tif`;
-    _name_hex never writes such a name, condition 6 of sweep_leftovers). Diagnose's and thumbnails'
-    rule (audit round 60)."""
-    m = LEFTOVER_NAME_RE.search(name)
-    ids = re.search(r"([0-9a-f]{8})_([0-9a-f]{12})", m.group(0), re.I) if m else None
-    return ids is not None and not (ids.group(1) + ids.group(2)).isdigit()
+    _name_hex never writes such a name, condition 6 of sweep_leftovers). The rule of every command that
+    lists photos: compress, copy-exif, thumbnails, Diagnose (and so the padded conversion).
+
+    The temp-sibling ending and the staged start are read each on its own (audit round 61's fix pass,
+    its check's B1): the temp sibling of a dated photo, `20190815_201908151430_scan.tif.<id>_<hex>.tif`,
+    also has the staged shape at its start -- the photo's own date, digits only -- and was taken for a
+    photo."""
+    return (_written_by_this_toolkit(_LEFTOVER_TEMP_END.search(name))
+            or _written_by_this_toolkit(_LEFTOVER_STAGED_START.match(name)))
 
 TIFF_EXT_RE = re.compile(r"^\.(tif|tiff)$", re.I)
 

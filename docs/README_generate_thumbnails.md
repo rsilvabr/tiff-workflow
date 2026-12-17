@@ -87,8 +87,8 @@ produce the missing one.)
 nobody wants a thumbnail of -- matched RELATIVE to `--input-dir`, so pointing the tool straight at
 one of them still works. So is the temporary file a killed run of compress or of the padded conversion
 left beside a photo (`<photo>.<8 hex>_<12 hex>.tif`, or a staged name), as Diagnose leaves it out (since
-3.4.0-dev27); a photo whose name starts with a date in that shape, digits only
-(`20190815_201908151430_scan.tif`), is not such a file. Every run logs how many files were left out.
+3.4.0-dev27; the one of a photo with a date in front of its name since 3.4.0-dev29); a photo whose name starts
+with a date in that shape, digits only (`20190815_201908151430_scan.tif`), is not such a file. Every run logs how many files were left out.
 
 `ZIP` and `_EXPORT` used to be on that list and no longer are: `ZIP/` is where compress modes
 1/3/5/6/7 put the compressed library and `_EXPORT` is what modes 6/7 exist to process, so
