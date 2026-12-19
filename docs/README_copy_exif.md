@@ -146,7 +146,10 @@ alone. `--dry-run` skips the cap entirely (nothing runs).
    photo was replaced and lost ([known_issues.md](known_issues.md)). Without `--overwrite` it is
    `SKIP (exists in OutputDir)`, as always. `--dry-run` prints these refusals too, with the same
    exit code
-6. **Otherwise:** write EXIF directly to the original TIFF
+6. **Otherwise:** write EXIF directly to the original TIFF. exiftool writes it in place
+   (`-overwrite_original`: a temporary `<photo>_exiftool_tmp`, then renamed over the photo). On a
+   network share, with the photo open in another program that allows deleting it, a rename that
+   fails can leave only `<photo>_exiftool_tmp`: close the other programs first, or use `--output-dir`
 7. If `--compress-zip` is set, compress the TIFF (with EXIF) to ZIP format; the ZIP replaces the
    TIFF only after it is proven pixel-identical to it. Since 3.4.0-dev1, also only while the TIFF
    is still the file the ZIP was made from (size and date): a TIFF saved again meanwhile stays
@@ -187,6 +190,29 @@ folder** (the one you start it from), like the other backends -- through the wiz
 the folder the wizard was started from. Calling the script from somewhere else puts its
 `Logs\` there. The first log line names the release, the script and the Python version:
 `tiff-workflow 3.1.0 | copy_exif_to_tiff.py | Python 3.13.1`.
+
+### The TIFF's own IPTC and XMP
+
+The JPEG's IPTC is written in its own character set. Since round 28 a TIFF with an IPTC tag of its
+own has that IPTC copied onto itself first (`-tagsfromfile @ -IPTC:All`), so exiftool rewrites it
+in the JPEG's set: a Latin caption is not left labelled as UTF-8. **Since 3.4.1-dev2 that happens
+only when the JPEG (or RAF) brings IPTC** -- a character set alone counts. A camera's JPEG has
+none: the TIFF's IPTC tag and Photoshop block now stay byte for byte. Up to 3.4.0 the self-copy
+ran with a camera's JPEG too, and exiftool cut the TIFF's own values longer than the IPTC limits
+(a keyword over 64 bytes, a city over 32; Japanese inside a character), wrote them into a rare
+Photoshop record, traded them between two IPTC records and overwrote a Photoshop block whose IPTC
+differed from the tag's ([known_issues.md](known_issues.md)). Such a TIFF with `--compress-zip` is
+now `ERROR (metadata not carried ...)`, the EXIF in and the TIFF not compressed, as compress
+refuses it. A TIFF without an IPTC tag (a Hyper Utility export) costs no extra exiftool call.
+
+With a JPEG that brings IPTC (one someone tagged after the shot: not the camera's), the self-copy
+still runs, and so do those three: a value of the TIFF's own over the limit is cut (exiftool says
+only a `[Minor] ... truncated` warning), a rare record gets the datasets, two IPTC blocks are
+merged. This is documented, not refused; the JPEG's lists (keywords) replace the TIFF's, by design.
+
+A TIFF whose XMP lives only in its Photoshop block (no XMP tag, 700) gains, with `--compress-zip`,
+an XMP tag with the same XMP and the History entry -- a copy, nothing lost (compress does the
+same). With a JPEG that brings XMP, both hold the JPEG's XMP, by the same design.
 
 ### Pairing
 

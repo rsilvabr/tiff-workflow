@@ -31,7 +31,7 @@ and are not listed.
 **cmd or PowerShell.** The exiftool lines of this page are written for `cmd`. Pasted in PowerShell
 they list nothing and say only `files failed condition`: PowerShell takes each `$` inside double
 quotes for its own. In PowerShell, put each argument that holds a `$` in single quotes instead,
-and write each `'` inside it twice (`|| ''` becomes `|| ''''`). Three entries give both forms.
+and write each `'` inside it twice (`|| ''` becomes `|| ''''`). Four entries give both forms.
 
 **A folder whose path has Japanese letters** (or any your Windows does not write in its own
 language): exiftool answers `No matching files`, which reads like "nothing is wrong". Every
@@ -47,6 +47,42 @@ Not found this way: a file rewritten before v2.8.0, and the ZIP that `copy-exif 
 writes (it adds no history entry).
 
 ## The list, newest first
+
+### copy-exif rewrote a TIFF's own IPTC with a camera's JPEG: long values cut, rare records written, two blocks merged -- up to 3.4.0
+
+**What:** to relabel a TIFF's own IPTC in the character set of the JPEG's, copy-exif copies that IPTC onto itself
+before the camera's tags. Up to 3.4.0 it did so whenever the TIFF had an IPTC tag of its own, also with a camera's
+JPEG, which brings no IPTC. exiftool then rewrote the TIFF's IPTC: a value longer than the IPTC limit was cut (a
+keyword to 64 bytes, a city to 32, a title to 64; Japanese text inside a character, which leaves a broken last
+letter), with only a `[Minor] ... truncated` warning and `OK`; IPTC in a rare record of the Photoshop block (`MeSa`)
+got the TIFF's datasets; two IPTC records in that block traded datasets; and a Photoshop block whose IPTC differed
+from the tag's was overwritten with the tag's. The EXIF was right.
+
+**Which versions:** every version up to 3.4.0, on TIFFs with an IPTC tag of their own (a Capture One or Lightroom
+export, a scan tagged later; not a Hyper Utility export, which has none). Since 3.4.1-dev2 the self-copy runs only
+when the JPEG brings IPTC: with a camera's JPEG the TIFF's IPTC stays byte for byte. With a JPEG that brings IPTC it
+still does what it did (documented in [README_copy_exif.md](README_copy_exif.md)). No such file is known among real
+photos: copy-exif's targets carry no IPTC tag.
+
+**Which files**, in `cmd` (the TIFFs whose IPTC tag exiftool rewrote; from inside the folder, as above):
+
+```
+exiftool -r -ext tif -ext tiff -if "$IFD0:IPTC-NAA and $IPTC:EnvelopeRecordVersion" -p "$Directory/$FileName" .
+```
+
+In PowerShell the same line with single quotes:
+
+```
+exiftool -r -ext tif -ext tiff -if '$IFD0:IPTC-NAA and $IPTC:EnvelopeRecordVersion' -p '$Directory/$FileName' .
+```
+
+(Tested in both: on seven TIFFs with IPTC of their own, copy-exif 3.4.0 with a camera's JPEG made six listed --
+the self-copy adds an EnvelopeRecordVersion; a TIFF without IPTC and one with XMP only in its block were not listed,
+and nothing new was listed after 3.4.1-dev2. A TIFF whose IPTC already had an EnvelopeRecordVersion is listed
+whether copy-exif ran or not.)
+
+**What to do:** compare the IPTC of each file listed with a copy made before the run (`exiftool -a -G1 -s
+-IPTC:all`); a value cut short comes back only from that copy.
 
 ### copy-exif wrote the camera's EXIF into a thumbnail page's or a SubIFD's own EXIF directory too -- up to 3.4.0
 

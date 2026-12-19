@@ -468,6 +468,16 @@ starts it.
   mislabelled as UTF-8. Only a TIFF with an IPTC tag (33723) of its own gets that self-copy
   (`_tiff_has_iptc_tag`; round 48): from IPTC that lives only in a Photoshop block it made a NEW
   tag without the charset (`???`) nor the times, and `--compress-zip` then wrote it over the block.
+  And only when the JPEG brings IPTC (`_brings_iptc`, asked after it with `and`, so a TIFF without
+  a 33723 costs no exiftool call; round 62): with a camera's JPEG there is no charset to change, and
+  the rewrite cut long values (the next trap), wrote into a MeSa 0x0404 record, traded datasets
+  between two 0x0404 records and overwrote a Photoshop block whose IPTC differs from the tag's. With
+  a JPEG that brings IPTC those remain, documented (owner's answer Q2).
+- **exiftool cuts an IPTC value over the IIM limit when it rewrites it** (round 62, 13.59): a keyword
+  to 64 bytes, a city to 32 -- inside a UTF-8 character too, which leaves broken text -- with only a
+  `Warning: [Minor] ... (truncated)` and exit 0. `-m` keeps it whole, but it is global: it also lets
+  exiftool write files with the minor errors it refuses today. Never rewrite IPTC a writer did not
+  have to (`_brings_iptc`); the limits are `exiftool -listx -IPTC:All` (`count=`).
 - **exiftool `-u` reads the second file of a process short** (round 49, round 48's checker m1):
   13.59, given two files in one process -- one command, or two joined by `-execute` -- answered a
   Google Pixel maker note with 29 keys fewer for the second; a file "lost" 19 tags against a

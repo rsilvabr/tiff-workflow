@@ -244,7 +244,8 @@ def _jpeg_copy_args(source, tag_source, icc_tag, target, self_copy=True):
     `source` is "JPEG" or "RAF"; `tag_source` the file the tags are read from (the JPEG/RAF
     itself, or the container made for a '%' name); `icc_tag` "-ICC_Profile" or "";
     `self_copy`: whether the TIFF's own IPTC is copied onto itself first (below; False for a TIFF
-    without an IPTC tag of its own, _tiff_has_iptc_tag).
+    without an IPTC tag of its own, _tiff_has_iptc_tag, and for a JPEG that brings no IPTC,
+    _brings_iptc).
 
     No -unsafe: it stamps the JPEG's GEOMETRY (ImageWidth/Height, ExifImageWidth/Height,
     Orientation) onto a TIFF whose dimensions legitimately differ (Capture One crops and
@@ -263,7 +264,16 @@ def _jpeg_copy_args(source, tag_source, icc_tag, target, self_copy=True):
     checker m3): one whose IPTC lives only in its Photoshop block (Sony Edit / Exposure X) got a
     NEW tag from it, without the charset (a Japanese caption came out as '???') and without the
     times -- and with --compress-zip ImageMagick then wrote that tag over the block's IPTC, the
-    original text gone. There is no IPTC of its own to relabel, so nothing to copy."""
+    original text gone. There is no IPTC of its own to relabel, so nothing to copy.
+    And only when the JPEG (or RAF) brings IPTC (audit round 62, B-2, B-3; _brings_iptc): the
+    self-copy exists to relabel the TIFF's IPTC in the charset the JPEG brings. With a camera's
+    JPEG, which has none, it rewrote the TIFF's IPTC for nothing: exiftool cut values over the IIM
+    limit (Japanese inside a character, with only a `[Minor] ... truncated` warning), wrote the
+    datasets into a MeSa 0x0404 record, traded datasets between two 0x0404 records and overwrote a
+    Photoshop block whose IPTC differs from the tag's. Without it the command writes no IPTC, and the
+    33723 tag and the 34377 block stay byte for byte. With a JPEG that brings IPTC those still happen
+    (documented, docs/README_copy_exif.md; -m would keep a long value whole, but it also lets
+    exiftool write files with minor errors it refuses today)."""
     own = ["-tagsfromfile", "@", "-IPTC:All"] + [f"--IPTC:{t}" for t in tw.IPTC_TIME_TAGS]
     tags = ((own if self_copy else [])
             + ["-tagsfromfile", tag_source, "-EXIF:All", "-XMP:All", "-IPTC:All",
@@ -289,6 +299,16 @@ def _tiff_has_iptc_tag(tiff):
         return 33723 in tw.tiffraw.read_structure(tiff).pages[0].tags
     except tw.tiffraw.TiffRawError:
         return None
+
+
+def _brings_iptc(source):
+    """Whether the JPEG or RAF `source` (the real file: a file operand expands no '%', only
+    -tagsfromfile does) holds any IPTC -- CodedCharacterSet alone counts. True when exiftool cannot
+    read it: the self-copy then runs, as in every version before 3.4.1-dev2 (audit round 62)."""
+    try:
+        return bool(tw.exiftool(["-s", "-s", "-s", "-IPTC:All", source]).strip())
+    except tw.ToolError:
+        return True
 
 
 class ZipStaged(NamedTuple):
@@ -622,8 +642,11 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
         own.append(jpeg_meta)
     jpeg_tag_source = jpeg_meta or p.jpeg
 
-    tags = _jpeg_copy_args(p.source, jpeg_tag_source, icc_tag, tiff_target,
-                           self_copy=_tiff_has_iptc_tag(tiff_target) is not False)
+    # The TIFF's own IPTC is copied onto itself only when the JPEG brings IPTC (audit round 62): with
+    # a camera's JPEG the self-copy cut long values, wrote into rare Photoshop records and merged two
+    # IPTC blocks. The `and` stops first for a TIFF without an IPTC tag: no extra exiftool call.
+    self_copy = _tiff_has_iptc_tag(tiff_target) is not False and _brings_iptc(p.jpeg)
+    tags = _jpeg_copy_args(p.source, jpeg_tag_source, icc_tag, tiff_target, self_copy=self_copy)
 
     # ONE -q, not two: the second suppresses WARNINGS, and a warning is the only signal
     # exiftool gives when the tagsfromfile source could not be opened -- it still exits 0.

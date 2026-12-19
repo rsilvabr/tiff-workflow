@@ -12,11 +12,27 @@ This document tracks critical and significant bug fixes applied to the TIFF Work
 > that way now. Rounds 8-14 shipped after v2.2 and make up **v2.3**. Rounds 15-16 make up **v2.4**,
 > rounds 17-22 **v2.5**.
 
-## v3.4.1-dev1 - Audit round 62: the metadata findings of the cross audit of 2026-12-19
+## v3.4.1-dev1 and dev2 - Audit round 62: the metadata findings of the cross audit of 2026-12-19
 
 Tests: `tests/test_audit_round62.py` (fixtures: `tests/tiffdirs.py`, the shapes S01-S22 of the round's state table).
-Nothing here reached a real photo in normal use: none of 160 test TIFFs has a shape the round refuses. copy-exif's
-output on the real Hyper Utility TIFFs is byte for byte what 3.4.0 wrote.
+Nothing here reached a real photo in normal use: none of 160 test TIFFs has a shape the round refuses, and the Hyper
+Utility TIFFs copy-exif is for carry no IPTC tag. copy-exif's output on them is byte for byte what 3.4.0 wrote.
+
+### MEDIUM - copy-exif rewrote a TIFF's own IPTC with a camera's JPEG (B-2, B-3, and S14/S15; 3.4.1-dev2)
+**Issue:** the self-copy (`-tagsfromfile @ -IPTC:All`, round 28) ran whenever the TIFF had an IPTC tag (33723), also
+with a camera's JPEG, which has no IPTC. exiftool then cut the TIFF's own values over the IIM limit (80 -> 64, 40 -> 32
+bytes; Japanese inside a character) with only a `[Minor] ... truncated` warning, which copy-exif ignores; wrote the
+datasets into a MeSa 0x0404 record; traded datasets between two 0x0404 records; and overwrote a Photoshop block whose
+IPTC differed from the tag's. All `OK`.
+- **Fix:** `_brings_iptc(p.jpeg)` (`exiftool -s -s -s -IPTC:All` of the real JPEG or RAF; any output counts,
+  CodedCharacterSet alone too; a `ToolError` keeps the self-copy, as every earlier version did) is asked after
+  `_tiff_has_iptc_tag` with `and`: a TIFF without a 33723 makes no extra exiftool call. Without the self-copy the
+  command writes no IPTC, and the tag and the block stay byte for byte. S14 with `--compress-zip` is now refused as
+  compress refuses it (`ERROR (metadata not carried ...)`, the EXIF in, exit 1). With a JPEG that brings IPTC the three
+  effects remain (documented, the owner's answer Q2; no `-m`: it also lets exiftool write files with minor errors).
+  Two FakeTools tests of `test_backend_invariants.py` look for the write among the calls: the double's TIFF cannot be
+  read, so the JPEG is read first.
+- **Files:** `tiff_workflow/copy_exif_to_tiff.py` (`_brings_iptc`, `_copy_pair`, the docstring of `_jpeg_copy_args`)
 
 ### HIGH - compress and copy-exif wrote into an EXIF, GPS or Interoperability directory exiftool reads as page 0's (B-1, B-4 E1; 3.4.1-dev1)
 **Issue:** exiftool reads the EXIF, GPS and Interop directory of every page, and of a SubIFD, under page 0's names

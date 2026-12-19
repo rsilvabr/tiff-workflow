@@ -2114,11 +2114,15 @@ def pair(tiff, jpeg, **extra):
 class TestCopyExif:
     def test_the_jpeg_copy_excludes_the_geometry_and_never_passes_unsafe(self, tools, photo):
         """Round 16: -unsafe stamped the JPEG's size and orientation onto a cropped TIFF.
-        Round 28: the TIFF's own IPTC is rewritten first, the charset copied by name."""
+        Round 28: the TIFF's own IPTC is rewritten first, the charset copied by name -- when the
+        JPEG brings IPTC (round 62: the double answers its read with a charset; this TIFF cannot be
+        read, so it may hold an IPTC tag)."""
         jpg = photo.with_suffix(".jpg")
+        tools.exif_result = (0, "\x1b%G")
         r = cx.process_pair(exif_run(), pair(photo, jpg), str(photo.parent), str(photo.parent), 1.0)
         assert r.line == f"OK | {photo.name} <= {jpg.name}"
-        call = tools.exif_calls[0]
+        assert tools.exif_calls[0] == ["-s", "-s", "-s", "-IPTC:All", str(jpg)]
+        call = tools.exif_calls[1]
         assert "-unsafe" not in call
         for tag in ("--ImageWidth", "--ImageHeight", "--Orientation", "--ThumbnailImage"):
             assert tag in call
@@ -2389,7 +2393,7 @@ class TestCopyExif:
         assert os.listdir(out) == [photo.name]
         # Audit round 35 (F1-3-05): the EXIF goes into a temp sibling of the destination, which
         # takes the final name only when complete -- never the original, never the final name.
-        target = Path(tools.exif_calls[0][-1])
+        target = Path(next(c for c in tools.exif_calls if "-EXIF:All" in c)[-1])     # the write (round 62)
         assert target.parent == out and tw.LEFTOVER_NAME_RE.search(target.name), target
         assert target.name.startswith(photo.name + "."), target
 

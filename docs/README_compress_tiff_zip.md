@@ -766,6 +766,9 @@ it, in the same exiftool command as the History entry:
   already holds them byte for byte (measured on 91 real TIFFs: always, except the IPTC block of a
   big-endian file stored as LONG, which is then copied). A Lightroom retouch keeps its
   `crs:HealVersion`; the History entry is added after the source's entries.
+  A TIFF whose XMP lives only in its Photoshop block (no XMP tag, 700) gains an XMP tag with the
+  same XMP and the History entry: a copy, nothing lost (`copy-exif --compress-zip` does the
+  same).
 - **The EXIF, GPS and Interoperability directories** are copied by value (`-all:all#`): an
   aperture of f/2.83 stays 2.83, a focal length of 6.62 mm stays 6.62.
 - **The tags of every page** (Make, Model, Software, dates, Artist, Copyright, Rating, PrintIM,

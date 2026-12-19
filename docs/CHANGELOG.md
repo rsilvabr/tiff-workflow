@@ -10,6 +10,16 @@ the [GitHub Releases page](https://github.com/rsilvabr/tiff-workflow/releases).
 
 ---
 
+## v3.4.1-dev2
+
+Development version, not published (tag only). Audit round 62, second part.
+
+- **`copy-exif` leaves a TIFF's own IPTC as it is when the JPEG brings none** (a camera's JPEG never does): up to 3.4.0 it rewrote that IPTC anyway, and exiftool cut values longer than the IPTC limits (Japanese inside a character), wrote into a rare Photoshop record, and merged two IPTC blocks, with `OK`. With a JPEG that brings IPTC it still relabels the TIFF's IPTC in the JPEG's character set, and those three can still happen ([README_copy_exif.md](README_copy_exif.md)). [known_issues.md](known_issues.md) says how to find the files. A Hyper Utility TIFF has no IPTC: nothing changes for it
+- A TIFF whose IPTC tag and Photoshop block differ is now refused by `copy-exif --compress-zip` as `compress` refuses it (`ERROR (metadata not carried ...)`), the EXIF written
+- [README_copy_exif.md](README_copy_exif.md): the in-place EXIF write on a network share with the photo open elsewhere; the XMP tag a TIFF with XMP only in its Photoshop block gains
+
+---
+
 ## v3.4.1-dev1
 
 Development version, not published (tag only). Audit round 62, first part: the cross audit of 2026-12-19.

@@ -59,14 +59,14 @@ def exif_skip(why, name):
 
 
 def camera_jpeg(path: Path, plain: Path, *extra):
-    """A JPEG with camera EXIF (and `extra` exiftool assignments), made under a plain name and moved."""
+    """A JPEG with camera EXIF (and `extra` exiftool assignments), made under a plain name and moved.
+    exiftool through tw.exiftool (its arguments on stdin): a Japanese value on its command line is mangled."""
     plain.mkdir(parents=True, exist_ok=True)
     tmp = plain / "_camera.jpg"
     subprocess.run(["magick", "-size", "16x16", "xc:gray", str(tmp)], check=True, capture_output=True,
                    timeout=120)
-    subprocess.run(["exiftool", "-q", "-overwrite_original", "-EXIF:Make=FUJIFILM", "-EXIF:Model=FinePixS5Pro",
-                    "-EXIF:DateTimeOriginal=2024:05:06 07:08:09", *extra, str(tmp)], check=True,
-                   capture_output=True, timeout=120)
+    tw.exiftool(["-q", "-overwrite_original", "-EXIF:Make=FUJIFILM", "-EXIF:Model=FinePixS5Pro",     # on stdin:
+                 "-EXIF:DateTimeOriginal=2024:05:06 07:08:09", *extra, str(tmp)])                 # UTF-8 values
     shutil.move(str(tmp), str(path))
     return path
 
@@ -429,3 +429,191 @@ def test_the_purge_keeps_a_pair_an_older_version_wrote_and_restore_puts_the_orig
     assert md5(copy) == before, out                      # the original is back in its place
     assert not original.exists(), out
 
+
+# =====================================================================================================
+# Second commit (3.4.1-dev2): copy-exif copies a TIFF's own IPTC onto itself only when the JPEG brings IPTC
+# (B-2, B-3 and the neighbours S14/S15 of the cross audit).
+#
+# The self-copy (`-tagsfromfile @ -IPTC:All`, round 28) ran whenever the TIFF has an IPTC tag (33723), also
+# with a camera JPEG, which has no IPTC. exiftool then cut the TIFF's own values over the IIM limit (Japanese
+# inside a character, with only a `[Minor] ... truncated` warning), wrote the datasets into a MeSa 0x0404
+# record, traded datasets between two 0x0404 records and overwrote a Photoshop block whose IPTC differs from
+# the tag's. Without it the command writes no IPTC: the 33723 tag and the 34377 block stay byte for byte.
+# =====================================================================================================
+
+IPTC_SHAPES = ["S13_mesa_after_iptc", "S14_iptc_ifd0_ne_irb", "S15_two_8bim_0404", "S16_iptc_over_limit",
+               "S18_iptc_one_over", "S20_iptc_japanese_over", "S21_normal_iptc_xmp", "S17_iptc_at_limit",
+               "S19_iptc_japanese_at_limit"]
+#: an IPTC time without a zone (Capture One's), on a normal page: the self-copy rewrote such times too
+TIMED = [dict(ifd=[(305, "A", "Capture One")], exif=E("2020:02:02 00:00:00"),
+              iptc=tiffdirs.IPTC_BASE + tiffdirs.ds(2, 25, "timed") + tiffdirs.ds(2, 55, "20200202")
+              + tiffdirs.ds(2, 60, "150212"))]
+
+
+def blocks(path):
+    """The bytes of page 0's IPTC tag (33723) and Photoshop block (34377), None where absent."""
+    tags = tiffraw.read_structure(str(path)).pages[0].tags
+    return tuple(bytes(tags[c].value) if c in tags else None for c in (33723, 34377))
+
+
+def datasets(path):
+    tags = tiffraw.read_structure(str(path)).pages[0].tags
+    return tiffraw.iptc_datasets(bytes(tags[33723].value))
+
+
+def iptc_folder(tmp_path, shapes, jpeg_extra=()):
+    root = tmp_path / HOSTILE
+    root.mkdir(exist_ok=True)
+    files = {}
+    for shape in shapes:
+        pages = TIMED if shape == "timed" else SHAPES[shape]
+        files[shape] = tiffdirs.build(root / hostile_name(shape if shape != "timed" else "TIM"), pages)
+        camera_jpeg(files[shape].with_suffix(".jpg"), tmp_path / "plain", *jpeg_extra)
+    return root, files
+
+
+@need_tools
+def test_copy_exif_with_a_camera_jpeg_leaves_the_tiffs_own_iptc_byte_for_byte(tmp_path, monkeypatch, capsys):
+    """v3.4.0's self-copy cut S16/S18/S20 (80 -> 64 bytes; Japanese inside a character), wrote into S13's MeSa
+    record, traded S15's datasets between its two records and overwrote S14's block with the tag's IPTC -- all
+    with `OK`. With a camera JPEG (no IPTC) nothing of the TIFF's IPTC is rewritten now; the camera's EXIF is
+    in, the line is OK."""
+    root, files = iptc_folder(tmp_path, IPTC_SHAPES + ["timed"])
+    before = {k: blocks(f) for k, f in files.items()}
+    rc, out = copy_exif(root, monkeypatch, capsys)
+    assert rc == 0, out
+    for shape, f in files.items():
+        assert f"OK | {f.name}" in out, (shape, out)
+        assert blocks(f) == before[shape], shape
+        assert tiffraw.read_structure(str(f)).pages[0].tags[34665], shape        # the EXIF is in
+    assert tw.exiftool(["-s", "-s", "-s", "-EXIF:Make", str(files["timed"])]).strip() == "FUJIFILM"
+
+
+@need_tools
+def test_copy_exif_compress_zip_keeps_the_tiffs_own_iptc(tmp_path, monkeypatch, capsys):
+    """--compress-zip in place: the ZIP carries the original's IPTC datasets (v3.4.0: the cut ones). S14 (the
+    tag and the block differ) is now refused as compress refuses it, `ERROR (metadata not carried ...)`, exit 1,
+    the EXIF in the TIFF and both IPTC blocks as they were (v3.4.0: OK+ZIP with the block overwritten)."""
+    shapes = [s for s in IPTC_SHAPES if s != "S14_iptc_ifd0_ne_irb"] + ["timed"]
+    root, files = iptc_folder(tmp_path, shapes + ["S14_iptc_ifd0_ne_irb"])
+    before = {k: (datasets(f), blocks(f)) for k, f in files.items()}
+    rc, out = copy_exif(root, monkeypatch, capsys, "--compress-zip")
+    assert rc == 1, out
+    for shape in shapes:
+        f = files[shape]
+        assert f"OK+ZIP | {f.name}" in out, (shape, out)
+        assert tiffraw.read_structure(str(f)).pages[0].tags[259].value[:1] in (b"\x08",), shape   # Deflate
+        assert datasets(f) == before[shape][0], shape
+    s14 = files["S14_iptc_ifd0_ne_irb"]
+    assert "ERROR (metadata not carried" in out and f"| {s14.name}" in out, out
+    assert blocks(s14) == before["S14_iptc_ifd0_ne_irb"][1]
+    assert tiffraw.read_structure(str(s14)).pages[0].tags[259].value[:1] == b"\x01"      # not replaced
+    assert tw.exiftool(["-s", "-s", "-s", "-EXIF:Make", str(s14)]).strip() == "FUJIFILM"
+
+
+@need_tools
+def test_a_jpeg_that_brings_iptc_still_relabels_the_tiffs_own(tmp_path, monkeypatch, capsys):
+    """Round 28's reason for the self-copy, unchanged: a TIFF with a Latin caption (no charset) and a JPEG
+    with a UTF-8 keyword -- the caption is relabelled, the keyword arrives (test_round28_backends.py and
+    test_audit_round48.py pin it too). The residual the docs name: a value over the IIM limit is still cut."""
+    root = tmp_path / HOSTILE
+    root.mkdir()
+    latin = tiffdirs.ds(2, 120, "S\xe3o Paulo".encode("latin-1"))
+    f = tiffdirs.build(root / "a [1] 50%off.tif", [dict(iptc=latin + tiffdirs.ds(2, 90, "C" * 40))])
+    camera_jpeg(f.with_suffix(".jpg"), tmp_path / "plain", "-IPTC:CodedCharacterSet=UTF8", "-IPTC:Keywords=伊豆沼")
+    rc, out = copy_exif(root, monkeypatch, capsys)
+    assert rc == 0 and f"OK | {f.name}" in out, out
+    got = {(r, d): v for r, d, v in datasets(f)}
+    assert got[(1, 90)] == b"\x1b%G"                                          # UTF-8 now
+    assert got[(2, 120)] == "S\xe3o Paulo".encode("utf-8")                    # relabelled, not mislabelled
+    words = [v for r, d, v in datasets(f) if (r, d) == (2, 25)]
+    assert "伊豆沼".encode("utf-8") in words
+    assert got[(2, 90)] == b"C" * 32                                         # the residual: cut (40 -> 32)
+
+
+def spy_self_copy(monkeypatch):
+    """Record the `self_copy` copy-exif passes to _jpeg_copy_args."""
+    from tiff_workflow import copy_exif_to_tiff as cx
+    seen = []
+    real = cx._jpeg_copy_args
+
+    def spy(*a, **k):
+        seen.append(k.get("self_copy", True))
+        return real(*a, **k)
+    monkeypatch.setattr(cx, "_jpeg_copy_args", spy)
+    return seen
+
+
+def count_exiftool(monkeypatch):
+    """Record every exiftool call's arguments (the real exiftool still runs)."""
+    calls = []
+    real = tw.exiftool
+
+    def counted(args, *a, **k):
+        calls.append(list(args))
+        return real(args, *a, **k)
+    monkeypatch.setattr(tw, "exiftool", counted)
+    return calls
+
+
+def iptc_reads(calls):
+    return [c for c in calls if c[:4] == ["-s", "-s", "-s", "-IPTC:All"]]
+
+
+@need_tools
+@pytest.mark.parametrize("jpeg", ["camera", "charset only", "keyword", "read fails"])
+def test_the_self_copy_runs_only_when_the_jpeg_brings_iptc(tmp_path, monkeypatch, capsys, jpeg):
+    """A JPEG with IPTC -- CodedCharacterSet alone counts -- gets the self-copy; a camera JPEG does not; a JPEG
+    exiftool cannot read gets it, as every earlier version did. The JPEG's name has a '%' (the file operand
+    expands none)."""
+    extra = {"camera": (), "charset only": ("-IPTC:CodedCharacterSet=UTF8",),
+             "keyword": ("-IPTC:Keywords=伊豆沼",), "read fails": ()}[jpeg]
+    root, files = iptc_folder(tmp_path, ["S16_iptc_over_limit"], extra)
+    f = files["S16_iptc_over_limit"]
+    jpg = f.with_suffix(".jpg")
+    assert "%" in jpg.name
+    seen = spy_self_copy(monkeypatch)
+    calls = count_exiftool(monkeypatch)
+    if jpeg == "read fails":
+        real = tw.exiftool
+
+        def failing(args, *a, **k):
+            if args[:4] == ["-s", "-s", "-s", "-IPTC:All"]:
+                raise tw.ToolError("fake failure", "boom", 1)
+            return real(args, *a, **k)
+        monkeypatch.setattr(tw, "exiftool", failing)
+    rc, out = copy_exif(root, monkeypatch, capsys)
+    assert rc == 0 and f"OK | {f.name}" in out, out
+    assert seen == [jpeg != "camera"], (jpeg, out)
+    if jpeg != "read fails":
+        assert [c[-1] for c in iptc_reads(calls)] == [str(jpg)]               # the JPEG itself, once
+
+
+@need_tools
+def test_a_tiff_without_an_iptc_tag_costs_no_exiftool_call(tmp_path, monkeypatch, capsys):
+    """The Hyper Utility case: a TIFF without a 33723 makes no JPEG read (the `and` stops first) -- the same
+    exiftool calls as v3.4.0, and no self-copy, as before. A JPEG that brings IPTC changes nothing there."""
+    root = tmp_path / HOSTILE
+    root.mkdir()
+    f = tiffdirs.build(root / "_DSF4796 [1] 50%.tif", [dict(ifd=[(305, "A", "Hyper Utility")])])
+    camera_jpeg(f.with_suffix(".jpg"), tmp_path / "plain", "-IPTC:Keywords=伊豆沼")
+    seen = spy_self_copy(monkeypatch)
+    calls = count_exiftool(monkeypatch)
+    rc, out = copy_exif(root, monkeypatch, capsys)
+    assert rc == 0 and f"OK | {f.name}" in out, out
+    assert iptc_reads(calls) == [] and seen == [False]
+    assert len(calls) == 2, calls          # the container check of a '%' name and the write: as v3.4.0
+
+
+def test_brings_iptc(tmp_path, monkeypatch):
+    """_brings_iptc: any IPTC output counts; a ToolError is a yes (the self-copy, as before)."""
+    from tiff_workflow import copy_exif_to_tiff as cx
+    monkeypatch.setattr(tw, "exiftool", lambda args, **k: "")
+    assert cx._brings_iptc("a 50%off.jpg") is False
+    monkeypatch.setattr(tw, "exiftool", lambda args, **k: "\x1b%G\n")
+    assert cx._brings_iptc("a 50%off.jpg") is True
+
+    def fails(args, **k):
+        raise tw.ToolError("fake", "boom", 1)
+    monkeypatch.setattr(tw, "exiftool", fails)
+    assert cx._brings_iptc("a 50%off.jpg") is True
