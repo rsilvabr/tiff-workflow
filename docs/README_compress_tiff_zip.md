@@ -811,8 +811,8 @@ A tag that cannot be carried (a private tag of the IFD type, very rare) gives:
   <codes>]` (in modes 0/9 the original is in `OLD_TIFFs/`).
 
 **A TIFF with an EXIF, GPS or Interoperability directory on a later page, or inside a SubIFD, is
-left alone** (since 3.4.1-dev1). exiftool reads such a directory under page 0's names, and its copy
-wrote it INTO page 0's: up to 3.4.0, modes 0/9 and the copy modes gave page 0 the date (or GPS) of
+left alone** (since 3.4.0). exiftool reads such a directory under page 0's names, and its copy
+wrote it INTO page 0's: before 3.4.0, modes 0/9 and the copy modes gave page 0 the date (or GPS) of
 page 1 or of the SubIFD, with only `WARN (ZIP ok) [private tags lost: 34665]` (34853, 330), and the
 comparison above did not see it -- it reads one value per tag ([known_issues.md](known_issues.md)).
 Now every mode, `--recompress-zip` and `--dry-run` say, before anything is written:

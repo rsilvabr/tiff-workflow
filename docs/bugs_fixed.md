@@ -12,13 +12,13 @@ This document tracks critical and significant bug fixes applied to the TIFF Work
 > that way now. Rounds 8-14 shipped after v2.2 and make up **v2.3**. Rounds 15-16 make up **v2.4**,
 > rounds 17-22 **v2.5**.
 
-## v3.4.1-dev1 and dev2 - Audit round 62: the metadata findings of the cross audit of 2026-12-19
+## v3.4.0 - Audit round 62: the metadata findings of the cross audit of 2026-12-19
 
 Tests: `tests/test_audit_round62.py` (fixtures: `tests/tiffdirs.py`, the shapes S01-S22 of the round's state table).
 Nothing here reached a real photo in normal use: none of 160 test TIFFs has a shape the round refuses, and the Hyper
-Utility TIFFs copy-exif is for carry no IPTC tag. copy-exif's output on them is byte for byte what 3.4.0 wrote.
+Utility TIFFs copy-exif is for carry no IPTC tag. copy-exif's output on them is byte for byte what 3.4.0-dev29 wrote.
 
-### MEDIUM - copy-exif rewrote a TIFF's own IPTC with a camera's JPEG (B-2, B-3, and S14/S15; 3.4.1-dev2)
+### MEDIUM - copy-exif rewrote a TIFF's own IPTC with a camera's JPEG (B-2, B-3, and S14/S15)
 **Issue:** the self-copy (`-tagsfromfile @ -IPTC:All`, round 28) ran whenever the TIFF had an IPTC tag (33723), also
 with a camera's JPEG, which has no IPTC. exiftool then cut the TIFF's own values over the IIM limit (80 -> 64, 40 -> 32
 bytes; Japanese inside a character) with only a `[Minor] ... truncated` warning, which copy-exif ignores; wrote the
@@ -34,7 +34,7 @@ IPTC differed from the tag's. All `OK`.
   read, so the JPEG is read first.
 - **Files:** `tiff_workflow/copy_exif_to_tiff.py` (`_brings_iptc`, `_copy_pair`, the docstring of `_jpeg_copy_args`)
 
-### HIGH - compress and copy-exif wrote into an EXIF, GPS or Interoperability directory exiftool reads as page 0's (B-1, B-4 E1; 3.4.1-dev1)
+### HIGH - compress and copy-exif wrote into an EXIF, GPS or Interoperability directory exiftool reads as page 0's (B-1, B-4 E1)
 **Issue:** exiftool reads the EXIF, GPS and Interop directory of every page, and of a SubIFD, under page 0's names
 (`ExifIFD`, `GPS`, `InteropIFD`), and when it copies or writes them the last one read wins. compress's metadata copy
 (`finish_written_tiff`) wrote them all into page 0's: modes 0/9 gave page 0 page 1's date, and the gate's exiftool
@@ -59,7 +59,7 @@ in place, `OK`; with `--compress-zip` it then refused the ZIP, exit 1, after the
 
 ## v3.4.0-dev28 and dev29 - Audit round 61: the five minors of round 60's check, and a fix pass
 
-Tests: `tests/test_audit_round61.py`. The last round before v3.4.0. Nothing here lost or changed a photo.
+Tests: `tests/test_audit_round61.py`. The last round before round 62 and v3.4.0. Nothing here lost or changed a photo.
 
 ### MEDIUM - the temp file of a photo with a date in front of its name was taken for a photo (fix pass, the check's B1; 3.4.0-dev29)
 **Issue:** `tw.is_leftover_name` matched `LEFTOVER_NAME_RE` once and read the id of that match. For

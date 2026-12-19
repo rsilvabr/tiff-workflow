@@ -304,7 +304,7 @@ def _tiff_has_iptc_tag(tiff):
 def _brings_iptc(source):
     """Whether the JPEG or RAF `source` (the real file: a file operand expands no '%', only
     -tagsfromfile does) holds any IPTC -- CodedCharacterSet alone counts. True when exiftool cannot
-    read it: the self-copy then runs, as in every version before 3.4.1-dev2 (audit round 62)."""
+    read it: the self-copy then runs, as in every version before 3.4.0 (audit round 62)."""
     try:
         return bool(tw.exiftool(["-s", "-s", "-s", "-IPTC:All", source]).strip())
     except tw.ToolError:

@@ -174,10 +174,10 @@ One line each; the detail is behind each link.
 
 ## What's new in v3.4.0
 
-2026-12-18. The audit release: everything that writes, replaces or deletes a file was reviewed again (audit rounds 35 to 61). Nothing to relearn; most fixes close rare cases.
+2026-12-18. The audit release: everything that writes, replaces or deletes a file was reviewed again (audit rounds 35 to 62). Nothing to relearn; most fixes close rare cases.
 
 - **Check your older files first:** if you used v3.3.0 or earlier, [known_issues.md](docs/known_issues.md) lists what those versions wrote wrong (most often a tag lost next to the original), how to find the files with one exiftool command, and what to do. Keep your `OLD_TIFFs\` backups until you have looked.
-- **Every rewrite is checked tag by tag, on every page**; a kind of TIFF that ImageMagick writes wrong is left as it is, with the reason.
+- **Every rewrite is checked tag by tag, on every page**; a kind of TIFF that ImageMagick or exiftool would write wrong is left as it is, with the reason, and copy-exif leaves a TIFF's own IPTC as it is when the JPEG brings none.
 - **Nothing replaced or deleted that was not checked:** an output lands by one rename, only over what the run saw there, and Delete OLD_TIFFs lets a backup go only when its copy is proven complete.
 - **Diagnose reads every page itself**, many times faster; the padded conversion proves every page before it writes, and writes next to the photo instead of `%TEMP%`.
 

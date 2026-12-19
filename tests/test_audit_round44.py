@@ -401,7 +401,7 @@ def test_the_version_filters_of_known_issues_do_not_list_dev10_to_dev19():
         assert not rx.search(agent.format(tw.TOOLKIT_VERSION)), f
     assert any(re.search(f, agent.format("3.4.0-dev1")) for f in filters)
     # the current version parses, and is 3.4.0 or one of its development versions or later (a
-    # development version until v3.4.0, round 61's release commit)
+    # development version until v3.4.0, round 62's release commit)
     assert ct._version_key(tw.TOOLKIT_VERSION) >= (3, 4, 0, 0)
     assert ct._version_key("v3.4.0-dev10-exe1") == (3, 4, 0, 0)
 

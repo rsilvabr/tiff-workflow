@@ -1,8 +1,8 @@
-"""Audit round 62, first commit (3.4.1-dev1): rule A, B-1 and B-4 E1 of the cross audit of 2026-12-19.
+"""Audit round 62, first commit (4cf5b27): rule A, B-1 and B-4 E1 of the cross audit of 2026-12-19.
 
 exiftool reads the EXIF, GPS and Interoperability directory of EVERY page, and of a SubIFD, under page 0's
 names (ExifIFD, GPS, InteropIFD), and when it copies or writes them the last one read wins. Measured on
-v3.4.0:
+v3.4.0-dev29:
 - compress's metadata copy wrote them all into page 0's, and its gate (one value per tag) did not see it:
   modes 0/9 left page 0 with page 1's date, `WARN (ZIP ok) [private tags lost: 34665]`;
 - copy-exif wrote the camera's EXIF (and GPS) into page 1's or the SubIFD's directory too, in place, `OK`.
@@ -218,7 +218,7 @@ COMPRESS_MODES = {"0": (0, ()), "1": (1, ()), "8": (8, ()), "9": (9, ()),
 @pytest.mark.parametrize("dry", [False, True], ids=["run", "dry run"])
 @pytest.mark.parametrize("how", COMPRESS_MODES)
 def test_compress_leaves_a_folded_directory_alone(tmp_path, monkeypatch, capsys, how, dry):
-    """v3.4.0: modes 0/9 and 1-7 wrote a copy whose page 0 held page 1's (or the SubIFD's) EXIF or GPS,
+    """v3.4.0-dev29: modes 0/9 and 1-7 wrote a copy whose page 0 held page 1's (or the SubIFD's) EXIF or GPS,
     `WARN (ZIP ok) [private tags lost: ...]`; mode 8 said `SKIP (private tags 34665 would be lost)`. Now
     every mode, and its dry run, says the rule-A SKIP: the source as it was, nothing written, exit 0. The
     normal file next to them is compressed (control)."""
@@ -242,7 +242,7 @@ def test_compress_leaves_a_folded_directory_alone(tmp_path, monkeypatch, capsys,
 @need_tools
 def test_compress_with_safe_mode_says_multi_first(tmp_path, monkeypatch, capsys):
     """S01 (EXIF on page 0 and on a full-size page 1): Safe Mode (the default, and the wizard's) keeps its
-    MULTI (control); without Safe Mode, the rule-A SKIP (v3.4.0: a copy with page 1's date)."""
+    MULTI (control); without Safe Mode, the rule-A SKIP (v3.4.0-dev29: a copy with page 1's date)."""
     root, folder, files = rule_a_folder(tmp_path, names=["S01_exif_p0_and_p1full"])
     f = files["S01_exif_p0_and_p1full"]
     before = md5(f)
@@ -290,7 +290,7 @@ def test_compress_generate_thumbnail_order(tmp_path, monkeypatch, capsys, dry):
 @need_tools
 def test_compress_a_subifd_without_exif_is_as_it_was(tmp_path, monkeypatch, capsys):
     """S22 (a SubIFD with no directory of its own): decision 46's WARN in mode 1, SKIP in mode 8 (control,
-    as v3.4.0)."""
+    as v3.4.0-dev29)."""
     root, folder, files = rule_a_folder(tmp_path, names=["S22_subifd_without_exif"])
     f = files["S22_subifd_without_exif"]
     rc, out = compress(folder, monkeypatch, capsys, 1)
@@ -312,7 +312,7 @@ EXIF_HOW = {"plain": (), "--compress-zip": ("--compress-zip",), "--output-dir": 
 @need_tools
 @pytest.mark.parametrize("how", EXIF_HOW)
 def test_copy_exif_leaves_a_folded_directory_alone(tmp_path, monkeypatch, capsys, how):
-    """v3.4.0 wrote the camera's EXIF (S05: its GPS) into page 1's or the SubIFD's directory too, in place,
+    """v3.4.0-dev29 wrote the camera's EXIF (S05: its GPS) into page 1's or the SubIFD's directory too, in place,
     `OK`; with --compress-zip it wrote it and then said ERROR, exit 1; S01 was MULTI. Now the rule-A SKIP
     before anything is written (and before Safe Mode, so the dry run says the same): the TIFF as it was,
     nothing in --output-dir, exit 0. S22 (a SubIFD without EXIF) still gets its EXIF (control)."""
@@ -335,7 +335,7 @@ def test_copy_exif_leaves_a_folded_directory_alone(tmp_path, monkeypatch, capsys
     if "--dry-run" in how:
         assert "DRY (EXIF" in out and f"| {s22.name}" in out, out
     elif how == "--compress-zip":
-        assert rc == 1 and "ERROR" in out and f"| {s22.name}" in out, out   # decision 46: the 330, as v3.4.0
+        assert rc == 1 and "ERROR" in out and f"| {s22.name}" in out, out   # decision 46: the 330, as v3.4.0-dev29
         return
     else:
         assert f"OK | {s22.name}" in out, out
@@ -355,7 +355,7 @@ def test_copy_exif_from_a_raf_leaves_a_folded_directory_alone(tmp_path, monkeypa
     assert md5(f) == before
 
 
-# --- 5. the owner's normal run: copy-exif's output byte for byte as v3.4.0's ----------------------------
+# --- 5. the owner's normal run: copy-exif's output byte for byte as v3.4.0-dev29's ----------------------------
 
 REAL_SESSIONS = {"250309_東京駅_S5Pro": ["_DSF4796.TIF", "_DSF4796.JPG", "_DSF4817_1.TIF", "_DSF4817_2.TIF",
                                         "_DSF4817.JPG", "_DSF4828_1.TIF", "_DSF4828.JPG", "_DSF4853_1.TIF",
@@ -365,16 +365,16 @@ REAL_SESSIONS = {"250309_東京駅_S5Pro": ["_DSF4796.TIF", "_DSF4796.JPG", "_DS
 
 @pytest.fixture(scope="module")
 def v340(tmp_path_factory):
-    """v3.4.0 itself (`git archive v3.4.0`); skipped where the repository or the tag is not there (TW_GIT_REPO
+    """v3.4.0-dev29 itself (`git archive v3.4.0-dev29`); skipped where the repository or the tag is not there (TW_GIT_REPO
     names a clone for a copy of the tree without .git)."""
     if shutil.which("git") is None:
         pytest.skip("git not found")
     out = tmp_path_factory.mktemp("v340")
     repo = os.environ.get("TW_GIT_REPO") or str(ROOT)
-    arc = subprocess.run(["git", "-C", repo, "archive", "--format=zip", "-o", str(out / "v340.zip"), "v3.4.0"],
+    arc = subprocess.run(["git", "-C", repo, "archive", "--format=zip", "-o", str(out / "v340.zip"), "v3.4.0-dev29"],
                          capture_output=True, timeout=120)
     if arc.returncode != 0:
-        pytest.skip(f"no v3.4.0 to run: {arc.stderr.decode(errors='replace')[:200]}")
+        pytest.skip(f"no v3.4.0-dev29 to run: {arc.stderr.decode(errors='replace')[:200]}")
     import zipfile
     with zipfile.ZipFile(out / "v340.zip") as z:
         z.extractall(out / "tree")
@@ -390,14 +390,14 @@ def sha256(path):
 @pytest.mark.parametrize("session", REAL_SESSIONS)
 def test_copy_exif_on_the_real_sessions_writes_what_v340_wrote(tmp_path, v340, session):
     """The owner's normal run must not change: copy-exif on copies of the real S5 Pro session (5 pairs) and the
-    S3 Pro one (2 TIFFs from RAF), by v3.4.0 and by this version -- the same bytes, TIFF by TIFF (copy-exif's
+    S3 Pro one (2 TIFFs from RAF), by v3.4.0-dev29 and by this version -- the same bytes, TIFF by TIFF (copy-exif's
     output is deterministic, the round-62 planner's p08)."""
     src = Path(os.environ["TW_FIXTURES"]) / "fuji_s3s5" / session
     if not src.is_dir():
         pytest.skip(f"{src} not there")
     env = dict(os.environ, TIFFWORKFLOW_SETTINGS="", TIFFWORKFLOW_NO_GAIN="", PYTHONIOENCODING="utf-8")
     hashes = {}
-    for who, entry in (("v3.4.0", v340), ("this", ROOT / "convert_tiff.py")):
+    for who, entry in (("v3.4.0-dev29", v340), ("this", ROOT / "convert_tiff.py")):
         folder = tmp_path / who / session
         folder.mkdir(parents=True)
         for name in REAL_SESSIONS[session]:
@@ -408,7 +408,7 @@ def test_copy_exif_on_the_real_sessions_writes_what_v340_wrote(tmp_path, v340, s
         tifs = [n for n in REAL_SESSIONS[session] if n.endswith(".TIF")]
         assert r.returncode == 0 and f"Done: {len(tifs)} OK" in out, out[-3000:]
         hashes[who] = {n: sha256(folder / n) for n in tifs}
-    assert hashes["this"] == hashes["v3.4.0"]
+    assert hashes["this"] == hashes["v3.4.0-dev29"]
     assert all(hashes["this"][n] != sha256(src / n) for n in hashes["this"])     # the EXIF was written
 
 
@@ -417,7 +417,7 @@ def test_copy_exif_on_the_real_sessions_writes_what_v340_wrote(tmp_path, v340, s
 @need_tools
 def test_the_purge_keeps_a_pair_an_older_version_wrote_and_restore_puts_the_original_back(
         tmp_path, monkeypatch, capsys):
-    """What v3.4.0's mode 0 left of S02: the original in OLD_TIFFs\\, a ZIP copy in its place whose page 0
+    """What v3.4.0-dev29's mode 0 left of S02: the original in OLD_TIFFs\\, a ZIP copy in its place whose page 0
     holds page 1's EXIF and whose page 1 has none. Delete OLD_TIFFs keeps the backup (`page 1: tag 34665
     lost`), and Restore with Overwrite puts the original back: every difference is a loss."""
     from test_audit_round40 import purge
@@ -438,7 +438,7 @@ def test_the_purge_keeps_a_pair_an_older_version_wrote_and_restore_puts_the_orig
 
 
 # =====================================================================================================
-# Second commit (3.4.1-dev2): copy-exif copies a TIFF's own IPTC onto itself only when the JPEG brings IPTC
+# Second commit (9f318dd): copy-exif copies a TIFF's own IPTC onto itself only when the JPEG brings IPTC
 # (B-2, B-3 and the neighbours S14/S15 of the cross audit).
 #
 # The self-copy (`-tagsfromfile @ -IPTC:All`, round 28) ran whenever the TIFF has an IPTC tag (33723), also
@@ -481,7 +481,7 @@ def iptc_folder(tmp_path, shapes, jpeg_extra=()):
 
 @need_tools
 def test_copy_exif_with_a_camera_jpeg_leaves_the_tiffs_own_iptc_byte_for_byte(tmp_path, monkeypatch, capsys):
-    """v3.4.0's self-copy cut S16/S18/S20 (80 -> 64 bytes; Japanese inside a character), wrote into S13's MeSa
+    """v3.4.0-dev29's self-copy cut S16/S18/S20 (80 -> 64 bytes; Japanese inside a character), wrote into S13's MeSa
     record, traded S15's datasets between its two records and overwrote S14's block with the tag's IPTC -- all
     with `OK`. With a camera JPEG (no IPTC) nothing of the TIFF's IPTC is rewritten now; the camera's EXIF is
     in, the line is OK."""
@@ -498,9 +498,9 @@ def test_copy_exif_with_a_camera_jpeg_leaves_the_tiffs_own_iptc_byte_for_byte(tm
 
 @need_tools
 def test_copy_exif_compress_zip_keeps_the_tiffs_own_iptc(tmp_path, monkeypatch, capsys):
-    """--compress-zip in place: the ZIP carries the original's IPTC datasets (v3.4.0: the cut ones). S14 (the
+    """--compress-zip in place: the ZIP carries the original's IPTC datasets (v3.4.0-dev29: the cut ones). S14 (the
     tag and the block differ) is now refused as compress refuses it, `ERROR (metadata not carried ...)`, exit 1,
-    the EXIF in the TIFF and both IPTC blocks as they were (v3.4.0: OK+ZIP with the block overwritten)."""
+    the EXIF in the TIFF and both IPTC blocks as they were (v3.4.0-dev29: OK+ZIP with the block overwritten)."""
     shapes = [s for s in IPTC_SHAPES if s != "S14_iptc_ifd0_ne_irb"] + ["timed"]
     root, files = iptc_folder(tmp_path, shapes + ["S14_iptc_ifd0_ne_irb"])
     before = {k: (datasets(f), blocks(f)) for k, f in files.items()}
@@ -599,7 +599,7 @@ def test_the_self_copy_runs_only_when_the_jpeg_brings_iptc(tmp_path, monkeypatch
 @need_tools
 def test_a_tiff_without_an_iptc_tag_costs_no_exiftool_call(tmp_path, monkeypatch, capsys):
     """The Hyper Utility case: a TIFF without a 33723 makes no JPEG read (the `and` stops first) -- the same
-    exiftool calls as v3.4.0, and no self-copy, as before. A JPEG that brings IPTC changes nothing there."""
+    exiftool calls as v3.4.0-dev29, and no self-copy, as before. A JPEG that brings IPTC changes nothing there."""
     root = tmp_path / HOSTILE
     root.mkdir()
     f = tiffdirs.build(root / "_DSF4796 [1] 50%.tif", [dict(ifd=[(305, "A", "Hyper Utility")])])
@@ -609,7 +609,7 @@ def test_a_tiff_without_an_iptc_tag_costs_no_exiftool_call(tmp_path, monkeypatch
     rc, out = copy_exif(root, monkeypatch, capsys)
     assert rc == 0 and f"OK | {f.name}" in out, out
     assert iptc_reads(calls) == [] and seen == [False]
-    assert len(calls) == 2, calls          # the container check of a '%' name and the write: as v3.4.0
+    assert len(calls) == 2, calls          # the container check of a '%' name and the write: as v3.4.0-dev29
 
 
 def test_brings_iptc(tmp_path, monkeypatch):

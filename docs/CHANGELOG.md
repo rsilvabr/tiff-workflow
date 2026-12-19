@@ -10,37 +10,9 @@ the [GitHub Releases page](https://github.com/rsilvabr/tiff-workflow/releases).
 
 ---
 
-## v3.4.1-dev3
-
-Development version, not published (tag only). The two minors of round 62's check.
-
-- A TIFF with a SubIFD that cannot be read is left alone by `compress` and `copy-exif` with the right reason: `SKIP (... page N has a SubIFD that cannot be read: nothing proves it holds no EXIF)`, no longer "..., which exiftool reads as page 0's"
-- [known_issues.md](known_issues.md): the log search for the `compress` entry also finds an Interoperability directory (tag 40965), which 3.4.0 also folded into page 0's
-
----
-
-## v3.4.1-dev2
-
-Development version, not published (tag only). Audit round 62, second part.
-
-- **`copy-exif` leaves a TIFF's own IPTC as it is when the JPEG brings none** (a camera's JPEG never does): up to 3.4.0 it rewrote that IPTC anyway, and exiftool cut values longer than the IPTC limits (Japanese inside a character), wrote into a rare Photoshop record, and merged two IPTC blocks, with `OK`. With a JPEG that brings IPTC it still relabels the TIFF's IPTC in the JPEG's character set, and those three can still happen ([README_copy_exif.md](README_copy_exif.md)). [known_issues.md](known_issues.md) says how to find the files. A Hyper Utility TIFF has no IPTC: nothing changes for it
-- A TIFF whose IPTC tag and Photoshop block differ is now refused by `copy-exif --compress-zip` as `compress` refuses it (`ERROR (metadata not carried ...)`), the EXIF written
-- [README_copy_exif.md](README_copy_exif.md): the in-place EXIF write on a network share with the photo open elsewhere; the XMP tag a TIFF with XMP only in its Photoshop block gains
-
----
-
-## v3.4.1-dev1
-
-Development version, not published (tag only). Audit round 62, first part: the cross audit of 2026-12-19.
-
-- **`compress` and `copy-exif` leave alone a TIFF with an EXIF, GPS or Interoperability directory on a later page, or inside a SubIFD**: `SKIP (not rewritten - page 1 has its own EXIF directory (tag 34665), which exiftool reads as page 0's)`, and in copy-exif `SKIP (EXIF not copied - ..., which exiftool would write the camera's tags into too)`, exit 0, the photo untouched, in every mode and in a dry run. exiftool reads such a directory under page 0's names: up to 3.4.0 compress gave page 0 the date (or GPS) of the other page with only `WARN (ZIP ok) [private tags lost: 34665]` (modes 0/9 and 1-7; the original stays in `OLD_TIFFs\`), and copy-exif wrote the camera's EXIF into that page's own directory too, `OK`. [known_issues.md](known_issues.md) says how to find such files. None is known among real photos
-- copy-exif lists such a file as a SKIP, no longer as multi-page (`MULTI`)
-
----
-
 ## v3.4.0
 
-2026-12-18. The audit release: everything that writes, replaces or deletes a file was reviewed again, in audit rounds 35 to 61. Nothing to relearn: the wizard, the command line and the presets of v3.3.0 work as before. Most of what changed closes rare cases -- made-up or damaged files, a file another program changes during a run, names with `[ ]`, kinds of TIFF that no camera or scanner known here writes. A few of them could lose a photo or its tags; those are the ones [known_issues.md](known_issues.md) lists.
+2026-12-18. The audit release: everything that writes, replaces or deletes a file was reviewed again, in audit rounds 35 to 62. Nothing to relearn: the wizard, the command line and the presets of v3.3.0 work as before. Most of what changed closes rare cases -- made-up or damaged files, a file another program changes during a run, names with `[ ]`, kinds of TIFF that no camera or scanner known here writes. A few of them could lose a photo or its tags; those are the ones [known_issues.md](known_issues.md) lists.
 
 ### What you need to do
 
@@ -56,6 +28,8 @@ Development version, not published (tag only). Audit round 62, first part: the c
 - Kinds of TIFF that ImageMagick writes wrong are left as they are, with the reason: `SKIP (not rewritten - ...)`, `OK+SKIP-ZIP (...)` in copy-exif. Among them a gray photo with an alpha stored one channel after the other (mode 8 and copy-exif in place lost the picture), gray with 0 = white, CIELab, floating-point and signed samples, and a page that holds more than its header says.
 - Every Deflate strip of a copy is inflated to its end before it counts, and a damaged Deflate source is reported instead of being rewritten. Where the copy replaces its source, LZW and PackBits strips are decoded first too.
 - A photo whose name has `[ ]` or `{ }` is always read as itself: `--generate-thumbnail` could compress it with the pixels of a twin in the same folder.
+- A TIFF with an EXIF, GPS or Interoperability directory on a later page (a thumbnail or preview page) or inside a SubIFD is left alone by `compress` and `copy-exif`, in every mode and in a dry run: `SKIP (not rewritten - page 1 has its own EXIF directory (tag 34665), which exiftool reads as page 0's)`, in copy-exif `SKIP (EXIF not copied - ...)`, exit 0. exiftool reads such a directory as page 0's: earlier versions gave page 0 the date (or GPS) of the other page in `compress`, with only a `WARN`, and wrote the camera's EXIF into that page's own directory too in `copy-exif`, with `OK`. A SubIFD that cannot be read is left alone the same way, with its own reason. [known_issues.md](known_issues.md) says how to find such files; none is known among real photos.
+- **`copy-exif` leaves a TIFF's own IPTC as it is when the JPEG brings none** (a camera's JPEG never does): earlier versions rewrote it anyway, and exiftool cut values longer than the IPTC limits (Japanese inside a character), wrote into a rare Photoshop record and merged two IPTC blocks, with `OK`. With a JPEG that brings IPTC it still relabels the TIFF's IPTC in the JPEG's character set ([README_copy_exif.md](README_copy_exif.md)). A Hyper Utility TIFF has no IPTC: nothing changes for it. A TIFF whose IPTC tag and Photoshop block differ is refused by `copy-exif --compress-zip` as `compress` refuses it.
 
 ### Nothing is replaced or deleted that was not checked
 
@@ -76,7 +50,7 @@ Development version, not published (tag only). Audit round 62, first part: the c
 - `compress` and `copy-exif` now take a photo whose name starts with a date and a time in digits (`20190815_201908151430_scan.tif`): v3.3.0 left it out as a temporary file of its own, so such photos get their ZIP and their EXIF on the next run. A real temporary file a killed run left is left out by every command (v3.3.0's Diagnose and `thumbnails` took it for a photo).
 - A photo that cannot be opened says why, never `possibly corrupted`; Delete OLD_TIFFs says how far it is; the command lines the wizard shows can be pasted at a `cmd` prompt.
 
-The detailed history follows: the 29 development versions (3.4.0-dev1 to dev29, tags only, never published), and [bugs_fixed.md](bugs_fixed.md), rounds 35 to 61.
+The detailed history follows: the 29 development versions (3.4.0-dev1 to dev29, tags only, never published; audit round 62 came after them and is described above), and [bugs_fixed.md](bugs_fixed.md), rounds 35 to 62.
 
 ---
 

@@ -3023,7 +3023,7 @@ def folded_directory(path):
     compress and copy-exif ask it BEFORE they write, and leave such a file alone (audit round 62, B-1).
 
     Why: exiftool reads every page's (and every SubIFD's) EXIF, GPS and Interop directory under page
-    0's names, and when it copies or writes them, the last one read wins. Measured on v3.4.0: compress's
+    0's names, and when it copies or writes them, the last one read wins. Measured on 3.4.0-dev29: compress's
     metadata copy wrote them all into page 0's, and its gate's reading (one value per tag) did not see
     it: modes 0/9 left page 0 with page 1's date, with `WARN (ZIP ok) [private tags lost: 34665]`.
     copy-exif wrote the camera's EXIF (and GPS) into page 1's or the SubIFD's directory too, in place,

@@ -106,9 +106,9 @@ alone. `--dry-run` skips the cap entirely (nothing runs).
 1. Scan input folder for TIFF files
 2. For each TIFF, find the matching JPEG or RAF (see Pairing below)
 3. **A TIFF whose EXIF, GPS or Interoperability directory exiftool would read as page 0's is left
-   alone** (since 3.4.1-dev1): one on a later page (a thumbnail or preview page), or inside a
+   alone** (since 3.4.0): one on a later page (a thumbnail or preview page), or inside a
    SubIFD. exiftool reads such a directory under page 0's names and writes the camera's tags into it
-   too: up to 3.4.0 the line said `OK` and that page's own EXIF (or GPS) was overwritten in place
+   too: before 3.4.0 the line said `OK` and that page's own EXIF (or GPS) was overwritten in place
    ([known_issues.md](known_issues.md)). Now nothing is written, with `--compress-zip` and
    `--output-dir` too, and the line says why: `SKIP (EXIF not copied - page 1 has its own EXIF
    directory (tag 34665), which exiftool would write the camera's tags into too) | <name>` (also
@@ -195,9 +195,9 @@ the folder the wizard was started from. Calling the script from somewhere else p
 
 The JPEG's IPTC is written in its own character set. Since round 28 a TIFF with an IPTC tag of its
 own has that IPTC copied onto itself first (`-tagsfromfile @ -IPTC:All`), so exiftool rewrites it
-in the JPEG's set: a Latin caption is not left labelled as UTF-8. **Since 3.4.1-dev2 that happens
+in the JPEG's set: a Latin caption is not left labelled as UTF-8. **Since 3.4.0 that happens
 only when the JPEG (or RAF) brings IPTC** -- a character set alone counts. A camera's JPEG has
-none: the TIFF's IPTC tag and Photoshop block now stay byte for byte. Up to 3.4.0 the self-copy
+none: the TIFF's IPTC tag and Photoshop block now stay byte for byte. Before 3.4.0 the self-copy
 ran with a camera's JPEG too, and exiftool cut the TIFF's own values longer than the IPTC limits
 (a keyword over 64 bytes, a city over 32; Japanese inside a character), wrote them into a rare
 Photoshop record, traded them between two IPTC records and overwrote a Photoshop block whose IPTC
