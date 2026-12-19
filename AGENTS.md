@@ -85,9 +85,13 @@ starts it.
   recorded as ` - zipcheck 1 predictor N` at the end of the History entry the rewrite writes
   anyway, and counts only while it is the file's LAST entry). ONE per-file worker,
   `process_job`, for every mode; ONE skip decision, `_compressed_skip`, for the plan of modes
-  0/9 and the worker.
+  0/9 and the worker. A TIFF whose EXIF, GPS or Interop directory exiftool reads as page 0's is a
+  SKIP before anything is written, in every mode and its dry run (rule A, `tw.folded_directory`,
+  round 62; after Safe Mode and the `--generate-thumbnail` refusal).
 - `tiff_workflow/copy_exif_to_tiff.py` -- EXIF from the Fuji S3/S5 Pro JPEG (or RAF) into
-  the TIFF, optionally compressing it (`--compress-zip`). Worker: `process_pair`.
+  the TIFF, optionally compressing it (`--compress-zip`). Worker: `process_pair`. Rule A is asked
+  of the source right after the plan's refusal, before the dry run and Safe Mode: `SKIP (EXIF not
+  copied - ...)`, nothing written, nothing copied to `--output-dir` (round 62).
 - `tiff_workflow/generate_thumbnails.py` -- sRGB thumbnails, standalone.
 - `tiff_workflow/common.py` -- what the three backends share: the command
   line (`P`, `parse_args`), the settings overlay, the log, every call to
@@ -99,7 +103,9 @@ starts it.
 - `tiff_workflow/tiffraw.py` -- a TIFF reader of the standard library (audit round 36): the
   main chain of IFDs and the bytes of their tags (`read_structure`, `canonical`; `page_numbers`: a few
   tags of every page, without judging the rest, round 55; `page_tags`: which of them a page has and how many
-  values, none read -- a 16-bit TransferFunction has 196,608, more than `page_numbers` reads, round 60), the Deflate
+  values, none read -- a 16-bit TransferFunction has 196,608, more than `page_numbers` reads, round 60; `subifd_tags`:
+  which of them the SubIFDs of each page hold -- every offset of a tag 330 and the chain each starts, nothing else
+  followed and no value read, round 62), the Deflate
   check of every strip (`check_deflate`, the first half of `tw.zip_integrity` since round 37), the samples of every
   16-bit page (`sample_scan`, round 55b: what Diagnose asks), every sample of a written file against its source
   (`compare_samples`, round 56: the second witness of the padded conversion), the fit check of every page at
@@ -307,6 +313,15 @@ starts it.
   copy-exif compresses such files right. A read that FAILS raises, and every caller refuses. A witness that is not ImageMagick (tifffile,
   `tests/tiffgen.py`, which writes the fixture too) is the only test of such a list: run every layout it
   accepts through one, and one kind is added only with that measurement.
+  **Rule A: a directory exiftool reads as page 0's is ONE question, `tw.folded_directory`** (audit round 62,
+  B-1), asked by both writers BEFORE they write (compress in every mode, copy-exif of its source): an EXIF,
+  GPS or Interop directory (`tw.FOLDED_DIRECTORY_TAGS`) on a page after 0 or in a SubIFD, a SubIFD inside a
+  SubIFD, a SubIFD that cannot be read (fail closed). exiftool names those directories as page 0's
+  (`ExifIFD`, `GPS`, `InteropIFD`) and the last one read wins when it copies or writes them: compress's
+  metadata copy put page 1's date into page 0 with only `WARN [private tags lost: 34665]`, copy-exif wrote
+  the camera's EXIF into page 1's directory too, `OK`. A SKIP, never an ERROR (as float and `written_wrong`).
+  A main chain tiffraw cannot read gives "" (no verdict: `written_wrong` and copy-exif's ZIP step refuse it).
+  Never a second copy of the rule.
   **The metadata gate** (audit round 36, owner's decision 45): every rewrite, in every mode, is
   compared with its source by `tw.tiff_metadata_diff` -- tiffraw for every tag of every page,
   ONE exiftool reading (`tw.METADATA_READING` through `tw.metadata_readings`, ONE exiftool
@@ -343,7 +358,13 @@ starts it.
   3.4.0-dev2 added them, and every purge before round 48 released such a pair).
   Strict (owner's decision 4 of 07/12/2026): a copy an earlier version wrote that lost a tag
   keeps its backup, and the purge says "keep the backup (docs/known_issues.md)"; a copy that only
-  differs gets its own message (`_DIFFERS`). A list that only got shorter (one of two keywords)
+  differs gets its own message (`_DIFFERS`). The gate does not tell folded directories apart (round 62):
+  its exiftool reading keeps one value per tag, so page 1's date written into page 0 reads as "the same"
+  -- the writers refuse such a file before (rule A), and do not change the gate: a copy an older version
+  wrote of one ALWAYS lost a pointer (`carry_missing_tags` never carries one), which tiffraw sees (`page 1:
+  tag 34665 lost`, 34853, 330), so the purge keeps the backup and Restore puts the original back. A
+  non-`Lost` sentence for it would make Restore keep the copy with the wrong date. A writer that one day
+  carries pointers must answer this first. A list that only got shorter (one of two keywords)
   is a loss (`tw._items_lost`; round 44). A loss is a `tw.Lost` sentence, made so where the
   sentence is made (`tiff_metadata_diff`, `_removed_thumbnail_losses`), and the verdict carries
   its list (`_Mismatch`): never read "lost" back from a text. Restore with Overwrite replaces the

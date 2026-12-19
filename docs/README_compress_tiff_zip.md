@@ -807,6 +807,20 @@ A tag that cannot be carried (a private tag of the IFD type, very rare) gives:
 - modes 0/9 and the copy modes: the file is written with `WARN (ZIP ok) [private tags lost:
   <codes>]` (in modes 0/9 the original is in `OLD_TIFFs/`).
 
+**A TIFF with an EXIF, GPS or Interoperability directory on a later page, or inside a SubIFD, is
+left alone** (since 3.4.1-dev1). exiftool reads such a directory under page 0's names, and its copy
+wrote it INTO page 0's: up to 3.4.0, modes 0/9 and the copy modes gave page 0 the date (or GPS) of
+page 1 or of the SubIFD, with only `WARN (ZIP ok) [private tags lost: 34665]` (34853, 330), and the
+comparison above did not see it -- it reads one value per tag ([known_issues.md](known_issues.md)).
+Now every mode, `--recompress-zip` and `--dry-run` say, before anything is written:
+`SKIP (not rewritten - page 1 has its own EXIF directory (tag 34665), which exiftool reads as page
+0's) | <name>` (also `... GPS directory (tag 34853)`, `... Interoperability directory (tag 40965)`,
+`page 0 has a SubIFD with its own EXIF directory`, `page 0 has a SubIFD inside a SubIFD`, `page 0 has
+a SubIFD that cannot be read`). Exit code 0, the original untouched, nothing in `OLD_TIFFs/`. Safe
+Mode's `MULTI` and the `--generate-thumbnail` refusal come first. A SubIFD without such a directory
+is the case above (`[private tags lost: 330]`). No camera or scanner file known here has this
+shape (none of 160 test TIFFs).
+
 With a `%` in the name the metadata goes through a container file (`tw_<hex>.mie`); a warning
 while it is made refuses the write (`ERROR (metadata container failed - write refused)`), except
 exiftool's `[minor]` repairs. Files written by earlier versions: see

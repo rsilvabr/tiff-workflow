@@ -10,6 +10,15 @@ the [GitHub Releases page](https://github.com/rsilvabr/tiff-workflow/releases).
 
 ---
 
+## v3.4.1-dev1
+
+Development version, not published (tag only). Audit round 62, first part: the cross audit of 2026-12-19.
+
+- **`compress` and `copy-exif` leave alone a TIFF with an EXIF, GPS or Interoperability directory on a later page, or inside a SubIFD**: `SKIP (not rewritten - page 1 has its own EXIF directory (tag 34665), which exiftool reads as page 0's)`, and in copy-exif `SKIP (EXIF not copied - ..., which exiftool would write the camera's tags into too)`, exit 0, the photo untouched, in every mode and in a dry run. exiftool reads such a directory under page 0's names: up to 3.4.0 compress gave page 0 the date (or GPS) of the other page with only `WARN (ZIP ok) [private tags lost: 34665]` (modes 0/9 and 1-7; the original stays in `OLD_TIFFs\`), and copy-exif wrote the camera's EXIF into that page's own directory too, `OK`. [known_issues.md](known_issues.md) says how to find such files. None is known among real photos
+- copy-exif lists such a file as a SKIP, no longer as multi-page (`MULTI`)
+
+---
+
 ## v3.4.0
 
 2026-12-18. The audit release: everything that writes, replaces or deletes a file was reviewed again, in audit rounds 35 to 61. Nothing to relearn: the wizard, the command line and the presets of v3.3.0 work as before. Most of what changed closes rare cases -- made-up or damaged files, a file another program changes during a run, names with `[ ]`, kinds of TIFF that no camera or scanner known here writes. A few of them could lose a photo or its tags; those are the ones [known_issues.md](known_issues.md) lists.

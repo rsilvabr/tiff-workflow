@@ -10,9 +10,11 @@ damaged Deflate strip that still inflates passed `magick <file> null:` (8 of 24 
 audit). This module reads the file itself: it is the independent witness the comparator
 (common.tiff_metadata_diff) and the copy proof (check_deflate) rest on.
 
-It never follows SubIFDs (tag 330) nor the EXIF/GPS/Interop pointers: only the main chain
-of IFDs, one per page. Anything it does not understand raises TiffRawError -- a caller
-that authorises replacing or deleting a file treats that as a failure (fail CLOSED).
+It reads the main chain of IFDs, one per page, and never follows the EXIF/GPS/Interop
+pointers. Only subifd_tags looks inside SubIFDs (tag 330), and only to say which tags they
+have (audit round 62: exiftool reads a SubIFD's EXIF as page 0's). Anything it does not
+understand raises TiffRawError -- a caller that authorises replacing or deleting a file
+treats that as a failure (fail CLOSED).
 
 tifffile reads the same files in the tests (tests/test_tiffraw.py); it is never imported
 here: the backends run on the standard library, Python 3.9.
@@ -237,6 +239,73 @@ def page_tags(path, codes):
         raise TiffRawError(f"cannot read {path}: {e}") from e
     except struct.error as e:
         raise TiffRawError(f"cannot parse {path}: {e}") from e
+
+
+#: More SubIFD offsets in one tag 330, or more IFDs in all the SubIFD chains of one page, than
+#: this is not a photo: subifd_tags refuses it (a damaged count could claim billions).
+MAX_SUBIFDS = 4096
+#: The types a SubIFD offset is written with: LONG, IFD, and in BigTIFF LONG8, IFD8.
+_SUBIFD_TYPES = (4, 13, 16, 18)
+
+
+class SubIfdError(TiffRawError):
+    """subifd_tags could not read a SubIFD of page `page` (its list or one of its IFDs)."""
+
+    def __init__(self, page, why):
+        super().__init__(f"page {page}: a SubIFD cannot be read ({why})")
+        self.page = page
+
+
+def subifd_tags(path, codes):
+    """[set(...)] per page of the main chain (the pages page_tags reads): the codes of `codes` that the
+    page's SubIFDs hold, and 330 when a SubIFD holds a 330 of its own (audit round 62: exiftool reads the
+    EXIF, GPS and Interoperability directories of a SubIFD as page 0's, and writes into them). Every
+    offset of a page's tag 330 is read -- not page_numbers' first 16 -- and the chain each one starts,
+    with a loop guard, by the rules of page_tags (the first of two tags with one code counts); no value
+    is read. An empty set for a page without SubIFDs.
+    SubIfdError (a TiffRawError with the page) when a SubIFD cannot be read: its list (an unknown type,
+    more than MAX_SUBIFDS offsets, values outside the file) or one of its IFDs; TiffRawError as
+    page_tags for the main chain."""
+    want = set(codes) | {330}
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            file_size = f.tell()
+            found = []
+            for n, (bo, big, entries) in enumerate(list(_page_entries(f, file_size, want))):
+                found.append(_subifd_codes(f, bo, big, entries.get(330), file_size, want, n))
+            return found
+    except OSError as e:
+        raise TiffRawError(f"cannot read {path}: {e}") from e
+    except struct.error as e:
+        raise TiffRawError(f"cannot parse {path}: {e}") from e
+
+
+def _subifd_codes(f, bo, big, entry, file_size, want, page):
+    """The codes of `want` the SubIFDs of one page hold, from its tag-330 entry (or None)."""
+    if entry is None:
+        return set()
+    typ, count, field = entry
+    if typ not in _SUBIFD_TYPES or count > MAX_SUBIFDS:
+        raise SubIfdError(page, f"tag 330 of type {typ} with {count} values")
+    try:
+        offsets = _entry_numbers(f, bo, big, 330, typ, count, field, file_size, keep=count)
+        held: set = set()
+        seen: set = set()
+        for offset in offsets:
+            if not offset:
+                raise TiffRawError("a SubIFD offset of 0")
+            while offset and offset not in seen:        # a chain that comes back ends there
+                if len(seen) >= MAX_SUBIFDS:
+                    raise TiffRawError(f"more than {MAX_SUBIFDS} SubIFDs")
+                seen.add(offset)
+                raw, offset, _size = _raw_entries(f, bo, big, offset, file_size, want)
+                held.update(e[0] for e in raw)
+    except SubIfdError:
+        raise
+    except (TiffRawError, struct.error) as e:
+        raise SubIfdError(page, str(e)) from e
+    return held
 
 
 def _page_entries(f, file_size, codes, last=None):

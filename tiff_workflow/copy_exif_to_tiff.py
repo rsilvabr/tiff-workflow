@@ -487,6 +487,14 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
     if p.refused:
         return PairResult(f"ERROR ({p.refused}) | {name} | {tw.join_path(final_dir, p.dest_name)}")
 
+    # An EXIF, GPS or Interop directory exiftool reads as page 0's (on a later page, in a SubIFD):
+    # exiftool wrote the camera's tags into it too, in place, OK (audit round 62, B-1). Asked of the
+    # source, before the dry-run return and Safe Mode, so a dry run says what the real run does.
+    why = tw.folded_directory(tiff)
+    if why:
+        return PairResult(f"SKIP (EXIF not copied - {why}, which exiftool would write the camera's tags "
+                          f"into too) | {name}")
+
     if opt["dry_run"]:
         refusal = _dry_refusal(run, p, final_dir)
         if refusal:

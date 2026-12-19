@@ -1123,6 +1123,14 @@ def _compress_job(run, t, load, own):
         if ts.reason == "thumb-replaced":
             thumb_note = " [thumb replaced]"
 
+    # An EXIF, GPS or Interop directory exiftool reads as page 0's (on a later page, in a SubIFD):
+    # the metadata copy wrote it INTO page 0's, the gate did not see it (audit round 62, B-1). Every
+    # mode, a --recompress-zip candidate too (a SKIP, never "no gain"); before the dry-run return,
+    # so both say the same.
+    why = tw.folded_directory(src)
+    if why:
+        return res(f"SKIP (not rewritten - {why}, which exiftool reads as page 0's) | {name}")
+
     if opt["dry_run"]:
         # the SKIP the real run takes from the layout (audit round 53); a file tiffraw cannot read
         # stays a DRY

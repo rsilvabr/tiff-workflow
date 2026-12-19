@@ -105,8 +105,20 @@ alone. `--dry-run` skips the cap entirely (nothing runs).
 
 1. Scan input folder for TIFF files
 2. For each TIFF, find the matching JPEG or RAF (see Pairing below)
-3. Extract EXIF from the source using exiftool
-4. **If `--output-dir` is specified and different from source folder:** copy TIFF to the output folder first, then write EXIF to the copy (original is preserved). Since 3.4.0-dev1 the copy is made under a temporary name beside its destination (`<name>.<8 hex>_<12 hex>.tif`) and renamed when its EXIF is written: a run killed in between no longer leaves a TIFF without EXIF under the final name, which every later run skipped as `SKIP (exists in OutputDir)`.
+3. **A TIFF whose EXIF, GPS or Interoperability directory exiftool would read as page 0's is left
+   alone** (since 3.4.1-dev1): one on a later page (a thumbnail or preview page), or inside a
+   SubIFD. exiftool reads such a directory under page 0's names and writes the camera's tags into it
+   too: up to 3.4.0 the line said `OK` and that page's own EXIF (or GPS) was overwritten in place
+   ([known_issues.md](known_issues.md)). Now nothing is written, with `--compress-zip` and
+   `--output-dir` too, and the line says why: `SKIP (EXIF not copied - page 1 has its own EXIF
+   directory (tag 34665), which exiftool would write the camera's tags into too) | <name>` (also
+   `... GPS directory (tag 34853)`, `... Interoperability directory (tag 40965)`, `page 0 has a SubIFD
+   with its own EXIF directory`, `page 0 has a SubIFD inside a SubIFD`, `page 0 has a SubIFD that
+   cannot be read`). Exit code 0. It is asked before Safe Mode, so `--dry-run` says the same, and
+   such a file is not listed as multi-page. No camera or scanner file known here has this shape
+   (none of 160 test TIFFs; a Hyper Utility TIFF has none)
+4. Extract EXIF from the source using exiftool
+5. **If `--output-dir` is specified and different from source folder:** copy TIFF to the output folder first, then write EXIF to the copy (original is preserved). Since 3.4.0-dev1 the copy is made under a temporary name beside its destination (`<name>.<8 hex>_<12 hex>.tif`) and renamed when its EXIF is written: a run killed in between no longer leaves a TIFF without EXIF under the final name, which every later run skipped as `SKIP (exists in OutputDir)`.
    Since 3.4.0-dev9 the copy (and its ZIP with `--compress-zip`) takes its name only where the
    run saw nothing: a file another program -- or another copy-exif run into the same
    `--output-dir` -- saved under that name while the run worked stays as it is, and the TIFF is
@@ -134,8 +146,8 @@ alone. `--dry-run` skips the cap entirely (nothing runs).
    photo was replaced and lost ([known_issues.md](known_issues.md)). Without `--overwrite` it is
    `SKIP (exists in OutputDir)`, as always. `--dry-run` prints these refusals too, with the same
    exit code
-5. **Otherwise:** write EXIF directly to the original TIFF
-6. If `--compress-zip` is set, compress the TIFF (with EXIF) to ZIP format; the ZIP replaces the
+6. **Otherwise:** write EXIF directly to the original TIFF
+7. If `--compress-zip` is set, compress the TIFF (with EXIF) to ZIP format; the ZIP replaces the
    TIFF only after it is proven pixel-identical to it. Since 3.4.0-dev1, also only while the TIFF
    is still the file the ZIP was made from (size and date): a TIFF saved again meanwhile stays
    (`ERROR (the TIFF changed while it was being compressed - left as it is)`), and the ZIP of a
@@ -143,10 +155,10 @@ alone. `--dry-run` skips the cap entirely (nothing runs).
    compressed copy was kept) | <name> | <path>`. The landed ZIP gets the date of the TIFF it was
    made from; a ZIP staged on another drive is compared with its copy beside the TIFF (MD5), and
    the TIFF once more with the file that was read, before it takes the TIFF's place. (A
-   read-only TIFF is an error at step 5, exiftool does not write into it: `ERROR (exiftool EXIF) |
+   read-only TIFF is an error at step 6, exiftool does not write into it: `ERROR (exiftool EXIF) |
    <name> | it is read-only`; one another program holds open: `| it is open in another program`)
-7. A file whose EXIF copy failed is reported as `ERROR`, and the run ends with exit code 1
-8. With `--compress-zip`, a TIFF with associated alpha that is not opaque keeps its EXIF and is
+8. A file whose EXIF copy failed is reported as `ERROR`, and the run ends with exit code 1
+9. With `--compress-zip`, a TIFF with associated alpha that is not opaque keeps its EXIF and is
    not compressed: `OK+SKIP-ZIP (associated alpha that is not opaque)` (ImageMagick would change
    the alpha; an ERROR until v3.2). The same for a TIFF that ImageMagick writes wrong
    (`OK+SKIP-ZIP (page 0 is gray ...)`, since 3.4.0-dev21, and a page whose header does not fit what it
@@ -163,7 +175,7 @@ alone. `--dry-run` skips the cap entirely (nothing runs).
    compressed it with `[tags not checked: ...]`, and a private tag was lost). A ZIP
    that cannot be moved into place (the TIFF held open by another program) is `ERROR (move failed) | <name> | EXIF copied, the TIFF stays uncompressed`,
    and its staged file is removed
-9. What a killed run left next to the TIFFs (a staged file, exiftool's temp file of one) is
+10. What a killed run left next to the TIFFs (a staged file, exiftool's temp file of one) is
    removed by the next run under the rules of compress (`docs/README_compress_tiff_zip.md`).
    exiftool's `<photo>_exiftool_tmp` right next to the TIFF is never deleted (since
    3.4.0-dev15): it may be another program's only whole copy of that photo. It is renamed

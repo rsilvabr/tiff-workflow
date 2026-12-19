@@ -31,7 +31,7 @@ and are not listed.
 **cmd or PowerShell.** The exiftool lines of this page are written for `cmd`. Pasted in PowerShell
 they list nothing and say only `files failed condition`: PowerShell takes each `$` inside double
 quotes for its own. In PowerShell, put each argument that holds a `$` in single quotes instead,
-and write each `'` inside it twice (`|| ''` becomes `|| ''''`). Two entries give both forms.
+and write each `'` inside it twice (`|| ''` becomes `|| ''''`). Three entries give both forms.
 
 **A folder whose path has Japanese letters** (or any your Windows does not write in its own
 language): exiftool answers `No matching files`, which reads like "nothing is wrong". Every
@@ -47,6 +47,68 @@ Not found this way: a file rewritten before v2.8.0, and the ZIP that `copy-exif 
 writes (it adds no history entry).
 
 ## The list, newest first
+
+### copy-exif wrote the camera's EXIF into a thumbnail page's or a SubIFD's own EXIF directory too -- up to 3.4.0
+
+**What:** exiftool reads the EXIF, GPS and Interoperability directory of every page of a TIFF, and of a SubIFD (an
+image inside a page), under page 0's names, and writes into all of them. On a TIFF with such a directory on a later
+page (a thumbnail or preview page) or inside a SubIFD, copy-exif wrote the camera's EXIF (and with a JPEG that has GPS,
+its GPS) into that directory too, in place, and said `OK`: that page's own EXIF (or GPS) was overwritten, with no copy
+kept. With `--compress-zip` the TIFF then got no ZIP (`ERROR (private tags 34665 would be lost)`, 34853 or 330, exit 1),
+but its EXIF was written all the same.
+
+**Which versions:** every version up to 3.4.0. Since 3.4.1-dev1 such a TIFF is left alone: `SKIP (EXIF not copied -
+page 1 has its own EXIF directory (tag 34665), which exiftool would write the camera's tags into too)`. No such file is
+known among real photos: none of 160 test TIFFs has this shape, and a Hyper Utility TIFF (what copy-exif is for) has
+no EXIF of its own on any page.
+
+**Which files**, in `cmd` (the TIFFs with two EXIF or GPS directories; from inside the folder, as above):
+
+```
+exiftool -r -ext tif -ext tiff -a -m -if "$Copy1:ExifIFD:ExifVersion or $Copy1:ExifIFD:DateTimeOriginal or $Copy1:GPS:GPSVersionID" -p "$Directory/$FileName" .
+```
+
+In PowerShell the same line with single quotes:
+
+```
+exiftool -r -ext tif -ext tiff -a -m -if '$Copy1:ExifIFD:ExifVersion or $Copy1:ExifIFD:DateTimeOriginal or $Copy1:GPS:GPSVersionID' -p '$Directory/$FileName' .
+```
+
+(Tested in both, on TIFFs 3.4.0 wrote this way -- EXIF on pages 0 and 1, on page 1 only, GPS on pages 0 and 1 with a
+GPS JPEG, EXIF in a SubIFD, in IFD0 and a SubIFD: all listed; a one-page TIFF with EXIF, a TIFF with XMP on two pages
+and one with a SubIFD without EXIF: not listed. It lists such a TIFF also when copy-exif never ran on it: one whose
+directories hold the same camera tags is one it wrote.)
+
+**What to do:** the overwritten EXIF of the other page or the SubIFD comes back only from a copy of the TIFF made
+before the run. Page 0's EXIF is the camera's, as copy-exif meant.
+
+### compress gave page 0 the EXIF or GPS of another page, or of a SubIFD -- up to 3.4.0
+
+**What:** compress copies the metadata onto the file ImageMagick wrote with exiftool, which reads the EXIF, GPS and
+Interoperability directory of every page and of a SubIFD under page 0's names: the last one read was written as page 0's.
+On a TIFF with an EXIF (or GPS) directory on a later page, or inside a SubIFD, the copy's page 0 got the date (or GPS
+position) of page 1 or of the SubIFD, and the later page or the SubIFD lost its own. The comparison with the original
+did not see the swap (its reading keeps one value per tag); the line said only `WARN (ZIP ok) [private tags lost: 34665]`
+(34853 for GPS, 330 for a SubIFD). Modes 0/9 and the copy modes 1-7 wrote such copies; mode 8 and the in-place modes 2
+and 5 refused the file (`SKIP (private tags ... would be lost)`).
+
+**Which versions:** every version up to 3.4.0. Since 3.4.1-dev1 such a file is left alone in every mode: `SKIP (not
+rewritten - page 1 has its own EXIF directory (tag 34665), which exiftool reads as page 0's)`. No such file is known
+among real photos (none of 160 test TIFFs has this shape).
+
+**Which files:** the original is in `OLD_TIFFs\` (modes 0/9), or the copy in `ZIP\` or the output folder (modes 1-7)
+sits next to it. The logs name them (PowerShell, in the folder the backend or the wizard ran from):
+
+```
+Select-String -Path "Logs\compress_tiff_zip\*.log" -Pattern "private tags lost: [^\]]*\b(34665|34853|330)\b" -Encoding UTF8 | Format-List Filename, Line
+```
+
+(Tested on the log of 3.4.0's mode 0 over such files. A `330` line is also a SubIFD without EXIF, which only lost the
+SubIFD -- the entry is a loss either way.)
+
+**What to do:** keep the original. Delete OLD_TIFFs keeps such a backup (`page 1: tag 34665 lost`, or the 330 or 34853
+of its page), and Restore with Overwrite puts the original back over the copy. A copy in `ZIP\`: delete it and keep the
+original.
 
 ### The padded conversion wrote a 16-bit TransferFunction or GrayResponseCurve into the 8-bit file -- 3.4.0-dev5 to 3.4.0-dev26
 

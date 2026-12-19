@@ -2380,7 +2380,14 @@ def tiff_metadata_diff(src, dst, lost_ok=(), thumb_page=False, may_change=frozen
 
     A sentence per difference, the first one first; one that says the written file lost
     something is a Lost. A file either reader cannot read is a sentence too (fail CLOSED): never
-    "the same". Reads only, writes nothing."""
+    "the same". Reads only, writes nothing.
+
+    It does not tell folded directories apart (audit round 62): exiftool reads the EXIF, GPS and
+    Interop directory of every page and SubIFD under page 0's names, and (c) keeps one value per tag.
+    The writers refuse such a file before they write (folded_directory). A copy an older version
+    wrote of one always lost a pointer (carry_missing_tags never carries a pointer), which (b) sees as
+    a Lost, so the purge keeps its backup and Restore puts the original back. A non-Lost sentence for
+    it here would make Restore keep the copy with the wrong date instead."""
     out = []
     try:
         s = tiffraw.read_structure(src)
@@ -3002,6 +3009,53 @@ def tiff_has_float_page(path):
         if 3 in values:
             return True
     return False
+
+
+#: The directories exiftool names as page 0's wherever they are (audit round 62): ExifIFD, GPS and
+#: InteropIFD of any page, and of a SubIFD, have the group names of page 0's.
+FOLDED_DIRECTORY_TAGS = {34665: "EXIF", 34853: "GPS", 40965: "Interoperability"}
+
+
+def folded_directory(path):
+    """"" or why exiftool would read a directory of `path` as page 0's: an EXIF, GPS or
+    Interoperability directory (FOLDED_DIRECTORY_TAGS) of a page after page 0, or of a SubIFD; a
+    SubIFD inside a SubIFD; a SubIFD that cannot be read (fail closed: nothing proves it holds no EXIF).
+    compress and copy-exif ask it BEFORE they write, and leave such a file alone (audit round 62, B-1).
+
+    Why: exiftool reads every page's (and every SubIFD's) EXIF, GPS and Interop directory under page
+    0's names, and when it copies or writes them, the last one read wins. Measured on v3.4.0: compress's
+    metadata copy wrote them all into page 0's, and its gate's reading (one value per tag) did not see
+    it: modes 0/9 left page 0 with page 1's date, with `WARN (ZIP ok) [private tags lost: 34665]`.
+    copy-exif wrote the camera's EXIF (and GPS) into page 1's or the SubIFD's directory too, in place,
+    with `OK`.
+
+    Read with tiffraw.page_tags (libtiff's rules, nothing else judged), then tiffraw.subifd_tags only
+    for a file with a tag 330. A main chain tiffraw cannot read gives "": there is no verdict, and the
+    writers refuse that file on their own (compress through written_wrong; copy-exif's --compress-zip
+    through _zip_staged, round 60). Reads only, writes nothing, about 0.3 ms."""
+    codes = set(FOLDED_DIRECTORY_TAGS)
+    try:
+        pages = tiffraw.page_tags(path, codes | {330})
+    except tiffraw.TiffRawError:
+        return ""
+    for n, tags in enumerate(pages[1:], 1):
+        for code, what in FOLDED_DIRECTORY_TAGS.items():
+            if code in tags:
+                return f"page {n} has its own {what} directory (tag {code})"
+    with_subifds = [n for n, tags in enumerate(pages) if 330 in tags]
+    if not with_subifds:
+        return ""
+    try:
+        held = tiffraw.subifd_tags(path, codes)
+    except tiffraw.TiffRawError as e:
+        return f"page {getattr(e, 'page', with_subifds[0])} has a SubIFD that cannot be read"
+    for n, found in enumerate(held):
+        for code, what in FOLDED_DIRECTORY_TAGS.items():
+            if code in found:
+                return f"page {n} has a SubIFD with its own {what} directory (tag {code})"
+        if 330 in found:
+            return f"page {n} has a SubIFD inside a SubIFD (tag 330)"
+    return ""
 
 
 class WrittenWrong(str):

@@ -12,6 +12,35 @@ This document tracks critical and significant bug fixes applied to the TIFF Work
 > that way now. Rounds 8-14 shipped after v2.2 and make up **v2.3**. Rounds 15-16 make up **v2.4**,
 > rounds 17-22 **v2.5**.
 
+## v3.4.1-dev1 - Audit round 62: the metadata findings of the cross audit of 2026-12-19
+
+Tests: `tests/test_audit_round62.py` (fixtures: `tests/tiffdirs.py`, the shapes S01-S22 of the round's state table).
+Nothing here reached a real photo in normal use: none of 160 test TIFFs has a shape the round refuses. copy-exif's
+output on the real Hyper Utility TIFFs is byte for byte what 3.4.0 wrote.
+
+### HIGH - compress and copy-exif wrote into an EXIF, GPS or Interoperability directory exiftool reads as page 0's (B-1, B-4 E1; 3.4.1-dev1)
+**Issue:** exiftool reads the EXIF, GPS and Interop directory of every page, and of a SubIFD, under page 0's names
+(`ExifIFD`, `GPS`, `InteropIFD`), and when it copies or writes them the last one read wins. compress's metadata copy
+(`finish_written_tiff`) wrote them all into page 0's: modes 0/9 gave page 0 page 1's date, and the gate's exiftool
+reading, one value per tag, did not see it; the line said only `WARN (ZIP ok) [private tags lost: 34665]` (34853, 330).
+copy-exif wrote the camera's EXIF (and GPS, from a JPEG that has it) into page 1's or the SubIFD's own directory too,
+in place, `OK`; with `--compress-zip` it then refused the ZIP, exit 1, after the write.
+- **Fix:** rule A, one question asked by both writers before they write: `tw.folded_directory` -- an EXIF, GPS or
+  Interop directory on a page after 0, one in a SubIFD, a SubIFD inside a SubIFD, a SubIFD that cannot be read (fail
+  closed). It reads with `tiffraw.page_tags`, then the new `tiffraw.subifd_tags` (every offset of a tag 330 and the
+  chain each starts, with a loop guard, classic and BigTIFF, II and MM; no value read) only for a page with a 330. A
+  main chain tiffraw cannot read gives no verdict: the writers refuse it on their own. compress asks it after the
+  `--generate-thumbnail` refusal and before the dry-run return: `SKIP (not rewritten - <why>, which exiftool reads as
+  page 0's)` in every mode, a `--recompress-zip` candidate too (never remembered as no gain). copy-exif asks it of the
+  source right after the plan's refusal, before the dry run and Safe Mode: `SKIP (EXIF not copied - <why>, which
+  exiftool would write the camera's tags into too)`, nothing copied to `--output-dir`. SKIP, not ERROR: the repo's
+  precedent for a file nothing can rewrite faithfully (float, associated alpha, `written_wrong`). The purge gate does
+  not change: a copy an older version wrote of such a file lost a pointer, which tiffraw sees, so Delete OLD_TIFFs keeps
+  its backup and Restore puts the original back; a non-`Lost` sentence would make Restore keep the wrong copy.
+- **Files:** `tiff_workflow/tiffraw.py` (`subifd_tags`, `SubIfdError`, `MAX_SUBIFDS`), `tiff_workflow/common.py`
+  (`FOLDED_DIRECTORY_TAGS`, `folded_directory`; the docstring of `tiff_metadata_diff`),
+  `tiff_workflow/compress_tiff_zip.py` (`_compress_job`), `tiff_workflow/copy_exif_to_tiff.py` (`_copy_pair`)
+
 ## v3.4.0-dev28 and dev29 - Audit round 61: the five minors of round 60's check, and a fix pass
 
 Tests: `tests/test_audit_round61.py`. The last round before v3.4.0. Nothing here lost or changed a photo.
