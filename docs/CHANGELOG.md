@@ -10,6 +10,15 @@ the [GitHub Releases page](https://github.com/rsilvabr/tiff-workflow/releases).
 
 ---
 
+## v3.4.1-dev3
+
+Development version, not published (tag only). The two minors of round 62's check.
+
+- A TIFF with a SubIFD that cannot be read is left alone by `compress` and `copy-exif` with the right reason: `SKIP (... page N has a SubIFD that cannot be read: nothing proves it holds no EXIF)`, no longer "..., which exiftool reads as page 0's"
+- [known_issues.md](known_issues.md): the log search for the `compress` entry also finds an Interoperability directory (tag 40965), which 3.4.0 also folded into page 0's
+
+---
+
 ## v3.4.1-dev2
 
 Development version, not published (tag only). Audit round 62, second part.

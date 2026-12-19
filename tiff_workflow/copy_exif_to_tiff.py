@@ -512,8 +512,8 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
     # source, before the dry-run return and Safe Mode, so a dry run says what the real run does.
     why = tw.folded_directory(tiff)
     if why:
-        return PairResult(f"SKIP (EXIF not copied - {why}, which exiftool would write the camera's tags "
-                          f"into too) | {name}")
+        tail = tw.folded_reason_tail(why, ", which exiftool would write the camera's tags into too")
+        return PairResult(f"SKIP (EXIF not copied - {why}{tail}) | {name}")
 
     if opt["dry_run"]:
         refusal = _dry_refusal(run, p, final_dir)

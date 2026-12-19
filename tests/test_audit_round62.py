@@ -50,12 +50,19 @@ def hostile_name(shape):
     return f"{shape[:3]} [1] 50%off.tif"
 
 
+def _tail(why, tail):
+    # A SubIFD that cannot be read gets its own ending (round 62 check, minor 2).
+    return ": nothing proves it holds no EXIF" if why.endswith("cannot be read") else tail
+
+
 def compress_skip(why, name):
-    return f"SKIP (not rewritten - {why}, which exiftool reads as page 0's) | {name}"
+    tail = _tail(why, ", which exiftool reads as page 0's")
+    return f"SKIP (not rewritten - {why}{tail}) | {name}"
 
 
 def exif_skip(why, name):
-    return f"SKIP (EXIF not copied - {why}, which exiftool would write the camera's tags into too) | {name}"
+    tail = _tail(why, ", which exiftool would write the camera's tags into too")
+    return f"SKIP (EXIF not copied - {why}{tail}) | {name}"
 
 
 def camera_jpeg(path: Path, plain: Path, *extra):

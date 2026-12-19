@@ -1129,7 +1129,8 @@ def _compress_job(run, t, load, own):
     # so both say the same.
     why = tw.folded_directory(src)
     if why:
-        return res(f"SKIP (not rewritten - {why}, which exiftool reads as page 0's) | {name}")
+        tail = tw.folded_reason_tail(why, ", which exiftool reads as page 0's")
+        return res(f"SKIP (not rewritten - {why}{tail}) | {name}")
 
     if opt["dry_run"]:
         # the SKIP the real run takes from the layout (audit round 53); a file tiffraw cannot read

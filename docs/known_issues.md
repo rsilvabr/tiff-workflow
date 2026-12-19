@@ -125,7 +125,7 @@ Interoperability directory of every page and of a SubIFD under page 0's names: t
 On a TIFF with an EXIF (or GPS) directory on a later page, or inside a SubIFD, the copy's page 0 got the date (or GPS
 position) of page 1 or of the SubIFD, and the later page or the SubIFD lost its own. The comparison with the original
 did not see the swap (its reading keeps one value per tag); the line said only `WARN (ZIP ok) [private tags lost: 34665]`
-(34853 for GPS, 330 for a SubIFD). Modes 0/9 and the copy modes 1-7 wrote such copies; mode 8 and the in-place modes 2
+(34853 for GPS, 40965 for an Interoperability directory, 330 for a SubIFD). Modes 0/9 and the copy modes 1-7 wrote such copies; mode 8 and the in-place modes 2
 and 5 refused the file (`SKIP (private tags ... would be lost)`).
 
 **Which versions:** every version up to 3.4.0. Since 3.4.1-dev1 such a file is left alone in every mode: `SKIP (not
@@ -136,7 +136,7 @@ among real photos (none of 160 test TIFFs has this shape).
 sits next to it. The logs name them (PowerShell, in the folder the backend or the wizard ran from):
 
 ```
-Select-String -Path "Logs\compress_tiff_zip\*.log" -Pattern "private tags lost: [^\]]*\b(34665|34853|330)\b" -Encoding UTF8 | Format-List Filename, Line
+Select-String -Path "Logs\compress_tiff_zip\*.log" -Pattern "private tags lost: [^\]]*\b(34665|34853|40965|330)\b" -Encoding UTF8 | Format-List Filename, Line
 ```
 
 (Tested on the log of 3.4.0's mode 0 over such files. A `330` line is also a SubIFD without EXIF, which only lost the

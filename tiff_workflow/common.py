@@ -3058,6 +3058,15 @@ def folded_directory(path):
     return ""
 
 
+def folded_reason_tail(why, tail):
+    """The end of a rule-A SKIP line after `why` (folded_directory's answer): `tail` when a directory
+    was found; for a SubIFD that cannot be read, why the file is left alone instead (round 62 check,
+    minor 2: "...cannot be read, which exiftool reads as page 0's" said something untrue)."""
+    if why.endswith("cannot be read"):
+        return ": nothing proves it holds no EXIF"
+    return tail
+
+
 class WrittenWrong(str):
     """A reason of written_wrong: what ImageMagick writes of this page is not the page. Mostly no
     compare that reads through ImageMagick can see it -- it reads both files the same way.
