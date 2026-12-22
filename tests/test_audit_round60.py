@@ -362,15 +362,14 @@ def replace_calls(path):
 
 
 def test_os_replace_is_where_agents_md_says():
-    """AGENTS.md: move_file_replacing in the backends, three renames of the padded landing, one in
-    tools/move_old_backups.py. A new one is a decision, written there first."""
+    """AGENTS.md: move_file_replacing in the backends, three renames of the padded landing (and, until
+    round 63, one in tools/move_old_backups.py). A new one is a decision, written there first."""
     found = {}
     for path in [*sorted((ROOT / "tiff_workflow").glob("*.py")), *sorted((ROOT / "tools").glob("*.py")),
                  ROOT / "convert_tiff.py"]:
         for fn, n in replace_calls(path).items():
             found[f"{path.name}:{fn}"] = found.get(f"{path.name}:{fn}", 0) + n
-    assert found == {"common.py:move_file_replacing": 1, "wizard.py:_land_padded_conversion": 3,
-                     "move_old_backups.py:main": 1}, found
+    assert found == {"common.py:move_file_replacing": 1, "wizard.py:_land_padded_conversion": 3}, found
     text = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
     assert "the only place `os.replace` appears" not in text
-    assert "`os.replace` appears in four more places" in text
+    assert "`os.replace` appears in three more places" in text

@@ -203,12 +203,12 @@ starts it.
   round 43 (`land_copy`, `PairResult.dst_seen`); a destination `tw.presence` cannot read is
   `ERROR (tw.UNREADABLE_DESTINATION)` in both backends, also with `--overwrite`.
   The rename that replaces is `move_file_replacing` (`os.replace`, MoveFileEx REPLACE_EXISTING),
-  the backends' only one. `os.replace` appears in four more places, each a rename of a file the
+  the backends' only one. `os.replace` appears in three more places, each a rename of a file the
   same code wrote or proved, onto a name it chose and saw (round 60, the whole-series review's m6):
   the padded landing (`_land_padded_conversion`: the converted file brought from the temp folder
   the user named to its temp sibling; that sibling over the photo, after `_photo_changed`; the photo
-  to its `OLD_PADDED\` name, seen free, where no hard link can be made) and `tools/move_old_backups.py`
-  (its `.copying` file, compared by SHA-256, onto a destination it saw empty). Add no other;
+  to its `OLD_PADDED\` name, seen free, where no hard link can be made). `tools/move_old_backups.py` lands
+  its `.copying` file with `tw.move_file_to_empty` (round 63: a destination it may not look at is no empty one). Add no other;
   `shutil.move` appears nowhere (round 28: a delete followed by a rename left a photo's place empty).
   The rename refuses a READ-ONLY destination: the attribute is cleared for the swap and
   restored when the swap fails; a hard link shares the attribute with the original

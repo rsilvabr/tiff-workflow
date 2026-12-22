@@ -125,3 +125,103 @@ def test_r2_a_sound_later_page_is_compressed_as_before(tmp_path, comp0):
     rc, out = run(COMPRESS, ["--mode", 8, "--input-dir", folder, "--no-safe-mode"], tmp_path)
     assert rc == 0 and "| a.tif" in out and "OK (" in out, out
     assert tiffraw.check_deflate(str(folder / "a.tif")).verified == [0, 1]
+
+
+# --- R3: tools/move_old_backups.py ------------------------------------------------------------------------
+
+sys.path.insert(0, str(Path(INSTALL or ROOT) / "tools"))
+import move_old_backups as mop  # noqa: E402
+
+
+class Library:
+    """One backup in OLD_TIFFs whose photo is in its place, and its place on the backup drive."""
+
+    def __init__(self, tmp_path):
+        self.root = tmp_path / "G"
+        cam = self.root / "2025" / FOLDER
+        (cam / "OLD_TIFFs").mkdir(parents=True)
+        self.backup = cam / "OLD_TIFFs" / "a [1].tif"
+        self.backup.write_bytes(b"the original")
+        (cam / "a [1].tif").write_bytes(b"the zip")
+        self.dest = tmp_path / "H"
+        self.there = self.dest / self.backup.relative_to(self.root)
+
+    def put(self, data):
+        self.there.parent.mkdir(parents=True, exist_ok=True)
+        self.there.write_bytes(data)
+        return self.there
+
+    def move(self, capsys, *more):
+        rc = mop.main(["--source", str(self.root), "--roots", "2024;2025", "--folder", "OLD_TIFFs",
+                       "--dest", str(self.dest), *(more or ("--go",))])
+        return rc, capsys.readouterr().out
+
+
+@pytest.mark.skipif(os.name != "nt", reason="NTFS rights")
+def test_r3_a_place_that_cannot_be_looked_at_is_not_empty(tmp_path, capsys):
+    """v3.4.0: `moved`, exit 0, ANOTHER photo on the backup replaced and the source deleted."""
+    from backends import allow_read, deny_read
+    lib = Library(tmp_path)
+    there = lib.put(b"another photo")
+    deny_read(there)
+    try:
+        assert not os.path.exists(there)
+        rc, out = lib.move(capsys)
+    finally:
+        allow_read(there)
+    assert rc == 1 and "FAILED: the place on the backup cannot be looked at -- source kept" in out, out
+    assert there.read_bytes() == b"another photo" and lib.backup.read_bytes() == b"the original"
+    assert [p.name for p in there.parent.iterdir()] == ["a [1].tif"]
+
+
+def test_r3_a_file_that_appears_during_the_copy_is_not_replaced(tmp_path, capsys, monkeypatch):
+    lib = Library(tmp_path)
+    real = mop._sha256
+
+    def saved_meanwhile(path):
+        if str(path).endswith(".copying"):
+            lib.put(b"another photo")
+        return real(path)
+    monkeypatch.setattr(mop, "_sha256", saved_meanwhile)
+    rc, out = lib.move(capsys)
+    assert rc == 1 and "FAILED: " in out and "source kept" in out, out
+    assert lib.there.read_bytes() == b"another photo" and lib.backup.exists()
+    assert [p.name for p in lib.there.parent.iterdir()] == ["a [1].tif"], "the .copying file went"
+
+
+@pytest.mark.parametrize("state", ["nothing there", "a leftover .copying", "identical", "different", "read-only backup",
+                                   "a folder of that name"])
+def test_r3_the_neighbours(tmp_path, capsys, state):
+    lib = Library(tmp_path)
+    if state == "a leftover .copying":
+        lib.put(b"x")
+        lib.there.replace(str(lib.there) + ".copying")
+    elif state in ("identical", "different"):
+        lib.put(b"the original" if state == "identical" else b"another photo")
+    elif state == "read-only backup":
+        os.chmod(lib.backup, 0o444)
+    elif state == "a folder of that name":
+        lib.there.mkdir(parents=True)
+    before = tree(tmp_path)
+    rc, out = lib.move(capsys, "--dest", str(lib.dest))
+    assert rc == 0 and "Dry run" in out and tree(tmp_path) == before
+    rc, out = lib.move(capsys)
+    if state in ("different", "a folder of that name"):
+        assert rc == 1 and lib.backup.read_bytes() == b"the original", out
+        assert ("SKIPPED: a DIFFERENT file" in out) == (state == "different"), out
+        return
+    assert rc == 0 and not lib.backup.exists() and lib.there.read_bytes() == b"the original", out
+    assert [p.name for p in lib.there.parent.iterdir()] == ["a [1].tif"]
+    assert tw.is_read_only(lib.there) is (state == "read-only backup")
+    os.chmod(lib.there, 0o666)
+
+
+def test_r3_a_source_that_is_not_there_is_an_error(tmp_path, capsys):
+    """v3.4.0: "Found 0 file(s)", exit 0, for a drive that is not connected. A year without a folder is
+    passed over, as before (every other test here names one)."""
+    for source in (tmp_path / "gone 伊豆沼", tmp_path / "a file"):
+        (tmp_path / "a file").write_bytes(b"x")
+        for go in ([], ["--go"]):
+            rc = mop.main(["--source", str(source), "--folder", "OLD_TIFFs", "--dest", str(tmp_path / "H"), *go])
+            out = capsys.readouterr().out
+            assert rc == 1 and f"ERROR: --source {source} is not a folder that is there" in out, out

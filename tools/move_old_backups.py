@@ -9,10 +9,13 @@ The two backup folders this toolkit writes: OLD_PADDED (originals of the padded 
 
 G:\\2019\\Shoot\\NORITSU\\OLD_PADDED\\a.tif -> H:\\OLD_PADDED_BKP\\2019\\Shoot\\NORITSU\\OLD_PADDED\\a.tif
 (--dest defaults to DEFAULT_DESTS[--folder]). Called move_old_padded.py until round 25.
+The defaults of --source, --roots and --dest are the drives of ONE computer: give your own.
 
 A source is deleted only after its copy on the backup drive reads back byte-identical.
 An existing destination with different content is never overwritten: the file is skipped
-and reported. Long paths, Japanese names and brackets are handled (\\\\?\\ paths).
+and reported; one that cannot be looked at (its rights, a drive that dropped) is FAILED, and
+the source stays (audit round 63). A --source that is not there is an error, exit 1; a folder
+of --roots that is not there is passed over. Long paths, Japanese names and brackets are handled (\\\\?\\ paths).
 
 Audit round 41: a --dest that is the source, is inside it or contains it (read through
 junctions and `subst` letters) is refused with exit 2 before anything is touched, and before
@@ -267,6 +270,10 @@ def main(argv=None) -> int:
         print(f"ERROR: --dest {dest} {overlap} --source {source}: {_OVERLAP_WHY[overlap]}. "
               f"Give a folder on the backup drive.")
         return 2
+    if tw.presence(str(source)) != "other":
+        # "Found 0 file(s)", exit 0, was said of a drive that is not connected (audit round 63)
+        print(f"ERROR: --source {source} is not a folder that is there")
+        return 1
     roots = []
     for r in (x for x in a.roots.split(";") if x):
         if "-" in r and all(part.isdigit() for part in r.split("-", 1)):
@@ -340,7 +347,13 @@ def main(argv=None) -> int:
                 status = f"KEPT (its {what} sibling {sibling} is still here)"
             else:
                 os.makedirs(_long(dst.parent), exist_ok=True)
-                if os.path.exists(_long(dst)):
+                # os.path.exists said False of a photo whose attributes may not be read, and the copy
+                # replaced it (audit round 63, R3): "cannot be read" is not "nothing there"
+                there = tw.presence(_long(dst))
+                if there == "unknown":
+                    failed += 1
+                    status = "FAILED: the place on the backup cannot be looked at -- source kept"
+                elif there != "absent":
                     if _same_file(src, dst):
                         skipped += 1
                         status = "SKIPPED: the destination IS this file -- source kept"
@@ -365,7 +378,11 @@ def main(argv=None) -> int:
                         failed += 1
                         status = "FAILED: the copy did not verify -- source kept"
                     else:
-                        os.replace(_long(tmp), _long(dst))
+                        try:
+                            tw.move_file_to_empty(_long(tmp), _long(dst))   # never replaces
+                        except OSError:
+                            os.remove(_long(tmp))
+                            raise
                         if tw.is_read_only(_long(src)):
                             tw.set_read_only(_long(dst))    # the backup as it was
                         if _same_file(src, dst):
