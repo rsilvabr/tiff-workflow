@@ -15,7 +15,7 @@ the [GitHub Releases page](https://github.com/rsilvabr/tiff-workflow/releases).
 Development version, not published (tag only). Audit round 63, second half: how copy-exif lands, and the XMP and IPTC of the JPEG.
 
 - **`copy-exif` never lets ExifTool write to the photo.** It writes a new file beside it; that file is compared with the photo and the JPEG (the stored picture of every page and every
-  tag that is not copied, byte for byte), and takes the photo's place in one step. A TIFF edited meanwhile stays as it is, and one that was deleted leaves the finished copy. About 0.3 s more per photo
+  tag that is not copied, byte for byte), and takes the photo's place in one step. A TIFF edited meanwhile stays as it is, and one that was deleted leaves the finished copy. About 0.2 s more per photo of 50 MB
 - A TIFF that is open in another program (an image viewer too) is an `ERROR` after 1.5 seconds and stays as it was; on a network share that could empty the photo's name. `--output-dir` works for
   read-only TIFFs. A TIFF with SubIFDs is an `ERROR`, nothing written
 - **From an edited JPEG only captions, keywords, rating, place and rights come** (XMP and IPTC), each only where the TIFF has none; keywords are joined. Develop and crop settings stay out. Copyright, Artist and
