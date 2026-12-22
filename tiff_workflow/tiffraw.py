@@ -1,7 +1,7 @@
 """tiffraw -- a TIFF reader of the standard library only: the directories and the bytes of
 their tags, the Deflate check of every strip, the samples of a 16-bit page (is it 8-bit data
 stretched to 16?, audit round 55b), and one way to ADD tags to a TIFF this run wrote (audit
-round 36).
+round 36). And the EXIF block of a TIFF, a JPEG or a RAF, tag by tag (exif_directories, round 63).
 
 Why it exists: the gates of the backends used to judge a rewritten TIFF through the same
 tools that wrote it. ImageMagick and exiftool both drop what they do not know (a scanner's
@@ -11,7 +11,7 @@ audit). This module reads the file itself: it is the independent witness the com
 (common.tiff_metadata_diff) and the copy proof (check_deflate) rest on.
 
 It reads the main chain of IFDs, one per page, and never follows the EXIF/GPS/Interop
-pointers. Only subifd_tags looks inside SubIFDs (tag 330), and only to say which tags they
+pointers -- only exif_directories does, page 0's. Only subifd_tags looks inside SubIFDs (tag 330), and only to say which tags they
 have (audit round 62: exiftool reads a SubIFD's EXIF as page 0's). Anything it does not
 understand raises TiffRawError -- a caller that authorises replacing or deleting a file
 treats that as a failure (fail CLOSED).
@@ -20,6 +20,7 @@ tifffile reads the same files in the tests (tests/test_tiffraw.py); it is never 
 here: the backends run on the standard library, Python 3.9.
 """
 
+import io
 import operator
 import os
 import struct
@@ -378,6 +379,180 @@ def _entry_numbers(f, bo, big, code, typ, count, field, file_size, keep=_VALUES_
             raise TiffRawError(f"tag {code} points outside the file")
         field = _read_at(f, at, kept * TYPE_SIZES[typ], file_size)
     return list(struct.unpack(bo + _STRUCT_CODES[typ] * kept, field[:kept * TYPE_SIZES[typ]]))
+
+
+#: The directories of an EXIF block, by the names exiftool gives them, and the tags that point at
+#: them (exif_directories). Interoperability hangs below the EXIF directory; one below page 0 is read too.
+EXIF_POINTERS = {34665: "ExifIFD", 34853: "GPS", 40965: "InteropIFD"}
+#: Page tags of a TIFF whose values exif_directories does not load: whole blocks of other metadata,
+#: judged by others (XMP, IPTC, Photoshop, ICC profile, Photoshop's layers).
+_NOT_EXIF_VALUES = frozenset({700, 33723, 34377, 34675, 37724})
+#: More EXIF data than this in one JPEG is refused (an APP1 has 64 KB; exiftool joins several).
+_MAX_EXIF_BLOCK = 64 * 1024 * 1024
+
+
+class ExifEntry(NamedTuple):
+    type: int
+    count: int  # type: ignore[assignment]
+    value: Optional[bytes]  # the bytes as stored (the block's byte order); None: not read, `why` says
+    why: str = ""           # "" , "not loaded", or what is wrong with the entry
+
+
+class ExifDirectories(NamedTuple):
+    byteorder: str          # "<" or ">"
+    entries: dict           # {(directory, code): ExifEntry}, the first of two with one code
+    twice: frozenset        # the keys given twice with different contents
+
+
+#: No EXIF at all: a JPEG without an EXIF segment.
+NO_EXIF = ExifDirectories("<", {}, frozenset())
+
+
+def exif_directories(path):
+    """The EXIF of a TIFF (page 0 and the EXIF, GPS and Interoperability directories it points at), of a
+    JPEG, or of the JPEG inside a Fuji RAF, by the file's CONTENT, never by its name: ExifDirectories, whose
+    keys are ("IFD0" | "ExifIFD" | "GPS" | "InteropIFD", tag code) and whose values are the stored bytes
+    (audit round 63). What copy-exif decides with, and the witness of what exiftool then wrote: exiftool
+    tidies what it reads. NO_EXIF for a JPEG that has none; IFD1 and SubIFDs are not read (page 1 of a
+    TIFF is another picture, the JPEG's IFD1 its thumbnail).
+
+    An ENTRY that cannot be read (a type nobody knows, a value outside the block) is kept with value None
+    and `why`: exiftool skips such a tag and reads the rest. TiffRawError for a file that is neither, that
+    cannot be opened, that is cut inside its EXIF, whose directories lie outside it or loop, and for a JPEG
+    with two EXIF blocks: "cannot be read" is never "there is none"."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(0)
+            head = f.read(16)
+            if head[:4] in (b"II*\0", b"MM\0*", b"II+\0", b"MM\0+"):
+                return _exif_block(f, size)
+            start = 0
+            if head == b"FUJIFILMCCD-RAW ":
+                start, length = struct.unpack(">II", _read_at(f, 84, 8, size))
+                if not start or start + length > size:
+                    raise TiffRawError("the JPEG inside the RAF lies outside the file")
+                size = start + length
+            block = _jpeg_exif(f, start, size)
+        if block is None:
+            return NO_EXIF
+        with io.BytesIO(block) as f:
+            return _exif_block(f, len(block))
+    except OSError as e:
+        raise TiffRawError(f"cannot read {path}: {e}") from e
+    except struct.error as e:
+        raise TiffRawError(f"cannot parse {path}: {e}") from e
+
+
+def _jpeg_exif(f, start, end):
+    """The bytes of the EXIF block of the JPEG at `start`, from its II/MM on, or None without one."""
+    if _read_at(f, start, 2, end) != b"\xff\xd8":
+        raise TiffRawError("no JPEG and no TIFF")
+    at = start + 2
+    block, full = None, False       # full: the last EXIF segment had the most a segment holds
+    while True:
+        marker = _read_at(f, at, 2, end)
+        at += 2
+        while marker == b"\xff\xff":            # fill bytes
+            marker = b"\xff" + _read_at(f, at, 1, end)
+            at += 1
+        if marker[0] != 0xFF or marker[1] == 0:
+            raise TiffRawError(f"a JPEG marker is missing at {at - 2}")
+        code = marker[1]
+        if code in (0xDA, 0xD9):                # the picture starts, or the file ends
+            return None if block is None else bytes(block)
+        if code == 0x01 or 0xD0 <= code <= 0xD8:
+            continue
+        n = struct.unpack(">H", _read_at(f, at, 2, end))[0]
+        if n < 2 or at + n > end:
+            raise TiffRawError("the JPEG is cut inside a segment")
+        if code == 0xE1 and n >= 8 and _read_at(f, at + 2, 5, end) == b"Exif\0":
+            data = _read_at(f, at + 8, n - 8, end)
+            if block is None:
+                block = bytearray(data)
+            elif full and data[:4] not in (b"II*\0", b"MM\0*"):
+                block += data                   # exiftool's EXIF of more than one segment
+                if len(block) > _MAX_EXIF_BLOCK:
+                    raise TiffRawError("an EXIF block of more than 64 MB")
+            else:
+                raise TiffRawError("two EXIF blocks in one JPEG")
+            full = n >= 65533
+        at += n
+
+
+def _exif_block(f, size):
+    """exif_directories of an open TIFF or EXIF block of `size` bytes."""
+    head = _read_at(f, 0, 8, size)
+    bo = {b"II": "<", b"MM": ">"}.get(head[:2])
+    magic = struct.unpack(bo + "H", head[2:4])[0] if bo else 0
+    if magic not in (42, 43):
+        raise TiffRawError("the EXIF block has no II/MM header")
+    big = magic == 43
+    first = struct.unpack(bo + ("Q" if big else "I"),
+                          _read_at(f, 8, 8, size) if big else head[4:8])[0]
+    entries: dict = {}
+    twice = set()
+    seen = set()
+    todo = [("IFD0", first)]
+    while todo:
+        name, offset = todo.pop(0)
+        if not offset or offset in seen:
+            raise TiffRawError(f"the {name} directory is not where it should be")
+        seen.add(offset)
+        try:
+            found = _exif_entries(f, bo, big, offset, size, name)
+        except TiffRawError as e:
+            if name != "InteropIFD":
+                raise
+            # one real JPEG has it outside its block: nothing of it is ever copied, so the rest counts
+            key = ("ExifIFD" if ("ExifIFD", 40965) in entries else "IFD0", 40965)
+            entries[key] = entries[key]._replace(value=None, why=str(e))
+            continue
+        for code, entry in found:
+            key = (name, code)
+            if key in entries:
+                if entries[key] != entry:
+                    twice.add(key)
+                continue
+            entries[key] = entry
+            target = EXIF_POINTERS.get(code)
+            if target is None or name in ("GPS", "InteropIFD"):
+                continue
+            if any(t == target for t, _ in todo) or any(k[0] == target for k in entries):
+                raise TiffRawError(f"two {target} directories")
+            if entry.value is None or entry.type not in _SUBIFD_TYPES or entry.count != 1:
+                raise TiffRawError(f"the pointer to the {target} directory cannot be read")
+            todo.append((target, struct.unpack(bo + _STRUCT_CODES[entry.type], entry.value)[0]))
+    return ExifDirectories(bo, entries, frozenset(twice))
+
+
+def _exif_entries(f, bo, big, offset, size, name):
+    """[(code, ExifEntry)] of the directory at `offset`, in its order. An empty directory is one: cameras
+    write a GPS directory without entries."""
+    n = struct.unpack(bo + ("Q" if big else "H"), _read_at(f, offset, 8 if big else 2, size))[0]
+    if n > 4096:
+        raise TiffRawError(f"the {name} directory has {n} entries")
+    one, head = (20, 8) if big else (12, 2)
+    out = []
+    for code, typ, count, field in struct.iter_unpack(
+            bo + ("HHQ8s" if big else "HHI4s"), _read_at(f, offset + head, n * one, size)):
+        # 129 is Exif 3's UTF-8 text: bytes
+        unit = 1 if typ == 129 else TYPE_SIZES.get(typ)
+        value, why = None, ""
+        at = struct.unpack(bo + ("Q" if big else "I"), field)[0]
+        if unit is None:
+            why = f"an unknown type {typ}"
+        elif count * unit > len(field) and at + count * unit > size:
+            why = "its value lies outside the file"
+        elif (name == "IFD0" and code in _NOT_EXIF_VALUES) or count * unit > MAX_LOADED_VALUE:
+            why = "not loaded"
+        elif count * unit <= len(field):
+            value = field[:count * unit]
+        else:
+            value = _read_at(f, at, count * unit, size)
+        out.append((code, ExifEntry(typ, count, value, why)))
+    return out
 
 
 def _swapped(data, typ):
