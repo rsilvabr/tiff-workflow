@@ -879,6 +879,18 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
         if dst_seen:
             dst_seen_as = tw.file_identity(final_dst)
 
+    # A Deflate strip that does not inflate, on any page (page 0 is not Deflate here: such a TIFF is
+    # already compressed): the ZIP would hold wrong pixels under a valid checksum, and no copy is kept
+    # (audit round 63, R2). As in compress: what tiffraw cannot read is no verdict.
+    try:
+        tw.tiffraw.check_deflate(tiff_target)
+    except tw.tiffraw.TiffDamaged as e:
+        drop_copy()
+        what = "original untouched" if tiff_copied or exif.nothing else "EXIF copied, not compressed"
+        return PairResult(f"ERROR (source damaged: {e} - {what}) | {name}")
+    except (tw.tiffraw.TiffRawError, OSError):
+        pass
+
     # The staged file is registered for the move ONLY after every gate has passed: a staged
     # ZIP whose metadata restore failed was once moved ON TOP of the EXIF-bearing original.
     zipped = _zip_staged(run, name, tiff_target, facts, write_dst, timeout, load_factor, drop_copy, own,
