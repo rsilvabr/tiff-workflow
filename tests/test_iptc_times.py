@@ -121,15 +121,19 @@ def test_compress_keeps_the_iptc_times_as_they_were(tmp_path, lane, mode):
 def test_copy_exif_leaves_the_tiffs_own_iptc_times_alone(tmp_path):
     """copy-exif copies the TIFF's own IPTC onto itself (the charset, audit round 28) before the
     camera's tags: that self-copy rewrote its IPTC times with the computer's zone. A JPEG without
-    IPTC (a camera's) leaves them as they were."""
+    IPTC (a camera's) leaves them as they were, and so does one that brings some (round 63b: only then the self-copy)."""
     tiff = scan(tmp_path / FOLDER, "DSCF0001 50%.tif", b"150212", tmp_path / "b")
     jpeg = tmp_path / "cam.jpg"
     tw.magick_run(["-size", "32x32", "xc:gray", str(jpeg)])
     tw.exiftool(["-overwrite_original", "-EXIF:Make=FUJIFILM", str(jpeg)])
 
-    tw.exiftool(["-q", "-overwrite_original"] + cx._jpeg_copy_args("JPEG", str(jpeg), "", str(tiff)))
-
-    assert iptc(tiff) == ZONELESS
+    tw.exiftool(["-overwrite_original", "-IPTC:City=Izu", str(jpeg)])
+    blocks = tw.block_copy_args(tw.BlockCopy(copy=("IPTC:City",)), str(jpeg), True)
+    assert "-IPTC:All#" in blocks
+    for more in ([], blocks):
+        tw.exiftool(["-q", "-overwrite_original"] + cx._jpeg_copy_args("JPEG", str(jpeg), "", str(tiff), blocks=more))
+        assert iptc(tiff) == ZONELESS
+    assert exif_stdin(tiff, "-s3", "-IPTC:City") == "Izu"
     assert exif_stdin(tiff, "-s3", "-EXIF:Make") == "FUJIFILM", "the camera's tags are copied"
 
 

@@ -701,8 +701,9 @@ from tiff_workflow import common as tw
 from tiff_workflow import copy_exif_to_tiff as cx
 real = tw.exiftool
 def exiftool(args, *a, **k):
-    if "-overwrite_original" in [str(x) for x in args]:
-        os._exit(9)          # killed while the EXIF is written into the copy
+    if "-o" in [str(x) for x in args] and "-EXIF:All#" in args:
+        real(args, *a, **k)
+        os._exit(9)          # killed once the TIFF with its EXIF is written, before it has its name
     return real(args, *a, **k)
 tw.exiftool = exiftool
 sys.exit(cx.main(sys.argv[2:]))

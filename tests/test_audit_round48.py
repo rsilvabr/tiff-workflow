@@ -407,18 +407,14 @@ def test_copy_exif_leaves_the_photoshop_blocks_iptc_alone(tmp_path, zip_):
 
 @need_tools
 def test_copy_exif_still_relabels_an_iptc_tag_of_its_own(tmp_path):
-    """A guard (round 28): a TIFF with its own IPTC tag still gets the self-copy -- the argument
-    list as before."""
+    """A guard (round 28): a TIFF with its own IPTC tag still gets the self-copy when something of the JPEG's
+    comes (since round 63b by tw.block_copy_args; page 0's tags say whether it has one)."""
     folder = tmp_path / ROUTES["pct"]
     own = ds(2, 120, b"Latin caption")
     tiff = make_tif(folder, tags0=[(33723, 7, len(own), own, True)])
-    from tiff_workflow import copy_exif_to_tiff as cx
-    assert cx._tiff_has_iptc_tag(str(tiff)) is True
-    assert cx._tiff_has_iptc_tag(str(make_tif(folder, "irb (1).tif", tags0=[IRB_TAG]))) is False
-    bad = folder / "not a tiff (1).tif"
-    bad.write_bytes(b"JUNK" * 10)
-    assert cx._tiff_has_iptc_tag(str(bad)) is None
-    assert cx._jpeg_copy_args("JPEG", "j.jpg", "", "t.tif", self_copy=True)[:3] == [
-        "-tagsfromfile", "@", "-IPTC:All"]
-    assert cx._jpeg_copy_args("JPEG", "j.jpg", "", "t.tif", self_copy=False)[:2] == [
+    has = lambda f: ("IFD0", 33723) in tiffraw.exif_directories(f).entries       # noqa: E731
+    assert has(tiff) and not has(make_tif(folder, "irb (1).tif", tags0=[IRB_TAG]))
+    plan = tw.BlockCopy(copy=("IPTC:City",))
+    assert tw.block_copy_args(plan, "j.jpg", True)[:3] == ["-tagsfromfile", "@", "-IPTC:All#"]
+    assert tw.block_copy_args(plan, "j.jpg", False)[:2] == [
         "-tagsfromfile", "j.jpg"]

@@ -315,7 +315,8 @@ def test_copy_exif_leaves_a_folded_directory_alone(tmp_path, monkeypatch, capsys
     """v3.4.0-dev29 wrote the camera's EXIF (S05: its GPS) into page 1's or the SubIFD's directory too, in place,
     `OK`; with --compress-zip it wrote it and then said ERROR, exit 1; S01 was MULTI. Now the rule-A SKIP
     before anything is written (and before Safe Mode, so the dry run says the same): the TIFF as it was,
-    nothing in --output-dir, exit 0. S22 (a SubIFD without EXIF) still gets its EXIF (control)."""
+    nothing in --output-dir, exit 0. S22 (a SubIFD without EXIF) got its EXIF until round 63b: its gate does not look into a
+    SubIFD, so it is an ERROR now, nothing written. A plain TIFF beside them gets it (control)."""
     root = tmp_path / HOSTILE
     root.mkdir()
     files = {}
@@ -324,22 +325,20 @@ def test_copy_exif_leaves_a_folded_directory_alone(tmp_path, monkeypatch, capsys
         camera_jpeg(files[shape].with_suffix(".jpg"), tmp_path / "plain",
                     *(GPS_JPEG if shape.startswith("S05") else ()))
     before = {k: md5(f) for k, f in files.items()}
+    plain = tiffdirs.build(root / "plain [1] 50%off.tif", [dict(ifd=[(305, "A", "Hyper Utility")])])
+    camera_jpeg(plain.with_suffix(".jpg"), tmp_path / "plain")
     out_dir = tmp_path / "out 夏 [1]"
     rc, out = copy_exif(root, monkeypatch, capsys, *[a.format(out=out_dir) for a in EXIF_HOW[how]])
     for shape in EXIF_RULE_A:
         f = files[shape]
         assert exif_skip(FOLDED.get(shape) or FOLDED["S02_exif_p0_and_p1reduced"], f.name) in out, (shape, out)
         assert md5(f) == before[shape], shape
-    assert not out_dir.exists() or [p.name for p in out_dir.iterdir()] == [hostile_name("S22")], out
     s22 = files["S22_subifd_without_exif"]
-    if "--dry-run" in how:
-        assert "DRY (EXIF" in out and f"| {s22.name}" in out, out
-    elif how == "--compress-zip":
-        assert rc == 1 and "ERROR" in out and f"| {s22.name}" in out, out   # decision 46: the 330, as v3.4.0-dev29
-        return
-    else:
-        assert f"OK | {s22.name}" in out, out
-    assert rc == 0, out
+    assert f"ERROR (page 0 holds SubIFDs: not checked, so nothing is written) | {s22.name}" in out and rc == 1, out
+    assert md5(s22) == before["S22_subifd_without_exif"]
+    assert not out_dir.exists() or [p.name for p in out_dir.iterdir()] == [plain.name], out
+    head = {"plain": "OK", "--output-dir": "OK", "--compress-zip": "OK+ZIP"}.get(how, "DRY (EXIF")
+    assert head in next(ln for ln in out.splitlines() if f"| {plain.name}" in ln), out
 
 
 @need_tools
@@ -551,12 +550,16 @@ def test_copy_exif_compress_zip_keeps_the_tiffs_own_iptc(tmp_path, monkeypatch, 
 def test_a_jpeg_that_brings_iptc_still_relabels_the_tiffs_own(tmp_path, monkeypatch, capsys):
     """Round 28's reason for the self-copy, unchanged: a TIFF with a Latin caption (no charset) and a JPEG
     with a UTF-8 keyword -- the caption is relabelled, the keyword arrives (test_round28_backends.py and
-    test_audit_round48.py pin it too). The residual the docs name: a value over the IIM limit is still cut."""
+    test_audit_round48.py pin it too). A value over the IIM limit was still cut; since round 63b nothing is written."""
     root = tmp_path / HOSTILE
     root.mkdir()
     latin = tiffdirs.ds(2, 120, "S\xe3o Paulo".encode("latin-1"))
     f = tiffdirs.build(root / "a [1] 50%off.tif", [dict(iptc=latin + tiffdirs.ds(2, 90, "C" * 40))])
     camera_jpeg(f.with_suffix(".jpg"), tmp_path / "plain", "-IPTC:CodedCharacterSet=UTF8", "-IPTC:Keywords=伊豆沼")
+    was = f.read_bytes()
+    rc, out = copy_exif(root, monkeypatch, capsys)
+    assert rc == 1 and "ERROR (exiftool changed what is the TIFF's own: IPTC:City" in out and f.read_bytes() == was, out
+    tiffdirs.build(f, [dict(iptc=latin + tiffdirs.ds(2, 90, "C" * 32))])
     rc, out = copy_exif(root, monkeypatch, capsys)
     assert rc == 0 and f"OK | {f.name}" in out, out
     got = {(r, d): v for r, d, v in datasets(f)}
@@ -564,19 +567,19 @@ def test_a_jpeg_that_brings_iptc_still_relabels_the_tiffs_own(tmp_path, monkeypa
     assert got[(2, 120)] == "S\xe3o Paulo".encode("utf-8")                    # relabelled, not mislabelled
     words = [v for r, d, v in datasets(f) if (r, d) == (2, 25)]
     assert "伊豆沼".encode("utf-8") in words
-    assert got[(2, 90)] == b"C" * 32                                         # the residual: cut (40 -> 32)
+    assert got[(2, 90)] == b"C" * 32
 
 
 def spy_self_copy(monkeypatch):
-    """Record the `self_copy` copy-exif passes to _jpeg_copy_args."""
-    from tiff_workflow import copy_exif_to_tiff as cx
+    """Record whether copy-exif copies the TIFF's own IPTC onto itself (tw.block_copy_args)."""
     seen = []
-    real = cx._jpeg_copy_args
+    real = tw.block_copy_args
 
     def spy(*a, **k):
-        seen.append(k.get("self_copy", True))
-        return real(*a, **k)
-    monkeypatch.setattr(cx, "_jpeg_copy_args", spy)
+        args = real(*a, **k)
+        seen.append("-IPTC:All#" in args)
+        return args
+    monkeypatch.setattr(tw, "block_copy_args", spy)
     return seen
 
 
@@ -593,63 +596,54 @@ def count_exiftool(monkeypatch):
 
 
 def iptc_reads(calls):
-    return [c for c in calls if c[:4] == ["-s", "-s", "-s", "-IPTC:All"]]
+    return [c for c in calls if "-IPTC:all" in c and "-j" in c]
 
 
 @need_tools
-@pytest.mark.parametrize("jpeg", ["camera", "charset only", "keyword", "read fails"])
+@pytest.mark.parametrize("jpeg", ["camera", "charset only", "keyword"])
 def test_the_self_copy_runs_only_when_the_jpeg_brings_iptc(tmp_path, monkeypatch, capsys, jpeg):
-    """A JPEG with IPTC -- CodedCharacterSet alone counts -- gets the self-copy; a camera JPEG does not; a JPEG
-    exiftool cannot read gets it, as every earlier version did. The JPEG's name has a '%' (the file operand
-    expands none)."""
+    """A JPEG with an IPTC field gets the self-copy; a camera JPEG and (since round 63b) one with nothing but a
+    character set do not. A JPEG that cannot be read brings none (test_audit_round63_blocks.py). The JPEG's name has a
+    '%' (the file operand expands none)."""
     extra = {"camera": (), "charset only": ("-IPTC:CodedCharacterSet=UTF8",),
-             "keyword": ("-IPTC:Keywords=伊豆沼",), "read fails": ()}[jpeg]
+             "keyword": ("-IPTC:Keywords=伊豆沼",)}[jpeg]
     root, files = iptc_folder(tmp_path, ["S16_iptc_over_limit"], extra)
     f = files["S16_iptc_over_limit"]
+    was = blocks(f)
     jpg = f.with_suffix(".jpg")
     assert "%" in jpg.name
     seen = spy_self_copy(monkeypatch)
     calls = count_exiftool(monkeypatch)
-    if jpeg == "read fails":
-        real = tw.exiftool
-
-        def failing(args, *a, **k):
-            if args[:4] == ["-s", "-s", "-s", "-IPTC:All"]:
-                raise tw.ToolError("fake failure", "boom", 1)
-            return real(args, *a, **k)
-        monkeypatch.setattr(tw, "exiftool", failing)
     rc, out = copy_exif(root, monkeypatch, capsys)
-    assert rc == 0 and f"OK | {f.name}" in out, out
-    assert seen == [jpeg != "camera"], (jpeg, out)
-    if jpeg != "read fails":
-        assert [c[-1] for c in iptc_reads(calls)] == [str(jpg)]               # the JPEG itself, once
+    assert seen == [jpeg == "keyword"], (jpeg, out)
+    if jpeg == "keyword":           # its long values would be cut: refused (round 63b)
+        assert rc == 1 and "ERROR (exiftool changed what is the TIFF's own: IPTC:" in out, out
+    else:
+        assert rc == 0 and f"OK | {f.name}" in out, out
+    assert blocks(f) == was
+    # the JPEG itself, once, and only when it has such a block at all; the TIFF once (here its XMP and IPTC dates are
+    # looked up, for the EXIF date changes); the written file when something came
+    read = [Path(c[-1]).name for c in iptc_reads(calls)]
+    assert read[:2] == {"camera": [f.name]}.get(jpeg, [jpg.name, f.name]) and len(read) == {
+        "camera": 1, "charset only": 2, "keyword": 3}[jpeg], read
 
 
 @need_tools
 def test_a_tiff_without_an_iptc_tag_costs_no_exiftool_call(tmp_path, monkeypatch, capsys):
-    """The Hyper Utility case: a TIFF without a 33723 makes no JPEG read (the `and` stops first) -- the same
-    exiftool calls as v3.4.0-dev29, and no self-copy, as before. A JPEG that brings IPTC changes nothing there."""
+    """The Hyper Utility case with a camera's JPEG: the container of a '%' name and the write, nothing else. With a JPEG
+    that brings IPTC two readings more, the JPEG's and the written file's (round 63b), and no self-copy."""
     root = tmp_path / HOSTILE
     root.mkdir()
     f = tiffdirs.build(root / "_DSF4796 [1] 50%.tif", [dict(ifd=[(305, "A", "Hyper Utility")])])
-    camera_jpeg(f.with_suffix(".jpg"), tmp_path / "plain", "-IPTC:Keywords=伊豆沼")
+    camera_jpeg(f.with_suffix(".jpg"), tmp_path / "plain")
     seen = spy_self_copy(monkeypatch)
     calls = count_exiftool(monkeypatch)
     rc, out = copy_exif(root, monkeypatch, capsys)
     assert rc == 0 and f"OK | {f.name}" in out, out
     assert iptc_reads(calls) == [] and seen == [False]
     assert len(calls) == 2, calls          # the container check of a '%' name and the write: as v3.4.0-dev29
-
-
-def test_brings_iptc(tmp_path, monkeypatch):
-    """_brings_iptc: any IPTC output counts; a ToolError is a yes (the self-copy, as before)."""
-    from tiff_workflow import copy_exif_to_tiff as cx
-    monkeypatch.setattr(tw, "exiftool", lambda args, **k: "")
-    assert cx._brings_iptc("a 50%off.jpg") is False
-    monkeypatch.setattr(tw, "exiftool", lambda args, **k: "\x1b%G\n")
-    assert cx._brings_iptc("a 50%off.jpg") is True
-
-    def fails(args, **k):
-        raise tw.ToolError("fake", "boom", 1)
-    monkeypatch.setattr(tw, "exiftool", fails)
-    assert cx._brings_iptc("a 50%off.jpg") is True
+    camera_jpeg(f.with_suffix(".jpg"), tmp_path / "plain", "-IPTC:Keywords=伊豆沼")
+    del calls[:], seen[:]
+    rc, out = copy_exif(root, monkeypatch, capsys)
+    assert rc == 0 and f"OK | {f.name}" in out, out
+    assert len(iptc_reads(calls)) == 2 and len(calls) == 4 and seen == [False], calls

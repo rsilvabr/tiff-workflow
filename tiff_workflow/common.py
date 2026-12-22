@@ -767,9 +767,12 @@ def long_path(path):
 
 
 def any_path(path):
-    """`path` for a file call of this process whatever its length and place: long_path, and a share's too
-    (`\\\\?\\UNC\\server\\share`). For the temp sibling of a photo, 26 characters longer than its name."""
+    """`path` for a file call of this process whatever its length and place: as it is while Windows takes it so, else
+    long_path, and a share's too (`\\\\?\\UNC\\server\\share`). For the temp sibling of a photo, 26 characters longer
+    than its name."""
     p = full_path(path)
+    if path_units(p) <= MAGICK_MAX_PATH:
+        return p
     if IS_WINDOWS and p.startswith("\\\\") and not p.startswith(("\\\\?\\", "\\\\.\\")):
         return "\\\\?\\UNC" + p[1:]
     return long_path(p)
@@ -3138,8 +3141,9 @@ _BLOCK_OWN = frozenset({"XMP-x:XMPToolkit", "XMP-rdf:About", "IPTC:CodedCharacte
 class BlockReading(NamedTuple):
     """The XMP, the IPTC of every block and the Photoshop resources of a file as exiftool reads them."""
     values: dict                # {"XMP-dc:Subject": value, "IPTC:City": ..., "IPTC2:City": ...}
-    xmp_trouble: str = ""       # why its XMP is not sound: exiftool read a part of it, or would not write it
+    xmp_trouble: str = ""       # why its XMP is not sound: exiftool read a part of it
     iptc_trouble: str = ""
+    twice: tuple = ()           # the XMP properties that stand in it twice: exiftool then writes nothing into it, exit 0
 
 
 NO_BLOCKS = BlockReading({})
@@ -3156,6 +3160,7 @@ def block_reading(path, packet=b""):
         raise ValueError(f"no answer for {path}")
     values: dict = {}
     trouble = {"XMP": "", "IPTC": ""}
+    twice = []
     for name, value in data[0].items():
         parts = [p for p in name.split(":") if not re.fullmatch(r"Copy\d+", p)]
         if parts[0] == "ExifTool" and str(value).startswith("IPTCDigest is not current"):
@@ -3169,11 +3174,11 @@ def block_reading(path, packet=b""):
             key = ":".join(parts[-2:])
             if key in values:
                 values[key] = _as_list(values[key]) + _as_list(value)
-                if key.startswith("XMP-"):      # exiftool then writes nothing into it, exit 0
-                    trouble["XMP"] = trouble["XMP"] or f"{key} stands in it twice"
+                if key.startswith("XMP-"):
+                    twice.append(key)
             else:
                 values[key] = value
-    return BlockReading(values, trouble["XMP"], trouble["IPTC"])
+    return BlockReading(values, trouble["XMP"], trouble["IPTC"], tuple(dict.fromkeys(twice)))
 
 
 class BlockCopy(NamedTuple):
@@ -3252,9 +3257,12 @@ def block_copy_plan(source, tiff, exif_says):
                 continue
         else:
             continue
-        if not _block_empty(key, value):
+        if key in source.twice:         # which of the two?
+            cannot.append(key)
+        elif not _block_empty(key, value):
             values.setdefault(key, value)
-    for block, its, own in (("XMP", source.xmp_trouble, tiff.xmp_trouble), ("IPTC", source.iptc_trouble, tiff.iptc_trouble)):
+    own_trouble = tiff.xmp_trouble or (f"{tiff.twice[0]} stands in it twice" if tiff.twice else "")
+    for block, its, own in (("XMP", source.xmp_trouble, own_trouble), ("IPTC", source.iptc_trouble, tiff.iptc_trouble)):
         there = [k for k in values if k.startswith(block)]
         if its or (own and there):
             warns.append(f"{block} not copied, the {'source' if its else 'TIFF'}'s is not sound: {its or own}")
@@ -3343,7 +3351,7 @@ def block_copy_diff(plan, before, after):
         elif key not in after.values or not same(key, value, after.values[key]):
             changed.append(key)
     added = [k for k in after.values if k not in before.values and k not in plan.wanted and k not in _BLOCK_OWN]
-    for block, was, now in (("XMP", before.xmp_trouble, after.xmp_trouble), ("IPTC", before.iptc_trouble, after.iptc_trouble)):
+    for block, was, now in (("XMP", before.xmp_trouble, after.xmp_trouble or ", ".join(set(after.twice) - set(before.twice))), ("IPTC", before.iptc_trouble, after.iptc_trouble)):
         if now and not was:
             changed.append(f"{block} ({now})")
     return missing, changed, added

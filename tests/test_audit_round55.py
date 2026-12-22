@@ -670,11 +670,11 @@ def test_the_page_that_is_asked_for_decides(tmp_path, monkeypatch, capsys, page,
 
 @windows_only
 @pytest.mark.parametrize("how,output_dir,why", [
-    ("read-only", False, "it is read-only"), ("read-only", True, "it is read-only"),
+    ("read-only", False, "it is read-only"), ("read-only", True, None),
     ("held", False, "it is open in another program")])
 def test_copy_exif_says_why_a_tiff_cannot_be_written(tmp_path, how, output_dir, why):
     """dev20: `ERROR (exiftool EXIF)` and nothing else; with --output-dir "it is not there any
-    more", of the copy it had just removed itself."""
+    more", of the copy it had just removed itself. Since round 63b a read-only one is only read there, and works."""
     files, folder = folder_of(tmp_path, {"p": [colour(RGB)]},
                               make_jpeg(tmp_path / "j.jpg", tmp_path / "plain"))
     f = files["p"]
@@ -690,6 +690,10 @@ def test_copy_exif_says_why_a_tiff_cannot_be_written(tmp_path, how, output_dir, 
         if handle:
             handle.close()
         os.chmod(f, stat.S_IREAD | stat.S_IWRITE)
+    if why is None:
+        assert rc == 0 and f"OK | {f.name}" in out and [p.name for p in out_dir.iterdir()] == [f.name], out
+        assert md5(f) == before
+        return
     assert rc == 1 and f"ERROR (exiftool EXIF) | {f.name} | {why}" in out, out
     assert md5(f) == before and sorted(p.suffix for p in folder.iterdir()) == [".jpg", ".tif"]
     assert not output_dir or list(out_dir.iterdir()) == []

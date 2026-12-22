@@ -257,7 +257,8 @@ def test_copy_exif_keeps_utf8_iptc_of_the_jpeg(tmp_path, lane, folder):
     script = "copy_exif_to_tiff.py"
     cam = tmp_path / folder / "S5pro"
     tif = color_rgb(cam / "_DSF4796 (2).tif")
-    exif(tif, "-q", "-overwrite_original", "-IPTC:Credit=São Paulo")
+    # (tifffile writes an ImageDescription of its own: with one the TIFF keeps its caption, round 63b)
+    exif(tif, "-q", "-overwrite_original", "-IPTC:Credit=São Paulo", "-IFD0:ImageDescription=")
     assert exif(tif, "-s3", "-IPTC:CodedCharacterSet") == ""      # Latin, as old software wrote it
     jpg = cam / "_DSF4796 (2).jpg"
     subprocess.run(["magick", "-size", "64x48", "gradient:", "-depth", "8", str(tmp_path / "j.jpg")],

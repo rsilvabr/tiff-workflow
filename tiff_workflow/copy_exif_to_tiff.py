@@ -672,7 +672,8 @@ def _with_blocks(p, exif, side, iptc, diff):
     return diff._replace(missing=diff.missing + missing, changed=diff.changed + changed, added=diff.added + added)
 
 
-NOT_REPLACED = "the photo could not be replaced - it is as it was"
+#: The words of every version for a photo that cannot take its EXIF: read-only, held open, ...
+NOT_REPLACED = "exiftool EXIF"
 CHANGED_MEANWHILE = "the TIFF changed while its EXIF was being written - left as it is"
 
 

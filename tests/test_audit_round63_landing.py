@@ -28,7 +28,7 @@ pytestmark = pytest.mark.skipif(shutil.which("exiftool") is None, reason="exifto
 windows = pytest.mark.skipif(os.name != "nt", reason="Windows' sharing modes")
 REPO = Path(__file__).resolve().parent.parent
 OLD_DATE = 1_741_500_000_123_456_700
-NOT_REPLACED = "ERROR (the photo could not be replaced - it is as it was) | _DSF1.tif | "
+NOT_REPLACED = "ERROR (exiftool EXIF) | _DSF1.tif | "
 CHANGED = "ERROR (the TIFF changed while its EXIF was being written - left as it is) | _DSF1.tif"
 
 

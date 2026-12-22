@@ -161,7 +161,7 @@ alone. `--dry-run` skips the cap entirely (nothing runs).
      the file itself and puts the date back is not seen: do not edit the TIFFs while a run works on them;
    - deleted or moved away meanwhile: `ERROR (the TIFF is gone - the copy with its EXIF was kept) | <name> | <path>`: that copy may be the only one;
    - **open in another program** (an image viewer too, also one that would allow deleting it): the run waits 1.5 seconds, then
-     `ERROR (the photo could not be replaced - it is as it was) | <name> | it is open in another program`. Close it and run again. `--dry-run` says it too.
+     `ERROR (exiftool EXIF) | <name> | it is open in another program`; the photo is as it was. Close the program and run again. `--dry-run` says it too.
      (Before 3.4.1 it went through on a local disk; on a network share it could leave only `<photo>_exiftool_tmp`: [known_issues.md](known_issues.md));
    - read-only: `ERROR (exiftool EXIF) | <name> | it is read-only`, nothing is written
 8. If `--compress-zip` is set, compress the TIFF (with EXIF) to ZIP format; the ZIP replaces the

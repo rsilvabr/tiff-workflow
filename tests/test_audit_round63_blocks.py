@@ -311,6 +311,16 @@ def test_a_damaged_xmp_of_the_source_is_not_copied(tmp_path):
     assert block(p, 700) is None and p.value("ExifIFD", 34855) == 100
 
 
+def test_a_property_the_source_holds_twice(tmp_path):
+    """Two real JPEGs have one, one of them among the camera data nobody copies: only a property of the list is named,
+    and the others come."""
+    p = pair(tmp_path, xmp('xmp:Label="Red"', "<exif:Make>a</exif:Make><exif:Make>b</exif:Make>"))
+    assert p.run() == f"{OK} [XMP left out: exif]" and says(p) == {"XMP-xmp:Label": "Red"}
+    q = pair(tmp_path, xmp('xmp:Label="Red"', "<xmp:Rating>3</xmp:Rating><xmp:Rating>4</xmp:Rating>"), folder="listed")
+    assert q.run() == "WARN (EXIF copied) | _DSF1.tif <= _DSF1.jpg [not copied as it is in the JPEG: XMP-xmp:Rating]"
+    assert says(q) == {"XMP-xmp:Label": "Red"}
+
+
 @pytest.mark.parametrize("which", ["source", "tiff"])
 def test_blocks_that_cannot_be_read_are_not_none(tmp_path, monkeypatch, capsys, which):
     """exiftool fails for one of the two: nothing of the XMP comes, and no Copyright beside what nobody could read."""
