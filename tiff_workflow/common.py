@@ -3319,13 +3319,18 @@ def block_copy_diff(plan, before, after):
     """(what of the source did not arrive, what of the TIFF's own changed or went, what nobody asked for) in the XMP,
     the IPTC and the Photoshop resources: the BlockReadings of the TIFF and of the written file."""
     missing, changed, added = [], [], []
+
+    def same(key, a, b):
+        """IPTC has fields of a fixed length: exiftool fills the country code `BR` up to three letters."""
+        return _same_value(a, b) or bool(iptc_tag(key) and isinstance(a, str) and isinstance(b, str)
+                                         and a.rstrip(" ") == b.rstrip(" "))
     for key, value in plan.wanted.items():
         keys = [k for k in after.values if k == key or (iptc_tag(key) and iptc_tag(k) == iptc_tag(key))]
         there = [v for k in keys for v in _as_list(after.values[k])]
         if key in plan.merge or isinstance(value, list):
             if not all(any(_same_value(v, w) for w in there) for v in _as_list(value)):
                 missing.append(key)
-        elif not any(_same_value(value, after.values[k]) for k in keys):
+        elif not any(same(key, value, after.values[k]) for k in keys):
             missing.append(key)
     for key, value in before.values.items():
         if key in _BLOCK_OWN or _block_empty(key, value) and (key not in after.values or key in plan.wanted):
@@ -3334,7 +3339,7 @@ def block_copy_diff(plan, before, after):
             now = _as_list(after.values.get(key))
             if not all(any(_same_value(v, w) for w in now) for v in _as_list(value)):
                 changed.append(key)
-        elif key not in after.values or not _same_value(value, after.values[key]):
+        elif key not in after.values or not same(key, value, after.values[key]):
             changed.append(key)
     added = [k for k in after.values if k not in before.values and k not in plan.wanted and k not in _BLOCK_OWN]
     for block, was, now in (("XMP", before.xmp_trouble, after.xmp_trouble), ("IPTC", before.iptc_trouble, after.iptc_trouble)):

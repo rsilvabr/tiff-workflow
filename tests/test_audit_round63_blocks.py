@@ -238,6 +238,14 @@ def test_a_long_value_of_the_tiffs_own_iptc_is_never_cut(tmp_path):
     assert q.run() == OK and block(q, 33723) == iptc((KEYWORD, "k" * 80))
 
 
+@pytest.mark.parametrize("mine,its", [(None, "BR"), ("BR", None), ("BR", "BR"), ("BRA", "BRA")])
+def test_a_country_code_of_two_letters(tmp_path, mine, its):
+    """A real JPEG has `BR`; exiftool writes `BR ` (three letters), in the TIFF's own block too: the same code."""
+    p = pair(tmp_path, None, iptc((CITY, "Izu"), *([(100, its)] if its else [])), own_iptc=iptc((100, mine)) if mine else None)
+    assert p.run() == p.run() == OK
+    assert says(p)["IPTC:Country-PrimaryLocationCode"].strip() == (mine or its) and says(p)["IPTC:City"] == "Izu"
+
+
 def test_an_iptc_time_without_a_zone_is_not_given_one(tmp_path):
     """exiftool would write the zone of this computer into it: named, in the dry run too."""
     p = pair(tmp_path, None, iptc((DAY, "20250309"), (CLOCK, "101207"), (CITY, "Izu")))
@@ -367,6 +375,7 @@ def reading(**values):
     ({"XMP-crs:Saturation": 1}, ([], ["XMP-crs:Saturation"], [])), ({"XMP-crs:Saturation": None}, ([], ["XMP-crs:Saturation"], [])),
     ({"XMP-my:List": ["x"]}, ([], ["XMP-my:List"], [])), ({"XMP-my:Struct": {"A": 1}}, ([], ["XMP-my:Struct"], [])),
     ({"XMP-my:Empty": None}, ([], [], [])), ({"IPTC:Headline": "cut"}, ([], ["IPTC:Headline"], [])),
+    ({"IPTC:Headline": "whole "}, ([], [], [])), ({"XMP-my:Struct": {"A": 1, "B": 3}}, ([], ["XMP-my:Struct"], [])),
     ({"IPTC:TimeCreated": "10:11:12+09:00"}, ([], ["IPTC:TimeCreated"], [])), ({"IPTC2:City": None}, ([], ["IPTC2:City"], [])),
     ({"Photoshop:XResolution": 72}, ([], ["Photoshop:XResolution"], [])),
     ({"XMP-exif:Flash": {}}, ([], [], ["XMP-exif:Flash"])), ({"IPTC:Urgency": 5}, ([], [], ["IPTC:Urgency"])),
