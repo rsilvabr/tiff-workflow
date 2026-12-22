@@ -206,7 +206,7 @@ Since 3.4.1. Until then everything came, as printed, and the line said `OK`: see
 | Resolution, size, orientation, page name and position | never copied |
 | Colour: `WhitePoint`, `PrimaryChromaticities`, `YCbCrCoefficients`, `ReferenceBlackWhite`, `ColorSpace`, `Gamma` | never copied: they describe the JPEG. The ICC profile only with `--icc-policy` |
 | The JPEG's thumbnail and its own tags | never copied |
-| An empty text (nothing but spaces) | never copied, whatever the tag |
+| An empty text (nothing but spaces), or a number stored as 0/0 | never copied, whatever the tag |
 | A number that means "unknown" (focal length 0, f-number 0, lens 0 0 0 0, a rating of 0) | does not replace a value the TIFF has: a lens without contacts leaves a lens written by hand alone |
 | IPTC, XMP | see below. XMP from an edited JPEG is copied field by field: Lightroom settings and unknown fields can be renamed or lost, and lists stop at 1,000 items. A JPEG straight from a Fuji has none |
 
@@ -230,7 +230,7 @@ Since 3.4.1. Until then everything came, as printed, and the line said `OK`: see
 written)`: a tag given twice, or of the Exif 3 text type; nobody could check what was written into it. With `ERROR (exiftool EXIF)` the line gives
 ExifTool's own reason.
 
-**An `[no value in the JPEG, kept the TIFF's own: FocalLength, ...]`** on an `OK` line is only a remark: the JPEG says "unknown" there.
+`[no value in the JPEG, kept the TIFF's own: FocalLength, ...]` on an `OK` line is only a remark: the JPEG says "unknown" there.
 
 ### The TIFF's own IPTC and XMP
 

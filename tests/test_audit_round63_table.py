@@ -284,6 +284,15 @@ def test_an_unknown_number_comes_where_the_tiff_has_none(tmp_path):
     assert p.value("ExifIFD", 37386) == 0 and p.value("ExifIFD", 42034) == [24, 70, (0, 0), (0, 0)]
 
 
+def test_a_0_0_is_not_written_as_a_0(tmp_path):
+    """Two real phones write MaxApertureValue 0/0: exiftool made 0 of it, which reads as f/1.0 (found by this
+    round's own run over E:\\TESTE)."""
+    none = [(37381, "R", (0, 0)), (37377, "r", (0, 0)), (42034, "R", [(0, 0)] * 4)]
+    p = Pair(tmp_path, source=also(FUJI, exif=none))
+    assert p.run() == "OK | _DSF1.tif <= _DSF1.jpg"
+    assert not {("ExifIFD", c) for c, _k, _v in none} & set(p.after.entries)
+
+
 def test_a_rating_of_0_replaces_no_rating(tmp_path):
     """Explorer's stars (IFD0): 0 is "not rated"."""
     p = Pair(tmp_path, source=also(FUJI, ifd0=[(18246, "S", 0), (18249, "S", 0)]),

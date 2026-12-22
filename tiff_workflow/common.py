@@ -2596,7 +2596,7 @@ def _exif_numbers(entry, bo):
 
 def _exif_unknown(key, entry, bo):
     """Whether an entry only says "I do not know": every number of it 0/0, or 0 where the table says that 0
-    means that (a lens without contacts: FocalLength 0, FNumber 0, LensInfo 0 0 0 0)."""
+    means that (a lens without contacts: FocalLength 0, FNumber 0, LensInfo 0 0 0 0). `key` None: 0/0 alone."""
     numbers = _exif_numbers(entry, bo)
     zero = _EXIF_RULES.get(key) == SOURCE_0
     return bool(numbers) and all(n == (0, 0) or (zero and n == 0) for n in numbers)
@@ -2680,8 +2680,8 @@ class ExifCopy(NamedTuple):
 def exif_copy_plan(source, tiff, kind):
     """What copying the EXIF of `source` onto `tiff` (both tiffraw.exif_directories) brings, leaves out,
     deletes and says; `kind` is "JPEG" or "RAF". EXIF_COPY_TABLE decides, and on top of it, for every tag
-    (audit round 63): an empty text is never brought; a number that says "unknown" replaces no value of the
-    TIFF, and the line names it; a tag the source holds twice with different contents is not brought. Reads
+    (audit round 63): an empty text and a 0/0 are never brought; a number that says "unknown" replaces no value
+    of the TIFF, and the line names it; a tag the source holds twice with different contents is not brought. Reads
     nothing and writes nothing: a dry run says what the real run does."""
     src, own = _at_home(source), _at_home(tiff)
     brings: dict = {}
@@ -2709,6 +2709,8 @@ def exif_copy_plan(source, tiff, kind):
         elif filled(key) and _exif_unknown(key, entry, source.byteorder):
             if not _exif_unknown(key, own[key], tiff.byteorder):
                 unknown.append(_tag_name(key))
+        elif _exif_unknown(None, entry, source.byteorder):
+            pass        # 0/0 and nothing else: exiftool would write 0, and a MaxApertureValue of 0 is f/1.0
         else:
             brings[key] = entry
             continue
