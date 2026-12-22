@@ -5,11 +5,12 @@ a file or printed something wrong. For each one: which versions wrote such files
 and what to do. Everything else that was fixed is in [bugs_fixed.md](bugs_fixed.md).
 
 Most of them are tags and metadata that a compressed file lost or gained next to its original.
-Six lost a photo; the last of them, the fifth entry below, was fixed in 3.4.0-dev21.
+Six lost a photo; the last of them, "A gray TIFF with an extra channel, stored one channel after the
+other, lost its picture" below, was fixed in 3.4.0-dev21.
 Others changed pixel values: a signed, 32-bit integer or 16-bit float TIFF rewritten in another sample
 format, a 32- or 64-bit float TIFF rewritten with its samples rounded, a 16-bit TIFF taken for padded
 and rounded to 8 bits, and some rare kinds (CIELab, a planar palette, an alpha at an odd depth, YCbCr at an odd depth, whole-number
-samples of 24 to 31 bits). One, the sixth entry below, makes a negative of some kinds of gray TIFF: but for
+samples of 24 to 31 bits). One, "A gray TIFF with 0 = white" below, makes a negative of some kinds of gray TIFF: but for
 two kinds named there, it loses no sample.
 
 ## Find the files a version wrote
@@ -47,6 +48,36 @@ Not found this way: a file rewritten before v2.8.0, and the ZIP that `copy-exif 
 writes (it adds no history entry).
 
 ## The list, newest first
+
+### copy-exif rounds EXIF values and puts the JPEG's colour tags on the TIFF -- every version, 3.4.0 included
+
+**What:** copy-exif copies the camera's EXIF through the printed value, so some numbers are rounded:
+`MaxApertureValue` 2.8284 becomes 2.8, `ApertureValue` 6.342 becomes 6.3, a focal length of 84.24 mm
+becomes 84.2. It also copies the JPEG's `WhitePoint`, `PrimaryChromaticities` and `ColorSpace` over the
+TIFF's own. They describe the JPEG: a Fuji TIFF exported in sRGB, beside a JPEG in Adobe RGB, says Adobe
+RGB primaries and ColorSpace "Uncalibrated" next to its sRGB profile. The picture and its ICC profile do
+not change; a program that reads these tags instead of the profile would show other colours. The line
+says `OK`.
+
+**Which versions:** every version, 3.4.0 included.
+
+**Which files:** the rounding: every TIFF copy-exif wrote can have it, and nothing in the file says so. The
+colour tags, in `cmd` (TIFFs whose tags say Adobe RGB and whose profile does not; from inside the folder,
+as above):
+
+```
+exiftool -r -ext tif -ext tiff -if "$IFD0:PrimaryChromaticities =~ / 0\.21 0\.71 / and $ICC_Profile:ProfileDescription !~ /Adobe/i" -p "$Directory/$FileName" .
+```
+
+(Tested on copies of nine Fuji S3/S5 Pro TIFFs after copy-exif 3.4.0: it lists the two with an sRGB profile, not the
+seven in Adobe RGB. A TIFF without a profile is not listed.)
+
+**What to do:** keep the camera's JPEG (or RAF) next to the TIFF: it holds the exact values. To take the three
+tags out of a TIFF the command lists (the profile stays, the pixels do not change, `-P` keeps the date):
+
+```
+exiftool -overwrite_original -P -IFD0:PrimaryChromaticities= -IFD0:WhitePoint= -ExifIFD:ColorSpace= "D:\Photos\photo.tif"
+```
 
 ### copy-exif rewrote a TIFF's own IPTC with a camera's JPEG: long values cut, rare records written, two blocks merged -- before 3.4.0
 
@@ -879,7 +910,9 @@ the original is in `OLD_TIFFs\` (modes 0/9) unless Delete OLD_TIFFs ran, or on a
 Since 3.4.0-dev11 every strip of a Deflate source is checked before it is rewritten: `ERROR
 (source damaged: <reason> - original untouched)`, exit 1, nothing written; Delete OLD_TIFFs and
 Restore keep a pair whose backup is damaged (`BACKUP_DAMAGED (the backup is damaged: ... - both
-kept)`).
+kept)`). Still so in 3.4.0: a damaged Deflate strip on a LATER page of a TIFF whose first page is
+uncompressed or LZW is not noticed, by `compress` or by `copy-exif --compress-zip`, and is written again as
+a sound one. No such file is known.
 
 ### copy-exif replaced a file in `--output-dir` that appeared during the run, or that it could not read -- before 3.4.0-dev9
 
@@ -1059,7 +1092,8 @@ it is the only copy of those tags. Without a backup, nothing can bring them back
 **What:** the copy rewrote the XMP that ImageMagick had carried intact: every Lightroom retouch
 area lost its `crs:HealVersion`. It also copied the EXIF through the printed value:
 `MaxApertureValue` 2.8284 (f/1.4 x 2) became 2.8, `FocalLength` 6.62 became 6.6, an aperture's
-last digits changed, and a numbered value exiftool does not know was dropped.
+last digits changed, and a numbered value exiftool does not know was dropped. (This entry is about
+`compress`. `copy-exif` still rounds: the first entry of this list.)
 **Which files:** the same command as above.
 **What to do:** as above: the original in `OLD_TIFFs\` holds the exact values; keep it. Without a
 backup, nothing can bring them back.

@@ -30,6 +30,9 @@ Rename-Item "C:\tools\exiftool\exiftool(-k).exe" "exiftool.exe"
 Copy-Item "C:\tools\exiftool\exiftool(-k).exe" "C:\tools\exiftool\exiftool.exe"
 ```
 
+Put ExifTool in a folder with plain Latin letters. It does not start from a folder with letters your
+Windows does not write in its own language, such as `D:\写真\exiftool` on an English Windows.
+
 ### 2. Add to PATH (in a PowerShell terminal)
 
 **Replace the example paths below with YOUR actual installation paths:**
@@ -95,6 +98,8 @@ python convert_tiff.py
 | `magick` not recognized | ImageMagick folder not on PATH | Add its folder to PATH and reopen the terminal |
 | `exiftool` returns nothing | Downloaded `.tar.gz` (Perl source) | Download the `.zip` with `_64` suffix |
 | The wizard's menus are plain text (no colours, no tables) | `rich` is not installed for the Python that runs the wizard (it is optional: the wizard works without it) | Run `python -m pip install rich` with that same `python` |
+| `Could not find ...\??\exiftool_files\perl5*.dll` | ExifTool is in a folder with letters your Windows does not write in its own language | Move it to a folder with plain Latin letters and put that one on PATH |
+| Nothing happens and nothing is printed | The path of your temp folder (the variable `TMP`) is longer than 260 characters | Set `TMP` to a folder with a short path that exists, for example `C:\Temp` |
 | PATH still not working | Terminal not restarted | Close and reopen the terminal completely |
 | `No module named 'tiff_workflow'` | `convert_tiff.py` was copied without the folder `tiff_workflow` | Keep the folder `tiff_workflow` next to `convert_tiff.py` (copy both) |
 | `attempted relative import with no known parent package` | A file of `tiff_workflow\` was started on its own | Start it through `convert_tiff.py`: `python convert_tiff.py compress ...` (also `copy-exif`, `thumbnails`) |

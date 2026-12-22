@@ -17,8 +17,9 @@ This page was written once, with v3.0.0. It is not kept up to date: see
   [tiff-workflow-exe v2.9.1-exe1](https://github.com/rsilvabr/tiff-workflow-exe/releases/tag/v2.9.1-exe1),
   which carries PowerShell 7 in its folder.
 
-They get no more fixes. Nothing in them is known to damage a file, and they went through 28
-audit rounds ([`bugs_fixed.md`](bugs_fixed.md)); what is known to be wrong in them is listed
+They get no more fixes, and **they have faults that can damage a file or lose a photo**:
+[`known_issues.md`](known_issues.md) lists what the versions before 3.4.0 did. Do not use them on
+photos you have no copy of. The problems fixed in v3.0.0 itself are listed
 [below](#known-problems-of-the-powershell-scripts-fixed-in-v300).
 
 ## Moving from v2.x to v3.0.0

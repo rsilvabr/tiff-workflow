@@ -76,7 +76,9 @@ starts it.
   `TIFFWORKFLOW_NO_GAIN`, blank = off; a candidate the rewrite refuses before writing is a SKIP
   with the reason, never an ERROR: it is fine as it is -- except a source whose Deflate does not
   inflate (`tiffraw.check_deflate` raises `tiffraw.TiffDamaged`; round 45, every mode, never in a
-  dry run): that file is not fine, and the line is an ERROR (`source damaged`, exit 1), never
+  dry run; asked ONLY when page 0 is Deflate: a damaged strip on a later page behind an uncompressed or
+  LZW page 0 is rewritten as sound, and copy-exif never asks): that file
+  is not fine, and the line is an ERROR (`source damaged`, exit 1), never
   remembered as no gain; a plain `TiffRawError`, a structure tiffraw does not read, is no
   verdict), `--zip-predictor on|auto` (auto: a
   SAMPLE of page 0, `tw.predictor_probe`, decides with or without the predictor before the one
@@ -554,7 +556,9 @@ starts it.
 - **`shutil.which` returns `magick.EXE`**, and ImageMagick prints the name it
   was started under in every message (`find_tool` lower-cases the extension).
 - Windows' 260-character path limit: staged names in mode 8 blew past it
-  (round 13). Keep generated names short; `magick.exe` is not long-path aware. Every
+  (round 13). Keep generated names short: by its plain name `magick.exe` opens 259 characters;
+  behind the `\\?\` prefix it opens longer ones, but the prefix does not stop `[ ]` globbing (above).
+  exiftool opens a longer path by its plain name. Every
   destination of compress is counted with its 26-character temp sibling
   (`TEMP_SIBLING_CHARS`, audit round 50): every write lands through one, and so does a
   landing from a `--staging-dir` on another volume. The owner's library (G:, 1509 TIFFs,

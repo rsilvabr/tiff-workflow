@@ -72,7 +72,7 @@ The defaults below are the `PARAMS` table at the top of `tiff_workflow/compress_
 | `--cap-workers` | int | `0` | Clamp parallel workers to this value (0 = no cap). Independent of safe mode |
 | `--worker-memory-fraction` | double | `0.8` | Cap parallel workers so their ImageMagick processes fit in this share of the memory still free (0 = no cap) |
 | `--dry-run` | switch | off | Show what would be compressed, don't write anything. A floating-point TIFF is the real run's SKIP here too (since 3.4.0-dev19). An output folder, `OLD_TIFFs` or staging folder that cannot be made because a file has its name is the real run's ERROR here too, exit 1; so is, with `--overwrite`, an output whose name a folder has or that another program holds open (since 3.4.0-dev18) |
-| `--safe-mode` / `--no-safe-mode` | yes/no | on | Skip multi-page TIFFs (scanner IR or preview pages, a second photo). Photoshop's layers are not pages: see [Safe mode](#safe-mode---safe-mode-default-on). Does NOT cap workers |
+| `--safe-mode` / `--no-safe-mode` | yes/no | on | Skip TIFFs with a second full-size page (a scanner's infrared page, a second photo). A smaller preview page does not stop it: every page is kept. Photoshop's layers are not pages: see [Safe mode](#safe-mode---safe-mode-default-on). Does NOT cap workers |
 | `--skip-lzw-as-compressed` / `--no-skip-lzw-as-compressed` | yes/no | off | Treat LZW as already compressed (skip re-compression) |
 | `--recompress-zip` | switch | off | Also rewrite TIFFs that are already ZIP **without a predictor** (Capture One's exports), keeping a file only when it comes out smaller. See [Recompressing ZIP TIFFs](#recompressing-zip-tiffs-without-a-predictor---recompress-zip) |
 | `--recompress-min-saving` | number | `1` | `--recompress-zip` keeps a rewritten file only when it is at least this many percent smaller (0-50). Settings file: `recompress_min_saving` |
@@ -245,7 +245,7 @@ So a repeat of mode 2 into the same folder with `Numbered` adds another set (`ph
 
 ## Safe mode (`--safe-mode`, default: on)
 
-Safe mode leaves TIFFs alone that hold more than one real page: a scanner's infrared or preview page, a second photo, a document. It detects these via `magick identify` with a `--magick-timeout` second timeout (default 30) and skips them.
+Safe mode leaves TIFFs alone that hold a second full-size page: a scanner's infrared page, a second photo, a document. A smaller preview page does not stop it: the file is compressed and every page is kept. It detects these via `magick identify` with a `--magick-timeout` second timeout (default 30) and skips them.
 
 In modes 0 and 9 this check runs **before** the original is moved to `OLD_TIFFs/`, so a skipped multi-page TIFF stays exactly where it was:
 
@@ -260,7 +260,7 @@ A TIFF with extra pages is treated as "single-page with thumbnail(s)" when every
 
 If any extra page is full-size without a whitelisted tag (scanner IR, a real second photo), safe mode marks the file as multi-page and skips it. This is **fail-closed** behavior: when in doubt, the file is not touched.
 
-**Photoshop's layers are not pages.** Photoshop keeps them in one private tag (37724) of a one-page TIFF, so safe mode does not skip such a file. The tag is carried byte for byte up to 64 MiB. A larger one cannot be carried: mode 8 says `SKIP (private tags 37724 would be lost - original untouched)`, and the other modes write the copy without the layers, `WARN (ZIP ok) [private tags lost: 37724]`. In modes 0/9 the original with its layers is then in `OLD_TIFFs/`, and Delete OLD_TIFFs keeps it. Measured with a made-up tag of 65 MB; no layered file of Photoshop's own was tested. Keep layered files out of the run (`--exclude-folders`) if the copy has to hold them.
+**Photoshop's layers are not pages.** Photoshop keeps them in one private tag (37724) of a one-page TIFF, so safe mode does not skip such a file. The tag is carried byte for byte up to 64 MiB. A larger one cannot be carried: mode 8 says `SKIP (private tags 37724 would be lost - original untouched)`, and the other modes write the copy without the layers, `WARN (ZIP ok) [private tags lost: 37724]`. In modes 0/9 the original with its layers is then in `OLD_TIFFs/`, and Delete OLD_TIFFs keeps it. Measured with a made-up tag of 65 MB; no layered file of Photoshop's own was tested. Other programs do the same: Affinity Photo keeps its whole document in one tag. Keep layered files out of the run (`--exclude-folders`) if the copy has to hold them.
 
 > **Note:** `copy_exif_to_tiff.py` applies the same rule under its own `--safe-mode`: only `REDUCEDIMAGE`/`REDUCED` (plus the size rule) make an extra page a thumbnail. A `MASK` or `PAGE` page is a real page there too (scanner RGB+IR files).
 
@@ -383,7 +383,8 @@ The original stays in its place until its compressed copy exists: the copy is wr
 temporary file next to it (or to `--staging-dir`), checked to decode, brought next to its
 destination, and only then is the original moved into `OLD_TIFFs/` and the copy renamed into
 its place. The original is also checked to be unchanged since the run read it (size and
-date); an edit saved meanwhile wins -- the copy is dropped and nothing is archived. A copy that
+date); an edit saved meanwhile wins -- the copy is dropped and nothing is archived -- but one that
+keeps both the size and the date is not seen (next section). A copy that
 fails to decode, or any error, never moves the original.
 
 On Ctrl+C the run first puts back any original it had moved to `OLD_TIFFs/` whose copy was not
@@ -411,6 +412,11 @@ the original must still be the file the run read (same size and date):
   compressed copy was kept`. Mode 8 asks the same right before its pixel check (3.4.0-dev4:
   until then such an original was "gone" and the copy was dropped).
   No later run removes it while its photo is missing; move it where you want it by hand.
+
+**An edit that keeps both the size and the date is not seen**, for example one made with
+`exiftool -P`: the copy of the old version then takes the photo's place, and the line says `OK`. In
+mode 8 and copy-exif `--compress-zip` the edit is lost; in modes 0/9 it is only in `OLD_TIFFs/`. Do
+not edit photos in a folder while a run works on it.
 
 A compressed copy that is gone before it could land is an error too (`ERROR (not landed) |
 <name> | the compressed file is gone before it could land: ...`), never an OK.
@@ -519,7 +525,7 @@ file is missing, and `tools/move_old_backups.py` refuses to move one (round 25).
 
 ---
 
-exiftool checks current compression. Files already using Deflate/ZIP/Adobe are skipped unless `--skip-lzw-as-compressed` is set (LZW still gets re-compressed to ZIP by default).
+exiftool checks current compression. Files that are already ZIP (Deflate) are skipped (`--recompress-zip` and `--skip-compressed-with-thumb` are the exceptions). LZW files are written again as ZIP, unless `--skip-lzw-as-compressed` is given.
 
 ```
 SKIP (Deflate)   -- already compressed
@@ -555,6 +561,9 @@ Deletion only happens if:
 4. Source file still exists
 
 If any check fails, the source is preserved.
+
+No backup is kept. What a power cut right after a swap does to the new file was never tested: use
+mode 9 where that matters.
 
 ---
 
@@ -746,7 +755,8 @@ Parameters=compress_tiff_zip mode 1: ZIP (Deflate)          (with a thumbnail:
 - Always on (no switch). No cost of its own since v3.1.1: it goes in the rewrite that copies
   the metadata back (until then a rewrite of its own, 0.5-0.9 s per file).
 - If the entry cannot be written the file is still a good ZIP: the line is a `WARN` ending
-  in `[history not written]`, never an `ERROR`.
+  in `[history not written]`, never an `ERROR`. In rare files with damaged XMP (a property given
+  twice, or nothing but zero bytes) the entry is missing without a word.
 
 The rest of the metadata is copied from the original. The IPTC times (TimeCreated and the
 others) are kept exactly as they were since v3.2: exiftool gives a time without a zone the zone
@@ -824,6 +834,12 @@ Mode's `MULTI` and the `--generate-thumbnail` refusal come first. A SubIFD witho
 is the case above (`[private tags lost: 330]`). No camera or scanner file known here has this
 shape (none of 160 test TIFFs).
 
+**Damage that is already in a photo is copied with it.** Only ZIP (Deflate) data carries a checksum.
+A changed byte inside an uncompressed, LZW or PackBits TIFF usually cannot be noticed: the photo is
+compressed as it is, `OK`, and the new file looks sound. A damaged ZIP strip is noticed where a ZIP
+file is rewritten (`--recompress-zip`, `--skip-compressed-with-thumb`); on a later page behind an
+uncompressed or LZW first page it is rewritten as if it were good.
+
 With a `%` in the name the metadata goes through a container file (`tw_<hex>.mie`); a warning
 while it is made refuses the write (`ERROR (metadata container failed - write refused)`), except
 exiftool's `[minor]` repairs. Files written by earlier versions: see
@@ -846,6 +862,12 @@ Sample output:
 ...
 10:24:12 | INFO | Done: 142 OK | 5 skipped | 3 multi-page (not touched) | 0 warnings | 0 errors | 150/150 processed
 ```
+
+---
+
+**A folder that cannot be opened** is a `WARN`, `cannot read folder (skipped): <folder>`, and the exit
+code stays 0, also when it was the only one (`copy-exif` and `thumbnails` too): look for that line in
+the log of a scheduled run.
 
 ---
 

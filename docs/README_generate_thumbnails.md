@@ -81,6 +81,10 @@ anything, because the thumbnail of that name already exists. Use `--remove` firs
 different size. (`--page all` and `--page <n>` write different names, so switching between them does
 produce the missing one.)
 
+A run that was killed can leave half a thumbnail under its final name, and later runs skip it
+(`SKIP (exists)`): use `--remove` first, or delete the file by hand (`--remove` keeps a half `.tif`,
+whose size it cannot read).
+
 ### Folders skipped during discovery
 
 `OLD_TIFFs`, `OLD_TIFF`, `OLD_PADDED` and `converted_zip` are skipped -- they hold backups and tool output
