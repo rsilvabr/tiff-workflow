@@ -225,3 +225,157 @@ def test_r3_a_source_that_is_not_there_is_an_error(tmp_path, capsys):
             rc = mop.main(["--source", str(source), "--folder", "OLD_TIFFs", "--dest", str(tmp_path / "H"), *go])
             out = capsys.readouterr().out
             assert rc == 1 and f"ERROR: --source {source} is not a folder that is there" in out, out
+
+
+# --- R4: a folder whose name ends in a dot or a space, and folders that cannot be listed --------------------
+
+windows = pytest.mark.skipif(os.name != "nt", reason="Windows drops the dot of a folder's name")
+
+
+def small_tiff(path, value):
+    """An 8-bit RGB photo of one colour, by a path Windows takes as it is."""
+    tiffgen.write(str(path), tiffgen.page(np.full((3, 40, 60), value), 2))
+
+
+def colour_of(path):
+    return int(tiffgen.read(path)[0][0].ravel()[0]) if Path(path).exists() else None
+
+
+@pytest.fixture(params=["roll.", "roll "], ids=["dot", "space"])
+def rolls(tmp_path, request):
+    """`roll` with photo 10 and, beside it, `roll.` (or `roll `) with photo 200 of the same name."""
+    top = tmp_path / FOLDER
+    (top / "roll").mkdir(parents=True)
+    odd = "\\\\?\\" + str(top / "roll") + request.param[4:]
+    os.mkdir(odd)
+    small_tiff(top / "roll" / "x.tif", 10)
+    small_tiff(tmp_path / "y.tif", 200)
+    os.replace(tmp_path / "y.tif", odd + "\\x.tif")
+    exifgen.jpeg(top / "roll" / "x.jpg", exif=[(34855, "S", 200)])
+    try:
+        yield top, request.param
+    finally:
+        shutil.rmtree(odd, ignore_errors=True)
+
+
+ODD_LINE = "ERROR (folder not read: its name ends in a dot or a space, and Windows opens another folder by it"
+
+
+@windows
+@need_tools
+@pytest.mark.parametrize("mode", [2, 3, 8, 9])
+@pytest.mark.parametrize("dry", [False, True])
+def test_r4_compress_does_not_read_it_and_says_so(tmp_path, rolls, mode, dry):
+    """v3.4.0, mode 2: `OK` twice, and x.tif and x_v2.tif both held the photo of `roll`."""
+    top, name = rolls
+    rc, out = run(COMPRESS, ["--mode", mode, "--input-dir", top] + (["--dry-run"] if dry else []), tmp_path)
+    assert rc == 1 and out.count(ODD_LINE) == 1 and f" | {top}\\{name}" in out, out
+    assert len(re.findall(r"\| \[\d+/\d+\]", out)) == 1 or mode == 2 and "x_v2" not in out, out
+    odd = "\\\\?\\" + str(top / "roll") + name[4:] + "\\x.tif"
+    assert int(tiffgen.read(odd)[0][0].ravel()[0]) == 200 and os.listdir(os.path.dirname(odd)) == ["x.tif"]
+    if not dry:
+        made = [p for p in top.rglob("*.tif") if p.is_file() and "roll" + name[4:] not in p.parts]
+        assert made and {colour_of(p) for p in made} == {10}, made
+
+
+@windows
+@need_tools
+def test_r4_copy_exif_and_thumbnails(tmp_path, rolls):
+    top, name = rolls
+    rc, out = run(COPY_EXIF, ["--input-dir", top, "--auto-find", "--folder-pattern", "roll"], tmp_path)
+    assert rc == 1 and out.count(ODD_LINE) == 1 and "] OK | x.tif <= x.jpg" in out and "1/1 processed" in out, out
+    rc, out = run("generate_thumbnails.py", ["--input-dir", top, "--recursive"], tmp_path)
+    assert rc == 1 and out.count(ODD_LINE) == 1 and "1/1 processed" in out, out
+    rc, out = run("generate_thumbnails.py", ["--input-dir", top, "--recursive", "--remove"], tmp_path)
+    assert rc == 1 and out.count(ODD_LINE) == 1 and "1 removed" in out, out
+
+
+@windows
+@need_tools
+@pytest.mark.parametrize("script,args", [(COMPRESS, ["--mode", 1]), (COPY_EXIF, []),
+                                         ("generate_thumbnails.py", [])])
+def test_r4_as_the_input_folder(tmp_path, rolls, script, args):
+    r"""`--input-dir "...\roll."` worked on `roll` without a word. In a list file too, where the space stays."""
+    top, name = rolls
+    before = tree(top)
+    lists = [["--input-dir", f"{top}\\{name}"], ["--input-dir", f"{top}\\{name}\\"]]
+    if script != "generate_thumbnails.py":
+        (tmp_path / "list.txt").write_text(f"{top}\\{name}\n", encoding="utf-8")
+        lists.append(["--input-dir-file", tmp_path / "list.txt"])
+    for where in lists:
+        rc, out = run(script, [*args, *where], tmp_path)
+        assert rc == 1 and "ERROR: input directory not read: its name ends in a dot or a space" in out, out
+        assert tree(top) == before
+
+
+@windows
+def test_r4_the_neighbours_of_an_input_name(tmp_path, monkeypatch):
+    """A dot inside a name, `.` and `..`, a slash at the end, and the spaces of "A ; B" are what they were."""
+    for name in ("a.b", "2025.03.09 伊豆沼"):
+        (tmp_path / name).mkdir()
+    monkeypatch.chdir(tmp_path / "a.b")
+    ok = [".", "..", ".\\", "..\\a.b", f"{tmp_path}\\a.b\\", f" {tmp_path}\\a.b ", f"{tmp_path}/2025.03.09 伊豆沼"]
+    for entry in ok:
+        found, missing = tw.resolve_input_dirs([entry])
+        assert len(found) == 1 and not missing, entry
+    assert tw.resolve_input_dirs([f"{tmp_path}\\a.b", " ", f"{tmp_path}\\A.B "])[0] == [f"{tmp_path}\\a.b"]
+    for entry in (f"{tmp_path}\\a.b.", f"{tmp_path}\\a.b.\\", f"{tmp_path}\\gone.\\x", "a.b.."):
+        found, missing = tw.resolve_input_dirs([entry])
+        assert not found and isinstance(missing[0], tw.OddFolder), entry
+        assert "not read" in tw.input_dir_problem(missing[0])
+    assert tw.input_dir_problem(tw.resolve_input_dirs([str(tmp_path / "gone")])[1][0]) == \
+        f"input directory not found: {tmp_path / 'gone'}"
+
+
+@windows
+def test_r4_a_folder_the_filters_leave_out_is_not_said(tmp_path, rolls):
+    top, name = rolls
+    os.rename(top / "roll", top / "ZIP")
+    shutil.move("\\\\?\\" + str(top) + "\\" + name, "\\\\?\\" + str(top / "ZIP") + "\\" + name)
+    try:
+        said = []
+        unread: list = []
+        tw.list_files(top, True, unread)
+        assert [type(f) for f in unread] == [tw.OddFolder]
+        tw.report_unread_folders(lambda *a: said.append(a), lambda t: said.append(t), unread, [str(top)],
+                                 lambda d: tw.path_excluded(d, str(top), ["ZIP"]))
+        assert said == []
+        assert [Path(d).name for d in tw.list_dirs(top, True)] == ["ZIP"]
+    finally:
+        shutil.rmtree("\\\\?\\" + str(top / "ZIP") + "\\" + name, ignore_errors=True)
+
+
+@windows
+def test_r4_the_wizards_own_walks(tmp_path, rolls, monkeypatch, capsys):
+    from tiff_workflow import wizard as ct
+    monkeypatch.setattr(ct, "console", None)
+    top, name = rolls
+    os.mkdir("\\\\?\\" + str(top) + "\\" + name + "\\OLD_TIFFs")
+    assert [p.name for p in ct._dirs_below(top)] == ["roll"]
+    assert "Not searched: " in capsys.readouterr().out
+    assert ct._diagnose_targets([top]) == [top / "roll" / "x.tif"]
+    out = capsys.readouterr().out
+    assert "Not checked: " in out and "rename it" in out
+
+
+@pytest.mark.skipif(os.name != "nt", reason="NTFS rights")
+@need_tools
+@pytest.mark.parametrize("script,args", [(COMPRESS, ["--mode", 9]), (COMPRESS, ["--mode", 9, "--dry-run"]),
+                                         (COPY_EXIF, []), ("generate_thumbnails.py", ["--recursive"])])
+def test_an_input_folder_that_cannot_be_listed_is_an_error(tmp_path, script, args):
+    """v3.4.0: a WARN and exit 0, also when it was the only folder of a scheduled run. A folder below it stays a
+    WARN and exit 0: the root of a drive always has some."""
+    from backends import allow_read, deny_read
+    top = tmp_path / FOLDER
+    (top / "shut").mkdir(parents=True)
+    small_tiff(top / "shut" / "x.tif", 10)
+    small_tiff(top / "a.tif", 10)
+    exifgen.jpeg(top / "a.jpg", exif=[(34855, "S", 200)])
+    deny_read(top / "shut" / "x.tif")
+    try:
+        rc, out = run(script, [*args, "--input-dir", top / "shut"], tmp_path)
+        assert rc == 1 and f"ERROR (cannot read the input folder) | {top}\\shut" in out, out
+        rc, out = run(script, [*args, "--input-dir", top], tmp_path)
+        assert rc == 0 and f"WARN | cannot read folder (skipped): {top}\\shut" in out, out
+    finally:
+        allow_read(top / "shut" / "x.tif")

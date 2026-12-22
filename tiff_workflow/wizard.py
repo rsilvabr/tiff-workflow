@@ -2807,6 +2807,10 @@ def run_subprocess(cmd: List[str], timeout: Optional[int] = None,
 # (tw.STAMPED_BACKUP_RE; audit round 34 removed an unused copy of it here).
 
 
+#: a folder of this name is another one's by its plain path (tw.OddFolder; audit round 63, R4)
+_ODD_FOLDER = "its name ends in a dot or a space, and Windows opens another folder by it - rename it"
+
+
 def _dirs_below(folder: Path) -> List[Path]:
     """Every folder below `folder`, sorted, hidden ones too: what Restore and Delete OLD_TIFFs
     look for backup folders in. A junction is listed and entered, as Path.rglob does (an
@@ -2834,6 +2838,9 @@ def _dirs_below(folder: Path) -> List[Path]:
             except OSError:
                 continue
             path = cur / e.name
+            if tw.is_odd_name(e.name):
+                _warn(f"Not searched: {path}: {_ODD_FOLDER}. OLD_TIFFs folders below it are not in this list.")
+                continue
             found.append(path)
             if e.is_symlink():
                 continue
@@ -4283,6 +4290,9 @@ def _diagnose_targets(roots, scope: str = "", skip_names: str = "",
         root = Path(root)
         for dirpath, dirnames, filenames in os.walk(root):
             dirnames[:] = [d for d in dirnames if d.lower() not in skip_dirs]
+            for d in [d for d in dirnames if tw.is_odd_name(d)]:
+                _warn(f"Not checked: {Path(dirpath) / d}: {_ODD_FOLDER}.")
+                dirnames.remove(d)
             folders += 1
             now = time.time()
             if now - last >= 5:

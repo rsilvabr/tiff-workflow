@@ -2252,7 +2252,7 @@ def _input_roots(run):
     input_roots, missing_roots = tw.resolve_input_dirs(entries)
 
     for m in missing_roots:
-        log(f"ERROR: input directory not found: {m}", "ERROR")
+        log(f"ERROR: {tw.input_dir_problem(m)}", "ERROR")
     if not input_roots:
         log("No valid input directories specified.", "ERROR")
         log(f"Log: {log.path}")
@@ -2357,8 +2357,13 @@ def _collect_files(run, mode, input_roots):
             all_files.append(f)
         if len(input_roots) > 1 and dir_files:
             log(f"  Found {len(dir_files)} TIFF(s) in: {root}")
-    for d in unreadable:
-        log(f"cannot read folder (skipped): {d}", "WARN")
+
+    def left_out(folder):
+        """The run's filters leave this folder out below every input folder it lies in."""
+        inside = [r for r in input_roots if tw.segments_below(folder, r) is not None]
+        return all(tw.path_excluded(folder, r, [*SKIPPED_BACKUP_NAMES, *run.exclude_names])
+                   for r in inside)
+    tw.report_unread_folders(log, run.error, unreadable, input_roots, left_out)
     for root, n in in_output.items():
         out = tw.full_path(run.opt["output_dir"])
         log(f"Left out {n} file(s) in the output folder {out}: it lies inside the input "

@@ -177,7 +177,19 @@ def _input_roots(opt):
     return tw.resolve_input_dirs(opt["input_dir"].split(";"), allow_files=True)
 
 
-def _discover(log, input_roots, recurse, tool_output_names):
+def _report_unread(log, c, unreadable, input_roots, tool_output_names):
+    """The folders a listing did not read (tw.report_unread_folders), its errors counted in `c`."""
+    def error(text):
+        c.err += 1
+        log(text, "ERROR")
+
+    def left_out(folder):
+        inside = [r for r in input_roots if tw.segments_below(folder, r) is not None]
+        return all(tw.path_excluded(folder, r, tool_output_names) for r in inside)
+    tw.report_unread_folders(log, error, unreadable, input_roots, left_out)
+
+
+def _discover(log, c, input_roots, recurse, tool_output_names):
     """The TIFFs to make thumbnails of, in path order.
 
     Each file carries the root it was discovered under, so the exclusion is evaluated
@@ -200,8 +212,7 @@ def _discover(log, input_roots, recurse, tool_output_names):
                 # Dedupe: a repeated --input-dir entry (A;A) or a root nested under a
                 # --recursive root lists the same source twice.
                 by_path.setdefault(f.path.lower(), f)
-    for d in unreadable:
-        log(f"cannot read folder (skipped): {d}", "WARN")
+    _report_unread(log, c, unreadable, input_roots, tool_output_names)
     # Ordered: which of two same-name sources claims photo_thumb.jpg must not vary by run.
     all_files = [by_path[k] for k in sorted(by_path)]
     # a staged file or temp sibling a killed run left is no photo, as Diagnose leaves it out; a photo
@@ -317,12 +328,12 @@ def run(argv):
     input_roots, missing_roots = _input_roots(opt)
     tool_output_names = list(TOOL_OUTPUT_NAMES) + exclude_names
 
-    files = _discover(log, input_roots, recurse, tool_output_names)
-
     c = Counters()
-    c.total = len(files)
+    if not opt["remove"]:           # --remove looks for thumbnails, in folders of its own
+        files = _discover(log, c, input_roots, recurse, tool_output_names)
+        c.total = len(files)
     for m in missing_roots:
-        log(f"ERROR: input directory not found: {m}", "ERROR")
+        log(f"ERROR: {tw.input_dir_problem(m)}", "ERROR")
     c.err += len(missing_roots)
 
     if not input_roots:
@@ -440,17 +451,19 @@ def remove_thumbnails(opt, log, c, input_roots, recurse, size):
     # Search roots can nest (root\thumbs and root\sub\thumbs), so the same file can be
     # listed twice -- deleting it twice would count a phantom error.
     thumbs = {}
+    unreadable = []
     for root in unique_roots:
         if not os.path.exists(root):
             continue
         if os.path.isfile(root):
             listing = [tw.FoundFile(root, os.path.basename(root), os.path.dirname(root), 0, 0)]
         else:
-            listing = tw.list_files(root, recurse)
+            listing = tw.list_files(root, recurse, unreadable)
         for f in listing:
             if THUMB_NAME_RE.search(f.stem) and f.ext.lstrip(".").lower() in FORMATS:
                 thumbs.setdefault(f.path.lower(), f)
     thumbs = [thumbs[k] for k in sorted(thumbs)]
+    _report_unread(log, c, unreadable, unique_roots, ())
 
     c.total = len(thumbs)
     log(f"Found: {c.total} thumbnail(s) to remove")

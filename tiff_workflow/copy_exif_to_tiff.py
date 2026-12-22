@@ -1106,8 +1106,8 @@ def process_folder(run, root):
     jpg_files = [f for f in tw.list_files(root, True, unreadable)
                  if f.ext.lower() in (".jpg", ".jpeg")]
     tiffs = _add_sources(run, all_files)
-    for d in sorted(set(unreadable), key=str.lower):
-        log(f"cannot read folder (skipped): {d}", "WARN")
+    tw.report_unread_folders(log, run.error, unreadable, [root],
+                             lambda d: tw.path_excluded(d, root, run.exclude_names))
 
     if not tiffs:
         log(f"No TIFFs found in: {root}", "WARN")
@@ -1240,12 +1240,12 @@ def _input_dirs(opt, log):
     return tw.resolve_input_dirs(entries)
 
 
-def _autofind_folders(root, pattern, exclude_names=()):
+def _autofind_folders(root, pattern, exclude_names=(), unreadable=None):
     """(the folders below `root` whose name contains `pattern`, how many more of them
-    --exclude-folders left out). The pattern is text, not a wildcard: a '[' in a folder name
+    --exclude-folders left out). `unreadable`: see tw.list_dirs. The pattern is text, not a wildcard: a '[' in a folder name
     is itself. The tool-output folders and the --exclude-folders names are matched as
     segments BELOW the root (a session inside an excluded folder, or named like one)."""
-    hits = [d for d in tw.list_dirs(root, True)
+    hits = [d for d in tw.list_dirs(root, True, unreadable)
             if pattern.lower() in os.path.basename(d).lower()
             and not tw.path_excluded(d, root, AUTOFIND_SKIP)]
     kept = [d for d in hits if not tw.path_excluded(d, root, exclude_names)]
@@ -1341,7 +1341,7 @@ def run_main(argv, state):
     log(f"Log: {log.path}")
 
     for m in missing_roots:
-        log(f"ERROR: input directory not found: {m}", "ERROR")
+        log(f"ERROR: {tw.input_dir_problem(m)}", "ERROR")
     run.err += len(missing_roots)
 
     if not input_dirs:
@@ -1359,7 +1359,8 @@ def run_main(argv, state):
         tw.report_staged_leftovers(log, opt["staging_dir"], run.run_id)
 
     pattern = opt["folder_pattern"]
-    found = {root: _autofind_folders(root, pattern, run.exclude_names) if opt["auto_find"]
+    unread = {root: [] for root in input_dirs}
+    found = {root: _autofind_folders(root, pattern, run.exclude_names, unread[root]) if opt["auto_find"]
              else ([root], 0) for root in input_dirs}
     if opt["output_dir"] and opt["overwrite"]:
         # every TIFF of the run, known before the first copy lands (B3): the folder that holds
@@ -1372,6 +1373,9 @@ def run_main(argv, state):
         if opt["auto_find"]:
             log(f"AutoFind mode | Pattern: '{pattern}' | Root: {root}")
             matching, left_out = found[root]
+            tw.report_unread_folders(
+                log, run.error, unread[root], [root],
+                lambda d, top=root: tw.path_excluded(d, top, [*AUTOFIND_SKIP, *run.exclude_names]))
             if left_out:
                 log(f"Excluded {left_out} folder(s) under: {'; '.join(run.exclude_names)}")
             if not matching:

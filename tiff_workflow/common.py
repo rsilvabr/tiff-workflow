@@ -633,19 +633,75 @@ def path_units(path):
     return len(str(path).encode("utf-16-le", "surrogatepass")) // 2
 
 
+class OddFolder(str):
+    """The path of a folder whose name ends in a dot or a space (audit round 63, R4). NTFS holds such
+    folders (they come from macOS or a share); by its plain name Windows opens ANOTHER one, `roll` for
+    `roll.`: `roll.\\x.tif` was found and `roll\\x.tif` was compressed under its name, `OK`. The listings do
+    not enter it and hand it over as this kind of `unreadable`; it is an ERROR (report_unread_folders)."""
+
+
+def is_odd_name(name):
+    """Whether Windows would open another folder for this name of one (OddFolder)."""
+    return name.endswith((".", " ")) and name not in (".", "..")
+
+
+def _odd_input(entry):
+    """Whether the text of an --input-dir entry names a folder Windows would take for another one: asked
+    before full_path, which turns `roll.` into `roll`. A space at the end is mostly a slip of the typing
+    ("A ; B"): it counts only when a folder of exactly that name is there."""
+    parts = re.split(r"[\\/]", entry.strip().rstrip("\\/"))
+    if any(is_odd_name(p) for p in parts):
+        return True
+    raw = entry.lstrip().rstrip("\t\r\n")
+    if not IS_WINDOWS or not raw.endswith(" "):
+        return False
+    head, name = os.path.split(raw)
+    return bool(name.strip()) and os.path.isdir(long_path(join_path(full_path(head or "."), name)))
+
+
+def input_dir_problem(entry):
+    """Why an --input-dir entry resolve_input_dirs did not take cannot be used, for its ERROR line."""
+    if isinstance(entry, OddFolder):
+        return f"input directory not read: {_ODD_WHY}: {entry}"
+    return f"input directory not found: {entry}"
+
+
+_ODD_WHY = "its name ends in a dot or a space, and Windows opens another folder by it"
+
+
+def report_unread_folders(log, error, unreadable, roots, left_out=lambda folder: False):
+    """Say which folders a listing did not read (`unreadable` of list_files / list_dirs), each once. An ERROR
+    (`error(text)`: counted, so the run ends with exit 1) for a folder of an odd name (OddFolder) and for an
+    input folder itself (`roots`): nothing of it was looked at, and a scheduled run said exit 0 (audit round
+    63). Below an input folder one that cannot be opened stays a WARN: a drive's root always holds some.
+    `left_out(folder)`: the filters of the run leave it out anyway, so it is not said."""
+    for folder in sorted(set(unreadable), key=lambda f: (f.lower(), isinstance(f, OddFolder))):
+        if isinstance(folder, OddFolder):
+            if not left_out(folder):
+                error(f"ERROR (folder not read: {_ODD_WHY} - rename it) | {folder}")
+        elif any(same_path(folder, full_path(r)) for r in roots):
+            error(f"ERROR (cannot read the input folder) | {folder}")
+        else:
+            log(f"cannot read folder (skipped): {folder}", "WARN")
+
+
 def resolve_input_dirs(entries, allow_files=False):
-    """The entries of --input-dir / --input-dir-file as (the ones that exist, the ones that do
-    not): each made absolute ("." or "a\\..\\b" once broke the root compare of the folder
-    exclusion), blank ones dropped, and a repeated one taken ONCE -- "A;A" used to process a
-    folder twice, and a missing folder listed twice was two errors in one backend and one
-    in another. An entry must be a folder; `allow_files` also takes a file
-    (generate_thumbnails: a TIFF passed directly is its own root)."""
+    """The entries of --input-dir / --input-dir-file as (the ones that exist, the ones that do not, or
+    whose name Windows takes for another folder's: input_dir_problem says which). Each is made absolute
+    ("." or "a\\..\\b" once broke the root compare of the folder exclusion), blank ones dropped, and a
+    repeated one taken ONCE -- "A;A" used to process a folder twice, and a missing folder listed twice
+    was two errors in one backend and one in another. An entry must be a folder; `allow_files` also
+    takes a file (generate_thumbnails: a TIFF passed directly is its own root)."""
     found, missing, seen = [], [], set()
     for entry in entries:
-        entry = entry.strip()
-        if not entry:
+        if not entry.strip():
             continue
-        entry = full_path(entry)
+        if _odd_input(entry):
+            if entry.lower() not in seen:
+                seen.add(entry.lower())
+                missing.append(OddFolder(entry))
+            continue
+        entry = full_path(entry.strip())
         if entry.lower() in seen:
             continue
         seen.add(entry.lower())
@@ -899,7 +955,7 @@ def find_stranded_originals(root, recurse, backup_names, exclude_names):
             if e.name.lower() in backup_lower:
                 backup_dirs.append(plain)
                 continue
-            if not recurse:
+            if not recurse or is_odd_name(e.name):      # (OddFolder: the listing reports it)
                 continue
             if entry_flags(e)[1]:
                 continue
@@ -1000,7 +1056,7 @@ def list_files(root, recurse, unreadable=None):
     without case. Hidden files and folders are left out ($RECYCLE.BIN and System Volume
     Information at a drive root are hidden) and links to folders are not followed, like
     the directory listing the PowerShell backends used. A folder that cannot be read is
-    skipped and appended to `unreadable`.
+    skipped and appended to `unreadable`, and so is one that is not entered for its name (OddFolder).
 
     The folders are read through the long-path prefix: a file past 260 characters is
     FOUND (and then refused by name, with the length, where it cannot be processed)
@@ -1025,7 +1081,10 @@ def list_files(root, recurse, unreadable=None):
             try:
                 if e.is_dir():
                     if recurse and not link:
-                        stack.append(path)
+                        if not is_odd_name(e.name):
+                            stack.append(path)
+                        elif unreadable is not None:
+                            unreadable.append(OddFolder(path))
                     continue
                 if not e.is_file():
                     continue
@@ -1061,6 +1120,10 @@ def list_dirs(root, recurse, unreadable=None):
             except OSError:
                 continue
             path = os.path.join(cur, e.name)
+            if is_odd_name(e.name):
+                if unreadable is not None:
+                    unreadable.append(OddFolder(path))
+                continue
             found.append(path)
             if recurse and not link:
                 stack.append(path)
@@ -1079,10 +1142,10 @@ def read_input_dir_file(path):
         raise UsageError(f"--input-dir-file not found: {path}")
     try:
         with open(path, "r", encoding="utf-8-sig") as fh:
-            entries = [ln.strip() for ln in fh.read().splitlines()]
+            entries = fh.read().splitlines()
     except (OSError, UnicodeError) as e:
         raise UsageError(f"cannot read --input-dir-file: {path} ({e})") from None
-    entries = [e for e in entries if e]
+    entries = [e for e in entries if e.strip()]     # resolve_input_dirs takes the spaces off
     if not entries:
         raise UsageError(f"--input-dir-file lists no folders: {path}")
     return entries
