@@ -1,5 +1,7 @@
 """Audit round 60 (3.4.0-dev27): the six minors of the whole-series review of rounds 41-59.
 
+(m1 since round 63: such a file gets no EXIF either, an ERROR.)
+
 m1: copy-exif --compress-zip replaced a TIFF whose tags tiffraw cannot parse (a type of Exif 3, a tag given
 twice) with its ZIP, "[tags not checked]", and a private tag nothing carries was lost; compress mode 8
 refuses the same file. Now the EXIF is written and no ZIP: `OK+SKIP-ZIP (the tags cannot be read: ...)`.
@@ -87,21 +89,19 @@ UNPARSED = {"a type of Exif 3": [(315, 129, b"abc\0")],          # 4 bytes: the 
 
 @need_tools
 @pytest.mark.parametrize("odd", UNPARSED)
-def test_copy_exif_writes_no_zip_of_a_file_whose_tags_cannot_be_read(tmp_path, odd):
+def test_copy_exif_writes_nothing_into_a_file_whose_tags_cannot_be_read(tmp_path, odd):
     """dev26: `OK+ZIP [tags not checked: ...]`, exit 0, the TIFF replaced and its private tag 65000 gone.
-    compress mode 8 refuses the same file: so does copy-exif now, after the EXIF."""
+    compress mode 8 refuses the same file; copy-exif did after the EXIF, and since audit round 63 before
+    it: nobody could say what exiftool did to the file."""
     f = a_photo(tmp_path, colour(tags=[*UNPARSED[odd], (65000, 1, PRIVATE)]))
     make_jpeg(f.with_suffix(".jpg"), tmp_path / "plain")
     with pytest.raises(tiffraw.TiffRawError):
         tiffraw.read_structure(str(f))
+    before = md5(f)
     rc, out = run_backend(LANES[0], COPY_EXIF, ["--input-dir", f.parent, "--compress-zip"], tmp_path)
-    assert rc == 0, out
-    assert "OK+SKIP-ZIP (the tags cannot be read: " in out and f"| {f.name}" in out, out
-    assert "OK+ZIP" not in out and "tags not checked" not in out, out
-    with tifffile.TiffFile(str(f)) as t:
-        assert t.pages[0].compression == 1                      # no ZIP took its place
-        assert t.pages[0].tags.get(271).value == "FUJIFILM"     # the EXIF is in
-    assert private_of(f) == PRIVATE
+    assert rc == 1, out
+    assert f"ERROR (the tags of the TIFF cannot be read - nothing written) | {f.name} | tag " in out, out
+    assert md5(f) == before
     assert sorted(p.name for p in f.parent.iterdir()) == sorted([f.name, f.with_suffix(".jpg").name])
 
 

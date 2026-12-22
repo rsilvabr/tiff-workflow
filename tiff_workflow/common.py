@@ -42,8 +42,9 @@ import tempfile
 import threading
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import Enum
+from fractions import Fraction
 from stat import S_ISREG
 from typing import NamedTuple, Optional, Tuple
 
@@ -2342,6 +2343,411 @@ def _is_reduced(page, bo):
     t = page.tags.get(254)
     vals = tiffraw.numbers(t, bo) if t is not None else None
     return bool(vals) and int(vals[0]) & 1 == 1
+
+
+# --- What copy-exif carries (audit round 63) --------------------------------------------------------
+#
+# ONE list holds, per tag, its place, its code (what tiffraw.exif_directories reads), its name (what exiftool
+# is told) and the rule. exif_copy_plan decides with it, exif_copy_args and exif_copy_result are made from it:
+# as two lists, a tag slips between them (285 did, in the round's prototype). A tag that is in no row follows
+# "source".
+#
+#: the TIFF's stays, also its absence: it describes a picture or a file, and the JPEG's is another one
+LEAVE = "leave"
+#: the same, but only when the source is a RAF (its EXIF describes the preview inside it)
+LEAVE_RAF = "leave of a RAF"
+#: the TIFF's when it has text, else the source's; both filled and different: the TIFF's, and the line says so
+OWN_TEXT = "own text"
+#: the TIFF's when it has one, else the source's, without a word: it says which program wrote the file, and when
+OWN_FIRST = "own first"
+#: the source's replaces the TIFF's (the camera values)
+SOURCE = "source"
+#: the same, and a 0 of it means "unknown", as a 0/0 of any tag does: it replaces no value of the TIFF
+SOURCE_0 = "source, 0 is unknown"
+
+EXIF_COPY_TABLE = (
+    # size, orientation, how the samples are stored, previews
+    (LEAVE, "IFD0", {
+        254: "SubfileType", 255: "OldSubfileType", 256: "ImageWidth", 257: "ImageHeight", 258: "BitsPerSample",
+        259: "Compression", 262: "PhotometricInterpretation", 263: "Thresholding", 264: "CellWidth",
+        265: "CellLength", 266: "FillOrder", 273: "StripOffsets", 274: "Orientation", 277: "SamplesPerPixel",
+        278: "RowsPerStrip", 279: "StripByteCounts", 280: "MinSampleValue", 281: "MaxSampleValue",
+        284: "PlanarConfiguration", 290: "GrayResponseUnit", 291: "GrayResponseCurve", 317: "Predictor",
+        320: "ColorMap", 321: "HalftoneHints", 322: "TileWidth", 323: "TileLength", 324: "TileOffsets",
+        325: "TileByteCounts", 332: "InkSet", 337: "TargetPrinter", 338: "ExtraSamples", 339: "SampleFormat",
+        340: "SMinSampleValue", 341: "SMaxSampleValue", 512: "JPEGProc", 513: "ThumbnailOffset",
+        514: "ThumbnailLength", 515: "JPEGRestartInterval", 517: "JPEGLosslessPredictors",
+        518: "JPEGPointTransforms", 519: "JPEGQTables", 520: "JPEGDCTables", 521: "JPEGACTables",
+        530: "YCbCrSubSampling", 531: "YCbCrPositioning", 52553: "JXLDistance", 52554: "JXLEffort",
+        52555: "JXLDecodeSpeed"}),
+    (LEAVE, "ExifIFD", {
+        37121: "ComponentsConfiguration", 37122: "CompressedBitsPerPixel", 40962: "ExifImageWidth",
+        40963: "ExifImageHeight"}),
+    # resolution
+    (LEAVE, "IFD0", {282: "XResolution", 283: "YResolution", 296: "ResolutionUnit"}),
+    # colour
+    (LEAVE, "IFD0", {301: "TransferFunction", 318: "WhitePoint", 319: "PrimaryChromaticities",
+                     529: "YCbCrCoefficients", 532: "ReferenceBlackWhite"}),
+    (LEAVE, "ExifIFD", {40961: "ColorSpace", 42240: "Gamma"}),
+    # the page, and its place on a map
+    (LEAVE, "IFD0", {
+        285: "PageName", 286: "XPosition", 287: "YPosition", 297: "PageNumber", 33550: "PixelScale",
+        33920: "IntergraphMatrix", 33922: "ModelTiePoint", 34264: "ModelTransform", 34735: "GeoTiffDirectory",
+        34736: "GeoTiffDoubleParams", 34737: "GeoTiffAsciiParams", 42112: "GDALMetadata", 42113: "GDALNoData"}),
+    (LEAVE_RAF, "ExifIFD", {41486: "FocalPlaneXResolution", 41487: "FocalPlaneYResolution",
+                            41488: "FocalPlaneResolutionUnit"}),
+    (OWN_TEXT, "IFD0", {270: "ImageDescription", 315: "Artist", 33432: "Copyright"}),
+    (OWN_TEXT, "ExifIFD", {37510: "UserComment"}),
+    (OWN_FIRST, "IFD0", {11: "ProcessingSoftware", 269: "DocumentName", 305: "Software", 306: "ModifyDate",
+                         316: "HostComputer"}),
+    (OWN_FIRST, "ExifIFD", {42042: "RAWDevelopingSoftware", 42043: "ImageEditingSoftware",
+                            42044: "MetadataEditingSoftware"}),
+    (SOURCE_0, "IFD0", {18246: "Rating", 18249: "RatingPercent", 50736: "DNGLensInfo"}),
+    # an ApertureValue or MaxApertureValue of 0 would be f/1.0: a lens without contacts writes it too
+    (SOURCE_0, "ExifIFD", {
+        33434: "ExposureTime", 33437: "FNumber", 34850: "ExposureProgram", 34855: "ISO", 37378: "ApertureValue",
+        37381: "MaxApertureValue", 37382: "SubjectDistance", 37383: "MeteringMode", 37384: "LightSource",
+        37386: "FocalLength", 41989: "FocalLengthIn35mmFormat", 41996: "SubjectDistanceRange", 42034: "LensInfo"}),
+    # the rest by name: a blank one of the source must be named to be left out, a missing one to be told
+    (SOURCE, "IFD0", {
+        271: "Make", 272: "Model", 34118: "SEMInfo", 40091: "XPTitle", 40092: "XPComment", 40093: "XPAuthor",
+        40094: "XPKeywords", 40095: "XPSubject", 50341: "PrintIM", 50708: "UniqueCameraModel",
+        50709: "LocalizedCameraModel", 50735: "CameraSerialNumber", 50741: "MakerNoteSafety",
+        50898: "PanasonicTitle", 50899: "PanasonicTitle2", 51044: "FrameRate", 51058: "TStop", 51081: "ReelName",
+        51105: "CameraLabel"}),
+    (SOURCE, "ExifIFD", {
+        34852: "SpectralSensitivity", 34858: "TimeZoneOffset", 34859: "SelfTimerMode", 34864: "SensitivityType",
+        34865: "StandardOutputSensitivity", 34866: "RecommendedExposureIndex", 34867: "ISOSpeed",
+        34868: "ISOSpeedLatitudeyyy", 34869: "ISOSpeedLatitudezzz", 36864: "ExifVersion",
+        36867: "DateTimeOriginal", 36868: "CreateDate", 36873: "GooglePlusUploadCode", 36880: "OffsetTime",
+        36881: "OffsetTimeOriginal", 36882: "OffsetTimeDigitized", 37377: "ShutterSpeedValue",
+        37379: "BrightnessValue", 37380: "ExposureCompensation", 37385: "Flash", 37388: "SpatialFrequencyResponse",
+        37389: "Noise", 37393: "ImageNumber", 37394: "SecurityClassification", 37395: "ImageHistory",
+        37396: "SubjectArea", 37500: "MakerNotes", 37511: "LearningOptOutIn", 37520: "SubSecTime",
+        37521: "SubSecTimeOriginal", 37522: "SubSecTimeDigitized", 37888: "AmbientTemperature",
+        37889: "Humidity", 37890: "Pressure", 37891: "WaterDepth", 37892: "Acceleration",
+        37893: "CameraElevationAngle", 39321: "XiaomiSettings", 39424: "XiaomiModel", 40960: "FlashpixVersion",
+        40964: "RelatedSoundFile", 41483: "FlashEnergy", 41492: "SubjectLocation", 41493: "ExposureIndex",
+        41495: "SensingMethod", 41728: "FileSource", 41729: "SceneType", 41730: "CFAPattern",
+        41985: "CustomRendered", 41986: "ExposureMode", 41987: "WhiteBalance", 41988: "DigitalZoomRatio",
+        41990: "SceneCaptureType", 41991: "GainControl", 41992: "Contrast", 41993: "Saturation",
+        41994: "Sharpness", 41995: "DeviceSettingDescription", 41997: "DevelopmentType",
+        41998: "DevelopmentTypeDescription", 41999: "DistortionCorrection",
+        42000: "ChromaticAberrationCorrection", 42001: "ShadingCorrection", 42002: "NoiseReduction",
+        42016: "ImageUniqueID", 42032: "OwnerName", 42033: "SerialNumber", 42035: "LensMake", 42036: "LensModel",
+        42037: "LensSerialNumber", 42038: "ImageTitle", 42039: "Photographer", 42040: "ImageEditor",
+        42041: "CameraFirmware", 42080: "CompositeImage", 42081: "CompositeImageCount",
+        42082: "CompositeImageExposureTimes", 65000: "OwnerName", 65001: "SerialNumber", 65002: "Lens",
+        65100: "RawFile", 65101: "Converter", 65102: "WhiteBalance", 65105: "Exposure", 65106: "Shadows",
+        65107: "Brightness", 65108: "Contrast", 65109: "Saturation", 65110: "Sharpness", 65111: "Smoothness",
+        65112: "MoireFilter"}),
+    (SOURCE, "GPS", {
+        0: "GPSVersionID", 1: "GPSLatitudeRef", 2: "GPSLatitude", 3: "GPSLongitudeRef", 4: "GPSLongitude",
+        5: "GPSAltitudeRef", 6: "GPSAltitude", 7: "GPSTimeStamp", 8: "GPSSatellites", 9: "GPSStatus",
+        10: "GPSMeasureMode", 11: "GPSDOP", 12: "GPSSpeedRef", 13: "GPSSpeed", 14: "GPSTrackRef", 15: "GPSTrack",
+        16: "GPSImgDirectionRef", 17: "GPSImgDirection", 18: "GPSMapDatum", 19: "GPSDestLatitudeRef",
+        20: "GPSDestLatitude", 21: "GPSDestLongitudeRef", 22: "GPSDestLongitude", 23: "GPSDestBearingRef",
+        24: "GPSDestBearing", 25: "GPSDestDistanceRef", 26: "GPSDestDistance", 27: "GPSProcessingMethod",
+        28: "GPSAreaInformation", 29: "GPSDateStamp", 30: "GPSDifferential", 31: "GPSHPositioningError"}),
+)
+_EXIF_NAMES = {(d, code): name for _rule, d, tags in EXIF_COPY_TABLE for code, name in tags.items()}
+_EXIF_RULES = {(d, code): rule for rule, d, tags in EXIF_COPY_TABLE for code in tags}
+#: Where a tag belongs; cameras write some into the other directory, and exiftool puts them back.
+_EXIF_HOME = {code: d for d, code in _EXIF_NAMES if d != "GPS"}
+#: Pointers, whole blocks with rows of their own (XMP, IPTC, ICC, Photoshop) and Microsoft's own notes: no EXIF
+#: tag of the photo.
+_NOT_EXIF_TAGS = frozenset({330, 700, 33723, 34377, 34665, 34675, 34853, 37724, 40965, 59932, 59933})
+#: A date, its fraction and its zone are one moment: they come together or not at all.
+EXIF_DATES = ((("IFD0", 306), ("ExifIFD", 37520), ("ExifIFD", 36880)),
+              (("ExifIFD", 36867), ("ExifIFD", 37521), ("ExifIFD", 36881)),
+              (("ExifIFD", 36868), ("ExifIFD", 37522), ("ExifIFD", 36882)))
+#: Tags exiftool adds to a directory it makes or rebuilds: deleted in the same command where neither file has them.
+_EXIF_INVENTED = (("ExifIFD", 40961), ("ExifIFD", 37121), ("ExifIFD", 36864), ("GPS", 0))
+#: Texts that begin with 8 bytes naming their alphabet, and texts stored as another type than ASCII.
+_EXIF_CODED_TEXT = frozenset({("ExifIFD", 37510), ("GPS", 27), ("GPS", 28)})
+_EXIF_BYTE_TEXT = frozenset({("IFD0", c) for c in (40091, 40092, 40093, 40094, 40095, 50898, 50899)}
+                            | {("ExifIFD", 36864), ("ExifIFD", 40960)})
+#: Degrees, minutes, seconds (and hours): exiftool writes them as another three numbers with the same sum.
+_EXIF_SEXAGESIMAL = frozenset({("GPS", c) for c in (2, 4, 7, 20, 22)})
+_MAKER_NOTE = ("ExifIFD", 37500)
+#: Dates before this one are not believed when two files are compared: a camera whose clock was reset (the S3
+#: Pro and S5 Pro are of 2004 and 2007) or a computer without its battery would warn on every photo. The real
+#: pairs are of 2025, exported 2 to 145 days after the shot.
+_PLAUSIBLE_FROM = datetime(2010, 1, 1)
+
+
+def _exif_text(entry):
+    """The text of an entry up to its first NUL, without the padding around it."""
+    if entry is None or entry.value is None:
+        return ""
+    return entry.value.split(b"\0")[0].decode("utf-8", "replace").strip()
+
+
+def _exif_coded_text(entry, bo):
+    """The text of a UserComment (or a GPS text of its kind), whichever alphabet and byte order it is in."""
+    head, data = entry.value[:8], entry.value[8:]
+    if head == b"UNICODE\0":
+        if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+            bo, data = ("<" if data[:1] == b"\xff" else ">"), data[2:]
+        return data[:len(data) & ~1].decode("utf-16-le" if bo == "<" else "utf-16-be", "replace").strip("\0 ")
+    return data.strip(b"\0 ").decode("utf-8", "replace")
+
+
+def _exif_blank(key, entry):
+    """Whether an entry is an empty text: no character but spaces and NUL (511 spaces in every Fuji S3/S5
+    Copyright), or nothing at all."""
+    if entry.value is None:
+        return False
+    data = entry.value[8:] if key in _EXIF_CODED_TEXT else entry.value
+    if entry.count and entry.type not in (2, 129) and key not in _EXIF_CODED_TEXT | _EXIF_BYTE_TEXT:
+        return False
+    return not data.strip(b"\0 \t\r\n")
+
+
+def _exif_numbers(entry, bo):
+    """The numbers of an entry -- a RATIONAL as a Fraction, or (numerator, 0) where the denominator is 0 -- or
+    None for a type without numbers."""
+    if entry.value is None:
+        return None
+    if entry.type in (5, 10):
+        v = struct.unpack(f"{bo}{2 * entry.count}{'I' if entry.type == 5 else 'i'}", entry.value)
+        return [Fraction(v[i], v[i + 1]) if v[i + 1] else (v[i], 0) for i in range(0, len(v), 2)]
+    return tiffraw.numbers(tiffraw.Tag(entry.type, entry.count, entry.value, 0, len(entry.value)), bo)
+
+
+def _exif_unknown(key, entry, bo):
+    """Whether an entry only says "I do not know": every number of it 0/0, or 0 where the table says that 0
+    means that (a lens without contacts: FocalLength 0, FNumber 0, LensInfo 0 0 0 0)."""
+    numbers = _exif_numbers(entry, bo)
+    zero = _EXIF_RULES.get(key) == SOURCE_0
+    return bool(numbers) and all(n == (0, 0) or (zero and n == 0) for n in numbers)
+
+
+def same_exif_value(key, a, a_bo, b, b_bo):
+    """Two entries of tiffraw.exif_directories, of files of byte orders `a_bo` and `b_bo`, with the same value:
+    the same bytes; else numbers as numbers, fractions as fractions (to 1e-7: exiftool writes 70.5999 as
+    141341/2002, 1.4e-9 away; whole ones exactly), GPS coordinates and times as their sum, texts without the
+    padding at their end."""
+    if a.value is None or b.value is None:
+        return False
+    if key in _EXIF_CODED_TEXT:
+        return a.value == b.value or (
+            (a.value[:8] == b.value[:8] or not a.value[:8].strip(b"\0"))
+            and _exif_coded_text(a, a_bo) == _exif_coded_text(b, b_bo))
+    if a.type == b.type and a.value == b.value and (a_bo == b_bo or tiffraw.TYPE_SIZES.get(a.type) == 1):
+        return True
+    if a.type in (2, 129) and b.type in (2, 129) or key in _EXIF_BYTE_TEXT:
+        return a.value.rstrip(b"\0 ") == b.value.rstrip(b"\0 ")
+    if key == ("ExifIFD", 41730) and len(a.value) == len(b.value):     # two numbers, then the pattern
+        return a.value[4:] == b.value[4:] and b.value[:4] in (a.value[:4], a.value[1::-1] + a.value[3:1:-1])
+    x, y = _exif_numbers(a, a_bo), _exif_numbers(b, b_bo)
+    if x is None or y is None:
+        return a.value == b.value
+    if key in _EXIF_SEXAGESIMAL and not any(isinstance(n, tuple) for n in x + y):
+        return abs(sum(n / 60 ** i for i, n in enumerate(x)) - sum(n / 60 ** i for i, n in enumerate(y))) < 1e-9
+    if len(x) != len(y):
+        return False
+
+    def same(m, n):
+        if isinstance(m, tuple) or isinstance(n, tuple):        # 0/0, and n/0: endless
+            return isinstance(m, tuple) and isinstance(n, tuple) and bool(m[0]) == bool(n[0])
+        return m == n or (bool({a.type, b.type} & _REAL_TYPES) and not (m == int(m) and n == int(n))
+                          and abs(m - n) <= 1e-7 * max(abs(m), abs(n)))
+    return all(map(same, x, y))
+
+
+def _at_home(directories):
+    """{key: entry} of the tags copy-exif judges, each under the directory it belongs in."""
+    out = {}
+    for (d, code), entry in directories.entries.items():
+        if d == "InteropIFD" or code in _NOT_EXIF_TAGS:
+            continue
+        home = _EXIF_HOME.get(code, d) if d != "GPS" else d
+        if home == d or (home, code) not in directories.entries:
+            out[home, code] = entry
+    return out
+
+
+def _exif_filled_date(entry):
+    """The text of a date that says one (any digit from 1 to 9), else ""."""
+    text = _exif_text(entry)
+    return text if re.search("[1-9]", text) else ""
+
+
+def _plausible_date(text):
+    """The moment `text` names, or None: no date, one before _PLAUSIBLE_FROM or one in the future."""
+    try:
+        when = datetime.strptime(text[:19], "%Y:%m:%d %H:%M:%S")
+    except ValueError:
+        return None
+    return when if _PLAUSIBLE_FROM <= when <= datetime.now() + timedelta(days=1) else None
+
+
+def _tag_name(key):
+    return _EXIF_NAMES.get(key) or f"tag {key[1]}"
+
+
+class ExifCopy(NamedTuple):
+    """What the copy of one pair does (exif_copy_plan)."""
+    brings: dict        # {(directory, code): the source's entry}: what must be in the TIFF afterwards
+    left_out: tuple     # exiftool names left out of this pair, on top of the table's fixed ones
+    deletions: tuple    # the (directory, code) keys deleted in the same command
+    notes: tuple        # what the line says: [...]
+    warns: tuple        # the same, but each makes the line a WARN
+    changes: bool       # False: the TIFF already holds all of it (a second run)
+    dates: dict         # {tag name: its new text} of DateTimeOriginal / CreateDate where this copy changes them
+
+
+def exif_copy_plan(source, tiff, kind):
+    """What copying the EXIF of `source` onto `tiff` (both tiffraw.exif_directories) brings, leaves out,
+    deletes and says; `kind` is "JPEG" or "RAF". EXIF_COPY_TABLE decides, and on top of it, for every tag
+    (audit round 63): an empty text is never brought; a number that says "unknown" replaces no value of the
+    TIFF, and the line names it; a tag the source holds twice with different contents is not brought. Reads
+    nothing and writes nothing: a dry run says what the real run does."""
+    src, own = _at_home(source), _at_home(tiff)
+    brings: dict = {}
+    left_out: list = []
+    deletions: list = []
+    kept, unknown, twice, notes, warns = [], [], [], [], []
+    twice_keys = {(_EXIF_HOME.get(c, d) if d != "GPS" else d, c) for d, c in source.twice}
+
+    def filled(key):
+        return key in own and not _exif_blank(key, own[key])
+    members = {m for trio in EXIF_DATES for m in trio}
+    for key, entry in src.items():
+        rule = _EXIF_RULES.get(key, SOURCE)
+        if rule == LEAVE or (rule == LEAVE_RAF and kind == "RAF") or key in members:
+            continue
+        if key in twice_keys and key in _EXIF_NAMES:
+            twice.append(_tag_name(key))
+        elif _exif_blank(key, entry):
+            pass
+        elif rule == OWN_TEXT and filled(key):
+            if not same_exif_value(key, entry, source.byteorder, own[key], tiff.byteorder):
+                kept.append(_tag_name(key))
+        elif rule == OWN_FIRST and filled(key):
+            pass
+        elif filled(key) and _exif_unknown(key, entry, source.byteorder):
+            if not _exif_unknown(key, own[key], tiff.byteorder):
+                unknown.append(_tag_name(key))
+        else:
+            brings[key] = entry
+            continue
+        if key in _EXIF_NAMES:          # one without a name exiftool does not know, and does not copy
+            left_out.append(_EXIF_NAMES[key])
+    dates, replaced = {}, []
+    for trio in EXIF_DATES:
+        date = trio[0]
+        new, old = _exif_filled_date(src.get(date)), _exif_filled_date(own.get(date))
+        comes = bool(new) and date not in twice_keys and not (old and _EXIF_RULES[date] == OWN_FIRST)
+        differs = comes and new != old
+        was, now = old, new
+        for key in trio:
+            entry = src.get(key)
+            has = entry is not None and not _exif_blank(key, entry) and key not in twice_keys
+            if comes and has:
+                brings[key] = entry
+            elif entry is not None:
+                left_out.append(_EXIF_NAMES[key])
+            if key == date or not comes:
+                continue
+            dot = "." if key[1] in (37520, 37521, 37522) else ""
+            mine, its = _exif_text(own.get(key)), _exif_text(entry) if has else ""
+            was += dot + mine if mine else ""
+            now += dot + its if its else ""
+            if new != old:
+                if not has and key in own:
+                    deletions.append(key)       # the fraction or zone of another moment
+            elif mine and its and mine != its:
+                differs = True
+        if differs and date != ("IFD0", 306):
+            dates[_EXIF_NAMES[date]] = new
+            if old and (was, now) not in [r[1:] for r in replaced]:
+                what = "date replaced" if date == ("ExifIFD", 36867) else f"{_EXIF_NAMES[date]} replaced"
+                replaced.append((what, was, now))
+    if kept:
+        warns.append(f"kept the TIFF's own {', '.join(kept)}")
+    warns += [f"{what}: {was} -> {now}" for what, was, now in replaced]
+    if twice:
+        warns.append(f"twice in the {kind}, not copied: {', '.join(twice)}")
+    another = _another_photo(src, own)
+    if another:
+        warns.append(f"may be another photo: {'; '.join(another)}")
+    # exiftool puts them into the container of a '%' name too, and the copy would bring them from there
+    left_out += [_EXIF_NAMES[k] for k in _EXIF_INVENTED if k not in brings]
+    deletions += [k for k in _EXIF_INVENTED if k not in own and k not in brings]
+    changes = any(k not in own or not same_exif_value(k, e, source.byteorder, own[k], tiff.byteorder)
+                  for k, e in brings.items()) or any(k in own for k in deletions)
+    if unknown and changes:
+        notes.append(f"no value in the {kind}, kept the TIFF's own: {', '.join(unknown)}")
+    return ExifCopy(brings, tuple(left_out), tuple(deletions), tuple(notes), tuple(warns), changes, dates)
+
+
+def _another_photo(src, own):
+    """Why the TIFF may be another photo than the source, as texts for the line: both name another camera or
+    another moment, or the TIFF was saved before the source was taken -- the one thing a Hyper Utility TIFF,
+    which has no date of the shot, can show. A hint, never a refusal: a date or a name can have been corrected."""
+    out = []
+    for key in (("IFD0", 271), ("IFD0", 272), ("ExifIFD", 42033)):
+        mine, its = _exif_text(own.get(key)), _exif_text(src.get(key))
+        if mine and its and mine.lower() != its.lower():
+            out.append(f"{_EXIF_NAMES[key]} {mine} / {its}")
+    taken, mine = _exif_filled_date(src.get(("ExifIFD", 36867))), _exif_filled_date(own.get(("ExifIFD", 36867)))
+    shot = _plausible_date(taken)
+    if shot and mine != taken:
+        if _plausible_date(mine):
+            out.append("another DateTimeOriginal")
+        saved = _exif_filled_date(own.get(("IFD0", 306)))
+        when = _plausible_date(saved)
+        if when and shot - when > timedelta(days=1):
+            out.append(f"the TIFF is of {saved}, before the photo was taken: {taken}")
+    return out
+
+
+def exif_copy_args(kind, plan=None):
+    """The exiftool arguments of the table: `-EXIF:All#` (by value: `-EXIF:All` rounds, f/2.83 becomes 2.8)
+    without the source's IFD1 -- the JPEG's thumbnail, whose tags exiftool writes into page 0 -- and without
+    what the table and `plan` (None: the table alone) leave out. The exclusions name the EXIF group: XMP and
+    IPTC have rows of their own."""
+    fixed = [name for rule, _d, tags in EXIF_COPY_TABLE for name in tags.values()
+             if rule == LEAVE or (rule == LEAVE_RAF and kind == "RAF")]
+    out = ["-EXIF:All#", "--IFD1:all"] + [f"--EXIF:{n}" for n in fixed]
+    if plan is not None:
+        out += [f"--EXIF:{n}" for n in dict.fromkeys(plan.left_out)]
+    return out
+
+
+def exif_copy_deletions(plan):
+    """The assignments that delete, in the same command, what must not stay (plan.deletions)."""
+    return [f"-{d}:{_EXIF_NAMES[d, code]}=" for d, code in plan.deletions]
+
+
+def exif_copy_result(plan, source, before, after):
+    """What the write did not do as planned, read back with tiffraw: (names of the source that did not arrive
+    or arrived with another value, names of the TIFF that changed or went, names nobody asked for, whether the
+    maker note was written anew by exiftool). `before` and `after`: the TIFF's exif_directories."""
+    own, new = _at_home(before), _at_home(after)
+    missing, changed = [], []
+    for key, entry in plan.brings.items():
+        if key == _MAKER_NOTE:
+            if key not in new:
+                missing.append(_tag_name(key))
+        elif key not in new or not same_exif_value(key, entry, source.byteorder, new[key], after.byteorder):
+            missing.append(_tag_name(key))
+    moved = (273, 324, 513)                     # positions in the file
+    for key, entry in own.items():
+        if key in plan.brings or key in plan.deletions or key[1] in moved or entry.value is None:
+            continue
+        if key == _MAKER_NOTE and key in new:
+            continue
+        if key not in new or not same_exif_value(key, entry, before.byteorder, new[key], after.byteorder):
+            changed.append(_tag_name(key))
+    changed += [_tag_name(k) for k in plan.deletions if k in own and k in new]
+    added = [_tag_name(k) for k in new if k not in own and k not in plan.brings]
+    note, was, now = plan.brings.get(_MAKER_NOTE), own.get(_MAKER_NOTE), new.get(_MAKER_NOTE)
+    rewritten = now is not None and now.value != (note or was or now).value and (
+        was is None or was.value != now.value)
+    return missing, changed, added, rewritten
 
 
 def tags_unreadable(path):

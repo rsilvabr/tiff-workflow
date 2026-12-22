@@ -40,6 +40,9 @@ def hostile_folder(tmp_path, *names):
         if n.lower().endswith((".jpg", ".jpeg")):
             subprocess.run(["magick", "-size", "64x48", "gradient:", str(plain / n)],
                            check=True, capture_output=True, timeout=120)
+            # with a camera tag: a JPEG without EXIF is `WARN (nothing to copy: ...)` since round 63
+            subprocess.run(["exiftool", "-q", "-overwrite_original", "-EXIF:Model=FinePixS5Pro", str(plain / n)],
+                           check=True, capture_output=True, timeout=120)
         else:
             make_tiff(plain / n)
     work = tmp_path / HOSTILE

@@ -553,6 +553,9 @@ class TestCopyExifVariantAndHeuristicNames:
         work = tmp_path / "S5pro"
         work.mkdir()
         make_tiff(work / "foto_1.tif")
+        # the JPEG's camera: another Make is a WARN, "may be another photo" (round 63)
+        subprocess.run(["exiftool", "-q", "-overwrite_original", "-Make=FUJIFILM", str(work / "foto_1.tif")],
+                       capture_output=True, check=True, timeout=120)
         self._make_fuji_jpeg(work / "foto.jpg")
 
         result = run_ps(lane, script, ["--input-dir", str(work)], tmp_path)

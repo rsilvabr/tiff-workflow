@@ -14,6 +14,7 @@ JPEG), 2 when the command line cannot run as written. docs/README_copy_exif.md h
 reference.
 """
 
+import json
 import os
 import re
 import shutil
@@ -239,18 +240,23 @@ def find_jpeg_pair(run, tif, jpg_index):
     return None
 
 
-def _jpeg_copy_args(source, tag_source, icc_tag, target, self_copy=True):
+def _jpeg_copy_args(source, tag_source, icc_tag, target, self_copy=True, plan=None):
     """The exiftool tag arguments that copy the camera's EXIF onto the TIFF `target`.
     `source` is "JPEG" or "RAF"; `tag_source` the file the tags are read from (the JPEG/RAF
     itself, or the container made for a '%' name); `icc_tag` "-ICC_Profile" or "";
     `self_copy`: whether the TIFF's own IPTC is copied onto itself first (below; False for a TIFF
     without an IPTC tag of its own, _tiff_has_iptc_tag, and for a JPEG that brings no IPTC,
-    _brings_iptc).
+    _brings_iptc); `plan`: what tw.exif_copy_plan decided for this pair (None: the table alone).
+
+    The EXIF goes by the ONE table, tw.EXIF_COPY_TABLE (audit round 63): by value, without the
+    source's thumbnail directory, and without what describes the JPEG's picture or file -- its
+    resolution and colour tags made a 300 dpi TIFF one of 72 dpi, and gave a ProPhoto TIFF the
+    white point of sRGB.
 
     No -unsafe: it stamps the JPEG's GEOMETRY (ImageWidth/Height, ExifImageWidth/Height,
     Orientation) onto a TIFF whose dimensions legitimately differ (Capture One crops and
-    resizes). Those tags are excluded by name; the embedded thumbnail/preview images do not
-    belong on the TIFF either.
+    resizes). The names below, without a group, keep those out of the XMP copy as well; the
+    embedded thumbnail/preview images do not belong on the TIFF either.
 
     -IPTC:All does not copy IPTC:CodedCharacterSet, so a JPEG whose IPTC is UTF-8 landed
     on the TIFF as Latin: every Japanese keyword a '?' (audit round 28). The charset is
@@ -276,7 +282,8 @@ def _jpeg_copy_args(source, tag_source, icc_tag, target, self_copy=True):
     exiftool write files with minor errors it refuses today)."""
     own = ["-tagsfromfile", "@", "-IPTC:All"] + [f"--IPTC:{t}" for t in tw.IPTC_TIME_TAGS]
     tags = ((own if self_copy else [])
-            + ["-tagsfromfile", tag_source, "-EXIF:All", "-XMP:All", "-IPTC:All",
+            + ["-tagsfromfile", tag_source] + tw.exif_copy_args(source, plan)
+            + ["-XMP:All", "-IPTC:All",
                "-IPTC:CodedCharacterSet<IPTC:CodedCharacterSet",
                "--ImageWidth", "--ImageHeight", "--ImageLength",
                "--ExifImageWidth", "--ExifImageHeight", "--PixelXDimension", "--PixelYDimension",
@@ -287,6 +294,8 @@ def _jpeg_copy_args(source, tag_source, icc_tag, target, self_copy=True):
         tags += ["--FocalPlaneXResolution", "--FocalPlaneYResolution", "--FocalPlaneResolutionUnit"]
     if icc_tag:
         tags.append(icc_tag)
+    if plan is not None:
+        tags += tw.exif_copy_deletions(plan)
     tags.append(target)
     return tags
 
@@ -309,6 +318,100 @@ def _brings_iptc(source):
         return bool(tw.exiftool(["-s", "-s", "-s", "-IPTC:All", source]).strip())
     except tw.ToolError:
         return True
+
+
+class Exif(NamedTuple):
+    """Both sides of a pair as tiffraw.exif_directories read them, and what the copy does with them
+    (tw.exif_copy_plan). `nothing`: why there is nothing to copy, or ""."""
+    source: tw.tiffraw.ExifDirectories
+    before: tw.tiffraw.ExifDirectories
+    plan: tw.ExifCopy
+    nothing: str = ""
+
+
+#: The dates a TIFF can hold once more in its XMP or IPTC, and the EXIF date each one repeats.
+_DATE_TWINS = {"XMP-photoshop:DateCreated": "DateTimeOriginal", "XMP-exif:DateTimeOriginal": "DateTimeOriginal",
+               "IPTC:DateCreated": "DateTimeOriginal", "XMP-xmp:CreateDate": "CreateDate",
+               "XMP-exif:DateTimeDigitized": "CreateDate", "IPTC:DigitalCreationDate": "CreateDate"}
+
+
+def _stale_dates(tiff, source, before, dates):
+    """["XMP-photoshop:DateCreated is still 2025:03:09 11:12:07"] for the XMP and IPTC dates of the TIFF that
+    contradict the EXIF date this copy brings (`dates`, ExifCopy.dates): programs that prefer the XMP go on
+    showing the old one, and copy-exif does not change it. A date the JPEG's own XMP or IPTC brings counts as
+    the TIFF's. Asked only when a date changes, so not on a second run."""
+    if not dates or not any(("IFD0", c) in before.entries for c in (700, 33723, 34377)):
+        return []
+    args = ["-j", "-G1", *(f"-{t}" for t in _DATE_TWINS)]
+    try:
+        found = {}
+        for path in (tiff, source):
+            data = json.loads(tw.exiftool(args + [path]))
+            found.update({k: str(v) for k, v in data[0].items() if k in _DATE_TWINS})
+    except (tw.ToolError, ValueError, LookupError, AttributeError):
+        return ["the TIFF's XMP and IPTC dates could not be read"]
+
+    def digits(text):
+        return re.sub(r"\D", "", text[:19])
+    return [f"{tag} is still {value}" for tag, value in found.items()
+            if _DATE_TWINS[tag] in dates and digits(value)
+            and not digits(dates[_DATE_TWINS[tag]]).startswith(digits(value))]
+
+
+def _read_exif(p, icc_policy):
+    """(Exif, None), or (None, the ERROR line): what this pair's copy does, decided from the EXIF of both
+    files before anything is written (audit round 63). A JPEG or RAF whose EXIF cannot be read is not one
+    without EXIF; a TIFF whose tags cannot be read (one given twice, a type of Exif 3) is left alone: nobody
+    could say what the copy did to it."""
+    try:
+        source = tw.tiffraw.exif_directories(p.jpeg)
+    except tw.tiffraw.TiffRawError as e:
+        why = tw.open_problem(p.jpeg) or tw.one_line(tw.without_paths(e, [p.jpeg]))
+        return None, f"ERROR (the EXIF of {os.path.basename(p.jpeg)} cannot be read: {why}) | {p.tif_name}"
+    why = tw.tags_unreadable(p.tiff)
+    if not why:
+        try:
+            before = tw.tiffraw.exif_directories(p.tiff)
+        except tw.tiffraw.TiffRawError as e:
+            why = tw.open_problem(p.tiff) or tw.one_line(tw.without_paths(e, [p.tiff]))
+        else:
+            odd = [(k, e.why) for k, e in before.entries.items() if e.value is None and e.why != "not loaded"]
+            if odd:
+                why = f"{odd[0][0][0]} tag {odd[0][0][1]}: {odd[0][1]}"
+            elif before.twice:
+                why = "{} tag {} is there twice".format(*min(before.twice))
+    if why:
+        return None, f"ERROR (the tags of the TIFF cannot be read - nothing written) | {p.tif_name} | {why}"
+    plan = tw.exif_copy_plan(source, before, p.source)
+    nothing = ""
+    if not plan.brings and not _brings_blocks(p.jpeg, icc_policy != "never" and p.source != "RAF"):
+        nothing = "nothing to copy: {} has no EXIF{}".format(
+            os.path.basename(p.jpeg), " of a camera" if source.entries else "")
+    stale = [] if nothing else _stale_dates(p.tiff, p.jpeg, before, plan.dates)
+    if stale:
+        plan = plan._replace(warns=(*plan.warns, *stale))
+    return Exif(source, before, plan, nothing), None
+
+
+def _brings_blocks(source, icc):
+    """Whether a JPEG or RAF that brings no EXIF holds XMP or IPTC (or, with `icc`, a profile) to copy. True
+    when exiftool cannot say: the copy is then tried."""
+    try:
+        return bool(tw.exiftool(["-s", "-s", "-s", "-XMP:All", "-IPTC:All"]
+                                + (["-ICC_Profile:All"] if icc else []) + [source]).strip())
+    except tw.ToolError:
+        return True
+
+
+def _exiftool_sentence(output, paths):
+    """What exiftool gave as the reason of a failure, for the line: its first "Error: ...", else its first
+    "Warning: ...", without the paths."""
+    said = tw.without_paths(output or "", paths)
+    for word in ("Error", "Warning"):
+        m = re.search(rf"^\s*{word}:\s*(.+?)[\s-]*$", said, re.M)
+        if m:
+            return f"exiftool: {m.group(1)}"
+    return ""
 
 
 class ZipStaged(NamedTuple):
@@ -470,6 +573,65 @@ def _dry_refusal(run, p, final_dir):
     return None
 
 
+def _write_exif(p, exif, target, icc_tag, own, warns):
+    """The one exiftool command that writes the EXIF (and XMP, IPTC) of the pair onto `target`, and its
+    result read back with tiffraw (audit round 63): None, or the ERROR line. What did not arrive as it is in
+    the source goes into `warns`. `own`: see process_pair."""
+    name = p.tif_name
+    # exiftool expands printf codes in the -tagsfromfile ARGUMENT: a JPEG named `50%off.jpg`
+    # is read as `50ff.jpg`, exiftool warns and STILL EXITS 0. Park the tags in a container
+    # with a safe name first; a name without '%' is passed through untouched.
+    try:
+        jpeg_meta = tw.backup_tiff_metadata(p.jpeg, target)
+    except tw.ToolError as e:
+        why = _exiftool_sentence(e.output, [p.jpeg])
+        return f"ERROR (metadata container failed - EXIF copy refused) | {name}{f' | {why}' if why else ''}"
+    if jpeg_meta:
+        own.append(jpeg_meta)
+    jpeg_tag_source = jpeg_meta or p.jpeg
+
+    # The TIFF's own IPTC is copied onto itself only when the JPEG brings IPTC (audit round 62): with
+    # a camera's JPEG the self-copy cut long values, wrote into rare Photoshop records and merged two
+    # IPTC blocks. The `and` stops first for a TIFF without an IPTC tag: no extra exiftool call.
+    self_copy = _tiff_has_iptc_tag(target) is not False and _brings_iptc(p.jpeg)
+    tags = _jpeg_copy_args(p.source, jpeg_tag_source, icc_tag, target, self_copy=self_copy, plan=exif.plan)
+
+    # ONE -q, not two: the second suppresses WARNINGS, and a warning is the only signal
+    # exiftool gives when the tagsfromfile source could not be opened -- it still exits 0.
+    try:
+        out = tw.exiftool(["-q", "-overwrite_original", "-P"] + tags, merge_stderr=True)
+        copied = True
+    except tw.ToolError as e:
+        out, copied = e.output or "", False
+    tw.remove_quietly(jpeg_meta)
+    # Only "Error opening file" is fatal: the SOURCE was never read. A JPEG that carries
+    # nothing writable reports differently and stays non-fatal.
+    # The phrase is looked for in what exiftool SAID, without the command's paths: a folder
+    # named "Error opening file [x]" made every TIFF an ERROR (audit round 36, F2-2-07).
+    paths = [p.jpeg, jpeg_tag_source, target]
+    if not copied or re.search("Error opening file", tw.without_paths(out, paths), re.I):
+        # asked before a copy in --output-dir goes: then it would be "not there"
+        why = tw.write_problem(target) or _exiftool_sentence(out, paths)
+        return f"ERROR (exiftool EXIF) | {name}{f' | {why}' if why else ''}"
+
+    try:
+        after = tw.tiffraw.exif_directories(target)
+    except tw.tiffraw.TiffRawError as e:
+        return (f"ERROR (the EXIF cannot be read back) | {name} | "
+                f"{tw.open_problem(target) or tw.one_line(tw.without_paths(e, [target]))}")
+    missing, changed, added, note_rewritten = tw.exif_copy_result(exif.plan, exif.source, exif.before, after)
+    if changed:
+        where = " | it was written in place: compare it with your backup" if tw.same_path(target, p.tiff) else ""
+        return f"ERROR (exiftool changed tags of the TIFF's own: {', '.join(changed)}) | {name}{where}"
+    if missing:
+        warns.append(f"not copied as it is in the {p.source}: {', '.join(missing)}")
+    if added:
+        warns.append(f"added by exiftool: {', '.join(added)}")
+    if note_rewritten:
+        warns.append("maker note rewritten by exiftool")
+    return None
+
+
 def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
     """process_pair's work. `own`: the files of this pair that exist only while it works
     (process_pair removes them when this raises)."""
@@ -486,7 +648,6 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
     # EXACT stem match.
     heur = bool(p.used_base and p.used_base.lower() != p.tif_base.lower()
                 and p.kind == "heuristic")
-    ok_prefix = "WARN (heuristic JPEG match)" if heur else "OK"
     heur_suffix = f" | TIFF base '{p.tif_base}' matched JPEG base '{p.used_base}'" if heur else ""
     raw_suffix = " [EXIF from RAW]" if p.source == "RAF" else ""
     jpeg_name = os.path.basename(p.jpeg)
@@ -515,12 +676,25 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
         tail = tw.folded_reason_tail(why, ", which exiftool would write the camera's tags into too")
         return PairResult(f"SKIP (EXIF not copied - {why}{tail}) | {name}")
 
+    # What the copy brings, leaves and says, from the EXIF of both files (audit round 63): before the
+    # dry-run return, so that a dry run names the date it would replace.
+    exif, failed = _read_exif(p, opt["icc_policy"].lower())
+    if failed:
+        return PairResult(failed)
+    warns, notes = list(exif.plan.warns), list(exif.plan.notes)
+
+    def said():
+        return "".join(f" [{t}]" for t in warns + notes)
+
     if opt["dry_run"]:
         refusal = _dry_refusal(run, p, final_dir)
         if refusal:
             return PairResult(refusal)
+        if exif.nothing:
+            return PairResult(f"WARN ({exif.nothing}) | {name}")
         zip_info = " + ZIP" if opt["compress_zip"] else ""
-        return PairResult(f"DRY (EXIF{zip_info}) | {name} <= {jpeg_name}{raw_suffix}")
+        head = f"WARN (dry run: EXIF{zip_info})" if warns else f"DRY (EXIF{zip_info})"
+        return PairResult(f"{head} | {name} <= {jpeg_name}{raw_suffix}{said()}")
 
     timeout = opt["magick_timeout"] if opt["magick_timeout"] > 0 else 30
 
@@ -533,6 +707,9 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
             # pages here (scanner RGB+IR files).
             if not tw.tiff_has_only_subfile_pages(tiff, pc.count, tw.THUMBNAIL_PAGE_TYPES, timeout):
                 return PairResult(f"MULTI ({pc.count} IFDs -- skipped) | {name}", multi=tiff)
+
+    if exif.nothing and not opt["compress_zip"]:
+        return PairResult(f"WARN ({exif.nothing}) | {name}")
 
     icc_policy = opt["icc_policy"].lower()
     tiff_has_icc = False
@@ -630,48 +807,27 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
             tw.remove_quietly(copy_tmp)
             return f"ERROR (copy to OutputDir failed) | {name}: {e}"
 
-    # exiftool expands printf codes in the -tagsfromfile ARGUMENT: a JPEG named `50%off.jpg`
-    # is read as `50ff.jpg`, exiftool warns and STILL EXITS 0. Park the tags in a container
-    # with a safe name first; a name without '%' is passed through untouched.
-    try:
-        jpeg_meta = tw.backup_tiff_metadata(p.jpeg, tiff_target)
-    except tw.ToolError:
-        drop_copy()
-        return PairResult(f"ERROR (metadata container failed - EXIF copy refused) | {name}")
-    if jpeg_meta:
-        own.append(jpeg_meta)
-    jpeg_tag_source = jpeg_meta or p.jpeg
+    if not exif.nothing:
+        failed = _write_exif(p, exif, tiff_target, icc_tag, own, warns)
+        if failed:
+            drop_copy()
+            return PairResult(failed)
 
-    # The TIFF's own IPTC is copied onto itself only when the JPEG brings IPTC (audit round 62): with
-    # a camera's JPEG the self-copy cut long values, wrote into rare Photoshop records and merged two
-    # IPTC blocks. The `and` stops first for a TIFF without an IPTC tag: no extra exiftool call.
-    self_copy = _tiff_has_iptc_tag(tiff_target) is not False and _brings_iptc(p.jpeg)
-    tags = _jpeg_copy_args(p.source, jpeg_tag_source, icc_tag, tiff_target, self_copy=self_copy)
-
-    # ONE -q, not two: the second suppresses WARNINGS, and a warning is the only signal
-    # exiftool gives when the tagsfromfile source could not be opened -- it still exits 0.
-    try:
-        out = tw.exiftool(["-q", "-overwrite_original", "-P"] + tags, merge_stderr=True)
-        copied = True
-    except tw.ToolError:
-        out, copied = "", False
-    tw.remove_quietly(jpeg_meta)
-    # Only "Error opening file" is fatal: the SOURCE was never read. A JPEG that carries
-    # nothing writable reports differently and stays non-fatal.
-    # The phrase is looked for in what exiftool SAID, without the command's paths: a folder
-    # named "Error opening file [x]" made every TIFF an ERROR (audit round 36, F2-2-07).
-    said = tw.without_paths(out, [p.jpeg, jpeg_tag_source, tiff_target])
-    if not copied or re.search("Error opening file", said, re.I):
-        why = tw.write_problem(tiff_target)     # before the copy goes: then it is "not there"
-        drop_copy()
-        return PairResult(f"ERROR (exiftool EXIF) | {name}{f' | {why}' if why else ''}")
+    def head(ok, warn):
+        """The first words of the line: `ok`, or with something to say the same as a WARN."""
+        if heur:
+            return "WARN (heuristic JPEG match)"
+        if exif.nothing:
+            return f"WARN ({exif.nothing}{warn})"
+        return f"WARN (EXIF copied{warn})" if warns else ok
 
     if not opt["compress_zip"]:
         failed = land_copy()
         if failed:
             return PairResult(failed)
         copy_note = f" -> {final_dir}" if tiff_copied else ""
-        return PairResult(f"{ok_prefix} | {name} <= {jpeg_name}{copy_note}{heur_suffix}{raw_suffix}")
+        return PairResult(f"{head('OK', '')} | {name} <= {jpeg_name}{copy_note}{heur_suffix}{raw_suffix}"
+                          f"{said()}")
 
     # The TIFF as the ZIP step reads it, its EXIF written (exiftool -P kept its write time):
     # the staged ZIP lands over it only while it is still this file (audit round 35, F1-3-06).
@@ -697,9 +853,9 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
         failed = land_copy()
         if failed:
             return PairResult(failed)
-        head = (f"WARN (heuristic JPEG match, already {comp} -- ZIP skipped)" if heur
-                else f"OK+SKIP-ZIP ({comp})")
-        return PairResult(f"{head} | {name}{heur_suffix}{raw_suffix}")
+        first = (f"WARN (heuristic JPEG match, already {comp} -- ZIP skipped)" if heur
+                 else head(f"OK+SKIP-ZIP ({comp})", f", already {comp} -- ZIP skipped"))
+        return PairResult(f"{first} | {name}{heur_suffix}{raw_suffix}{said()}")
 
     # Run-scoped prefix: the interrupt cleanup only removes this run's staged files
     staging_name = tw.staged_name(run.run_id, p.dest_name)
@@ -717,7 +873,8 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
             if why:
                 return PairResult(f"ERROR ({why}) | {name} | {final_dst}")
         if there != "absent" and not opt["overwrite"]:
-            return PairResult(f"OK+SKIP-ZIP (exists) | {name}{raw_suffix}")
+            return PairResult(f"{head('OK+SKIP-ZIP (exists)', ', ZIP exists')} | {name}{raw_suffix}{said()}"
+                              if not heur else f"OK+SKIP-ZIP (exists) | {name}{raw_suffix}{said()}")
         dst_seen = there != "absent"
         if dst_seen:
             dst_seen_as = tw.file_identity(final_dst)
@@ -732,13 +889,12 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
         failed = land_copy()
         if failed:
             return PairResult(failed)
-        head = (f"WARN (heuristic JPEG match, {zipped.skip} -- ZIP skipped)" if heur
-                else f"OK+SKIP-ZIP ({zipped.skip})")
-        return PairResult(f"{head} | {name}{heur_suffix}{raw_suffix}")
+        first = (f"WARN (heuristic JPEG match, {zipped.skip} -- ZIP skipped)" if heur
+                 else head(f"OK+SKIP-ZIP ({zipped.skip})", f", {zipped.skip} -- ZIP skipped"))
+        return PairResult(f"{first} | {name}{heur_suffix}{raw_suffix}{said()}")
 
     drop_copy()
-    head = "WARN (heuristic JPEG match)" if heur else "OK+ZIP"
-    return PairResult(f"{head} | {name} <= {jpeg_name}{heur_suffix}{raw_suffix}",
+    return PairResult(f"{head('OK+ZIP', ', ZIP ok')} | {name} <= {jpeg_name}{heur_suffix}{raw_suffix}{said()}",
                       staged=staging_name,
                       src_length=read_length, src_mtime_ns=read_mtime_ns, dst_seen=dst_seen,
                       dst_seen_as=dst_seen_as)

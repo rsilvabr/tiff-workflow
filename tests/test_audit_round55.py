@@ -25,6 +25,7 @@ wrote is read back by it and by tifffile, never by ImageMagick. Hostile folder a
 
 import hashlib
 import os
+import re
 import stat
 import struct
 import subprocess
@@ -529,22 +530,19 @@ def test_delete_keeps_a_backup_it_cannot_read_once(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("odd", ["a private tag twice", "a type of Exif 3"])
-def test_copy_exif_writes_no_zip_of_a_file_with_a_tag_nobody_reads(tmp_path, odd):
-    """Its tags cannot be checked after the ZIP: the EXIF is written and no ZIP (audit round 60, the
-    whole-series review's m1; until then `OK+ZIP [tags not checked: ...]`, and a private tag was lost).
-    A wrong kind is refused for that reason first."""
+def test_copy_exif_leaves_a_file_with_a_tag_nobody_reads_alone(tmp_path, odd):
+    """Its tags cannot be checked after a write. Audit round 60 wrote the EXIF and no ZIP (until then
+    `OK+ZIP [tags not checked: ...]`, and a private tag was lost); since round 63 the EXIF is not
+    written either: an ERROR, the file as it was. That comes before the question of a wrong kind."""
     files, folder = folder_of(tmp_path, {
         "good": [dict(colour(RGB), tags=ODD[odd])],
         "lost": [dict(gray(BLACK, ALPHA, planar=2), tags=ODD[odd])]},
         make_jpeg(tmp_path / "j.jpg", tmp_path / "plain"))
-    before = {case: tiffgen.read(f) for case, f in files.items()}
+    before = {case: md5(f) for case, f in files.items()}
     rc, out = run_backend(LANES[0], COPY_EXIF, ["--input-dir", folder, "--compress-zip"], tmp_path)
-    assert rc == 0, out
-    assert judged(before["good"], files["good"]) == ""
-    assert tiffgen.read(files["good"])[0][1][259] == (1,)
-    assert "OK+SKIP-ZIP (the tags cannot be read: tag " in out and f"| {files['good'].name}" in out, out
-    assert f"OK+SKIP-ZIP (page 0 {LOST}) | {files['lost'].name}" in out, out
-    assert np.array_equal(tiffgen.read(files["lost"])[0][0], before["lost"][0][0])
+    assert rc == 1, out
+    assert len(re.findall(r"ERROR \(the tags of the TIFF cannot be read - nothing written\) \| .* \| tag ", out)) == 2, out
+    assert {case: md5(f) for case, f in files.items()} == before
 
 
 # --- what an earlier version left: Delete OLD_TIFFs, Restore -----------------------------------
@@ -768,7 +766,8 @@ def block_resolution(path):
 def test_a_photoshop_tiff_of_another_resolution_is_compressed(tmp_path, monkeypatch, capsys, ppi,
                                                               percent, how):
     """In a path with a `%` ImageMagick sets the resolution in the Photoshop block to the TIFF's new
-    one, the JPEG's: the first version of this round said `Photoshop:XResolution: 240 -> 300`."""
+    one, the JPEG's: the first version of this round said `Photoshop:XResolution: 240 -> 300`. Since
+    round 63 the TIFF keeps its own resolution, so there is no new one."""
     monkeypatch.setattr(sys.modules[__name__], "FOLDER", FOLDER if percent else FOLDER[:-4])
     folder = tmp_path / FOLDER
     folder.mkdir()
@@ -785,8 +784,8 @@ def test_a_photoshop_tiff_of_another_resolution_is_compressed(tmp_path, monkeypa
         rc, out = compress(folder, monkeypatch, capsys, 8)
         assert rc == 0 and "OK (Uncompressed -> ZIP)" in out, out
     assert judged(before, f) == "" and tiffgen.read(f)[0][1][259] == (8,)
-    assert tiffgen.read(f)[0][1][282] == (300, 1)
-    assert block_resolution(f) == ["300" if percent else str(ppi)] * 2
+    assert tiffgen.read(f)[0][1][282] == (ppi, 1)
+    assert block_resolution(f) == [str(ppi)] * 2
     assert b"a layer's name" in bytes(tiffgen.read(f)[0][1][34377])
 
 

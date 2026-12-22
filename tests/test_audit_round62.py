@@ -385,18 +385,35 @@ def sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+#: what copy-exif writes otherwise since audit round 63: the resolution, program, date, colour and copyright stay
+#: the TIFF's, the APEX values are exact, nothing empty and nothing invented is written
+MENDED = ({("IFD0", c) for c in (282, 283, 296, 305, 306, 318, 319, 33432)}
+          | {("ExifIFD", c) for c in (37121, 37377, 37378, 37379, 37381, 37510, 40961, 42240)}
+          | {("GPS", 0), ("IFD0", 34853)})
+
+
+def stored(path):
+    """(the tags of every page but the first, the bytes of every strip) of a TIFF."""
+    s = tiffraw.read_structure(str(path))
+    data = Path(path).read_bytes()
+    strips = [data[int(o):int(o) + int(n)] for p in s.pages
+              for o, n in zip(tiffraw.numbers(p.tags[273], s.byteorder), tiffraw.numbers(p.tags[279], s.byteorder))]
+    return ([{c: t.value for c, t in p.tags.items() if c != 273} for p in s.pages[1:]],
+            hashlib.sha256(b"".join(strips)).hexdigest())
+
+
 @need_tools
 @pytest.mark.skipif(not os.environ.get("TW_FIXTURES"), reason="TW_FIXTURES (the owner's real fixtures) not set")
 @pytest.mark.parametrize("session", REAL_SESSIONS)
-def test_copy_exif_on_the_real_sessions_writes_what_v340_wrote(tmp_path, v340, session):
-    """The owner's normal run must not change: copy-exif on copies of the real S5 Pro session (5 pairs) and the
-    S3 Pro one (2 TIFFs from RAF), by v3.4.0-dev29 and by this version -- the same bytes, TIFF by TIFF (copy-exif's
-    output is deterministic, the round-62 planner's p08)."""
+def test_copy_exif_on_the_real_sessions_differs_from_v340_only_in_these_tags(tmp_path, v340, session):
+    """copy-exif on copies of the real S5 Pro session (5 pairs) and the S3 Pro one (2 TIFFs from RAF), by
+    v3.4.0-dev29 and by this version. Until audit round 63 the bytes were the same, TIFF by TIFF; since then the
+    picture, every other page and every tag are the same but for those round 63 mended (MENDED)."""
     src = Path(os.environ["TW_FIXTURES"]) / "fuji_s3s5" / session
     if not src.is_dir():
         pytest.skip(f"{src} not there")
     env = dict(os.environ, TIFFWORKFLOW_SETTINGS="", TIFFWORKFLOW_NO_GAIN="", PYTHONIOENCODING="utf-8")
-    hashes = {}
+    hashes, read = {}, {}
     for who, entry in (("v3.4.0-dev29", v340), ("this", ROOT / "convert_tiff.py")):
         folder = tmp_path / who / session
         folder.mkdir(parents=True)
@@ -408,7 +425,13 @@ def test_copy_exif_on_the_real_sessions_writes_what_v340_wrote(tmp_path, v340, s
         tifs = [n for n in REAL_SESSIONS[session] if n.endswith(".TIF")]
         assert r.returncode == 0 and f"Done: {len(tifs)} OK" in out, out[-3000:]
         hashes[who] = {n: sha256(folder / n) for n in tifs}
-    assert hashes["this"] == hashes["v3.4.0-dev29"]
+        read[who] = {n: (tiffraw.exif_directories(folder / n).entries, *stored(folder / n)) for n in tifs}
+    for n in hashes["this"]:
+        (new, pages, picture), (old, old_pages, old_picture) = read["this"][n], read["v3.4.0-dev29"][n]
+        assert pages == old_pages and picture == old_picture, n
+        differ = {k for k in set(new) | set(old) if new.get(k) != old.get(k) and k[1] not in (273, 34665, 34853)}
+        assert differ <= MENDED and {("IFD0", 306), ("IFD0", 318), ("ExifIFD", 37381)} <= differ, (n, differ)
+        assert (("IFD0", 282) in differ) == ("S3Pro" in session), n                  # 300 dpi, not 72
     assert all(hashes["this"][n] != sha256(src / n) for n in hashes["this"])     # the EXIF was written
 
 
@@ -457,6 +480,9 @@ TIMED = [dict(ifd=[(305, "A", "Capture One")], exif=E("2020:02:02 00:00:00"),
               + tiffdirs.ds(2, 60, "150212"))]
 
 
+DATED = ("S21_normal_iptc_xmp", "timed")
+
+
 def blocks(path):
     """The bytes of page 0's IPTC tag (33723) and Photoshop block (34377), None where absent."""
     tags = tiffraw.read_structure(str(path)).pages[0].tags
@@ -490,7 +516,9 @@ def test_copy_exif_with_a_camera_jpeg_leaves_the_tiffs_own_iptc_byte_for_byte(tm
     rc, out = copy_exif(root, monkeypatch, capsys)
     assert rc == 0, out
     for shape, f in files.items():
-        assert f"OK | {f.name}" in out, (shape, out)
+        # two of them have a date of their own, which the JPEG's replaces: said since round 63
+        head = "WARN (EXIF copied) | " if shape in DATED else "OK | "
+        assert f"] {head}{f.name}" in out, (shape, out)
         assert blocks(f) == before[shape], shape
         assert tiffraw.read_structure(str(f)).pages[0].tags[34665], shape        # the EXIF is in
     assert tw.exiftool(["-s", "-s", "-s", "-EXIF:Make", str(files["timed"])]).strip() == "FUJIFILM"
@@ -508,7 +536,8 @@ def test_copy_exif_compress_zip_keeps_the_tiffs_own_iptc(tmp_path, monkeypatch, 
     assert rc == 1, out
     for shape in shapes:
         f = files[shape]
-        assert f"OK+ZIP | {f.name}" in out, (shape, out)
+        head = "WARN (EXIF copied, ZIP ok) | " if shape in DATED else "OK+ZIP | "
+        assert f"] {head}{f.name}" in out, (shape, out)
         assert tiffraw.read_structure(str(f)).pages[0].tags[259].value[:1] in (b"\x08",), shape   # Deflate
         assert datasets(f) == before[shape][0], shape
     s14 = files["S14_iptc_ifd0_ne_irb"]

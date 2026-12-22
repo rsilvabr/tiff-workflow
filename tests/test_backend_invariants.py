@@ -124,6 +124,11 @@ class FakeTools:
         # the tags tiffraw cannot parse (audit round 60): "" = it parses them all
         self.tags_unreadable = ""
         m.setattr(tw, "tags_unreadable", lambda p: self.tags_unreadable)
+        # the EXIF of the photo and of its JPEG or RAF (audit round 63; the "photos" here are a few
+        # bytes): one camera tag in the source, and in the TIFF once an exiftool copy ran
+        self.source_exif = {("ExifIFD", 34855): tw.tiffraw.ExifEntry(3, 1, b"\x64\x00")}
+        self.photo_exif = {}
+        m.setattr(tw.tiffraw, "exif_directories", self._directories)
         m.setattr(tw, "zip_integrity", self._integrity)
         m.setattr(tw, "pixel_identical", self._pixels)
         m.setattr(tw, "thumb_output_matches_source", self._thumb_match)
@@ -141,6 +146,14 @@ class FakeTools:
             self.events.append("replace")
             return real_replace(src, dst)
         m.setattr(tw, "move_file_replacing", replacing)
+
+    def _directories(self, path):
+        entries = self.source_exif
+        if tw.is_tiff_name(str(path)):
+            entries = dict(self.photo_exif)
+            if any("-EXIF:All#" in c for c in self.exif_calls):
+                entries.update(self.source_exif)
+        return tw.tiffraw.ExifDirectories("<", entries, frozenset())
 
     def _only_subfile(self, path, count, allowed=("REDUCEDIMAGE", "REDUCED", "MASK", "PAGE"), timeout=30):
         self.allowed_seen.append(tuple(allowed))
@@ -2135,7 +2148,7 @@ class TestCopyExif:
         r = cx.process_pair(exif_run("--icc-policy", "always"), pair(photo, raf, source="RAF"),
                             str(photo.parent), str(photo.parent), 1.0)
         assert r.line.endswith("[EXIF from RAW]")
-        call = next(c for c in tools.exif_calls if "-EXIF:All" in c)
+        call = next(c for c in tools.exif_calls if "-EXIF:All#" in c)
         assert "--FocalPlaneXResolution" in call and "-ICC_Profile" not in call
 
     def test_the_tag_list_of_the_jpeg_copy(self):
@@ -2147,8 +2160,13 @@ class TestCopyExif:
         assert args[:3] == ["-tagsfromfile", "@", "-IPTC:All"]
         assert args[3:8] == times, "the self-copy leaves the IPTC times alone (audit round 32)"
         assert args[8:10] == ["-tagsfromfile", "C:\\t\\tw_0123.mie"]
-        assert args[10:13] == ["-EXIF:All", "-XMP:All", "-IPTC:All"]
-        assert args[13] == "-IPTC:CodedCharacterSet<IPTC:CodedCharacterSet"
+        # the EXIF by value and by the one table (audit round 63), then XMP and IPTC as before
+        table = tw.exif_copy_args("JPEG")
+        assert table[:2] == ["-EXIF:All#", "--IFD1:all"] and {a[:7] for a in table[2:]} == {"--EXIF:"}
+        assert args[10:10 + len(table)] == table
+        args = args[:10] + args[10 + len(table):]
+        assert args[10:12] == ["-XMP:All", "-IPTC:All"]
+        assert args[12] == "-IPTC:CodedCharacterSet<IPTC:CodedCharacterSet"
         assert args[-2:] == ["-ICC_Profile", "E:\\伊豆沼 [x]\\a 50%.tif"]
         assert "-unsafe" not in args and not [a for a in args if a.startswith("--FocalPlane")]
         geometry = {"--ImageWidth", "--ImageHeight", "--ImageLength", "--ExifImageWidth",
@@ -2156,6 +2174,8 @@ class TestCopyExif:
                     "--ThumbnailImage", "--PreviewImage", "--JpgFromRaw"}
         assert {a for a in args if a.startswith("--")} == geometry | set(times)
         raf = cx._jpeg_copy_args("RAF", "x.RAF", "", "a.tif")
+        assert {a for a in tw.exif_copy_args("RAF")} - set(table) == {
+            "--EXIF:FocalPlaneXResolution", "--EXIF:FocalPlaneYResolution", "--EXIF:FocalPlaneResolutionUnit"}
         assert raf[-4:] == ["--FocalPlaneXResolution", "--FocalPlaneYResolution",
                             "--FocalPlaneResolutionUnit", "a.tif"]
         assert "-ICC_Profile" not in raf and geometry < {a for a in raf if a.startswith("--")}
@@ -2248,15 +2268,15 @@ class TestCopyExif:
         assert r.staged is None and "pixels" not in tools.events
         assert sorted(os.listdir(photo.parent)) == [photo.name]
 
-    def test_tags_that_cannot_be_read_skip_the_zip_before_it_is_written(self, tools, photo):
-        """Audit round 60 (the whole-series review's m1): the gate cannot compare them, and the ZIP
-        takes the TIFF's place with no copy kept -- the EXIF is in, no ZIP is written."""
+    def test_a_tiff_whose_tags_cannot_be_read_gets_nothing(self, tools, photo):
+        """Audit round 60 wrote the EXIF and no ZIP; since round 63 the EXIF is not written either:
+        nobody could say what the copy did to the TIFF's own tags."""
         tools.tags_unreadable = "tag 315 of the IFD at 8 has an unknown type 129"
         r = cx.process_pair(exif_run("--compress-zip"), pair(photo, photo.with_suffix(".jpg")),
                             str(photo.parent), str(photo.parent), 1.0)
-        assert r.line.startswith("OK+SKIP-ZIP (the tags cannot be read: tag 315 of the IFD at 8 has an "
-                                 "unknown type 129) | "), r.line
-        assert r.staged is None and "magick" not in tools.events, tools.events
+        assert r.line == ("ERROR (the tags of the TIFF cannot be read - nothing written) | "
+                          f"{photo.name} | {tools.tags_unreadable}"), r.line
+        assert r.staged is None and tools.exif_calls == [] and "magick" not in tools.events, tools.events
         assert sorted(os.listdir(photo.parent)) == [photo.name]
 
     def test_success_registers_the_staged_file_under_this_runs_id(self, tools, photo):
@@ -2393,7 +2413,7 @@ class TestCopyExif:
         assert os.listdir(out) == [photo.name]
         # Audit round 35 (F1-3-05): the EXIF goes into a temp sibling of the destination, which
         # takes the final name only when complete -- never the original, never the final name.
-        target = Path(next(c for c in tools.exif_calls if "-EXIF:All" in c)[-1])     # the write (round 62)
+        target = Path(next(c for c in tools.exif_calls if "-EXIF:All#" in c)[-1])    # the write (round 62)
         assert target.parent == out and tw.LEFTOVER_NAME_RE.search(target.name), target
         assert target.name.startswith(photo.name + "."), target
 
@@ -4732,8 +4752,12 @@ class TestSourceRules:
     def test_compression_is_read_from_ifd0(self, name):
         """Plain -Compression prints one line per IFD: a compressed thumbnail page made an
         uncompressed main image "already compressed" (round 8)."""
-        for node in ast.walk(_tree(name)):
-            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        tree = _tree(name)
+        # tw.EXIF_COPY_TABLE names the tag to leave it OUT of a copy (audit round 63): nothing is read
+        table = {id(n) for a in ast.walk(tree) if isinstance(a, ast.Assign)
+                 and ast.unparse(a.targets[0]) == "EXIF_COPY_TABLE" for n in ast.walk(a)}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in table:
                 if node.value.lstrip("-").lower() == "compression":
                     pytest.fail(f"{name}:{node.lineno}: read -IFD0:Compression")
 
