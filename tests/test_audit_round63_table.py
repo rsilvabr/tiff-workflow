@@ -453,6 +453,15 @@ def test_nothing_to_copy_is_said_and_nothing_written(tmp_path):
         assert p.tiff.read_bytes() == p.bytes_before
 
 
+def test_nothing_to_copy_still_says_what_was_kept(tmp_path):
+    """The JPEG holds a Copyright and nothing else, the TIFF another one."""
+    p = Pair(tmp_path, source=dict(ifd0=[(33432, "A", "Another")]), ifd0=[(33432, "A", "The Owner")])
+    wanted = ("WARN (nothing to copy: _DSF1.jpg has no EXIF of a camera) | _DSF1.tif "
+              "[kept the TIFF's own Copyright]")
+    assert p.run("--dry-run") == p.run() == wanted
+    assert p.tiff.read_bytes() == p.bytes_before
+
+
 def test_a_jpeg_with_only_xmp_still_gives_it(tmp_path):
     p = Pair(tmp_path, source={})
     tw.exiftool(["-q", "-overwrite_original", "-XMP-dc:Title=伊豆沼", str(p.source)])

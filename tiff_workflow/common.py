@@ -2826,7 +2826,7 @@ def exif_copy_result(plan, source, before, after):
     note, was, now = plan.brings.get(_MAKER_NOTE), own.get(_MAKER_NOTE), new.get(_MAKER_NOTE)
     rewritten = now is not None and now.value != (note or was or now).value and (
         was is None or was.value != now.value)
-    return missing, changed, added, rewritten
+    return list(dict.fromkeys(missing)), changed, added, rewritten      # one tag can stand in two directories
 
 
 def tags_unreadable(path):

@@ -692,7 +692,7 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
         if refusal:
             return PairResult(refusal)
         if exif.nothing:
-            return PairResult(f"WARN ({exif.nothing}) | {name}")
+            return PairResult(f"WARN ({exif.nothing}) | {name}{said()}")
         zip_info = " + ZIP" if opt["compress_zip"] else ""
         head = f"WARN (dry run: EXIF{zip_info})" if warns else f"DRY (EXIF{zip_info})"
         return PairResult(f"{head} | {name} <= {jpeg_name}{raw_suffix}{said()}")
@@ -710,7 +710,7 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
                 return PairResult(f"MULTI ({pc.count} IFDs -- skipped) | {name}", multi=tiff)
 
     if exif.nothing and not opt["compress_zip"]:
-        return PairResult(f"WARN ({exif.nothing}) | {name}")
+        return PairResult(f"WARN ({exif.nothing}) | {name}{said()}")
 
     icc_policy = opt["icc_policy"].lower()
     tiff_has_icc = False

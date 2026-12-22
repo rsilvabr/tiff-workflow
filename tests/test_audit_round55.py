@@ -804,7 +804,7 @@ def test_a_real_loss_next_to_it_is_still_refused(tmp_path, monkeypatch, capsys, 
     def finish(dst, *a, **k):
         done = real(dst, *a, **k)
         data = Path(dst).read_bytes()
-        old, new = {"the block says a third resolution": (photoshop(300, note), photoshop(123, note)),
+        old, new = {"the block says a third resolution": (photoshop(240, note), photoshop(123, note)),
                     "another resource is changed": (b"layer's name", b"layer's NAME"),
                     "a tag is changed": (b"scanner", b"SCANNER")}[what]
         assert data.count(old) == 1
