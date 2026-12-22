@@ -501,6 +501,16 @@ def test_an_equal_second_run_says_nothing_though_a_tag_can_never_come(tmp_path):
     assert p.run() == f"WARN (EXIF copied) | _DSF1.tif <= _DSF1.jpg {never}"
 
 
+def test_a_rebuilt_maker_note_is_no_change_to_talk_about():
+    """Every Canon and Nikon: their note in the TIFF is never the JPEG's bytes, and the notes came in every run."""
+    note, iso, none = (37500, "U", b"Nikon\0 the camera's"), (34855, "S", 100), (37386, "R", (0, 1))
+    src = entries(ExifIFD=[note, iso, none])
+    for own, said in (([(37500, "U", b"Nikon\0 as exiftool writes it"), iso, (37386, "R", (50, 1))], False),
+                      ([iso, (37386, "R", (50, 1))], True), ([note, (34855, "S", 200), (37386, "R", (50, 1))], True)):
+        plan = tw.exif_copy_plan(src, entries(ExifIFD=own), "JPEG")
+        assert (plan.changes, bool(plan.notes)) == (said, said)
+
+
 def test_exiftool_writes_every_tag_but_those_the_table_names(tmp_path):
     can = set(tw.exiftool(["-listw", "-EXIF:All"]).split()) | set(tw.exiftool(["-listw", "-GPS:All"]).split())
     xiaomi = {("ExifIFD", 39321), ("ExifIFD", 39424)}       # exiftool lists them and does not copy them

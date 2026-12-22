@@ -2947,7 +2947,8 @@ def exif_copy_plan(source, tiff, kind, elsewhere=None, kept_blocks=()):
     # exiftool puts them into the container of a '%' name too, and the copy would bring them from there
     left_out += [_EXIF_NAMES[k] for k in _EXIF_INVENTED if k not in brings]
     deletions += [k for k in _EXIF_INVENTED if k not in own and k not in brings]
-    changes = any(k not in own or not same_exif_value(k, e, source.byteorder, own[k], tiff.byteorder)
+    # (a note exiftool rebuilds is never the source's bytes again: beside one of the TIFF's it says nothing)
+    changes = any(k not in own or (k != _MAKER_NOTE and not same_exif_value(k, e, source.byteorder, own[k], tiff.byteorder))
                   for k, e in brings.items()) or any(k in own for k in deletions)
     if unknown_keys and changes:
         notes.append(f"no value in the {kind}, kept the TIFF's own: {', '.join(map(_tag_name, unknown_keys))}")
