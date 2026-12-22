@@ -9,6 +9,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -55,6 +56,15 @@ def main(monkeypatch, capsys, p, *args):
     lines = [ln.split("] ", 1)[1] for ln in out.splitlines() if re.search(r"\| \[\d+/\d+\] ", ln)]
     assert len(lines) == 1, out
     return rc, lines[0]
+
+
+def an_hour_later(monkeypatch, tmp_path):
+    """The next run in this process takes every leftover for an old one. Its temp folder is its own: the run sweeps
+    that too, and the shared one holds the containers of the other workers' runs in flight."""
+    private = tmp_path / "private temp"
+    private.mkdir(exist_ok=True)
+    monkeypatch.setattr(tempfile, "tempdir", str(private))
+    monkeypatch.setattr(tw, "LEFTOVER_MIN_AGE_S", 0)
 
 
 class Holder:
@@ -249,7 +259,7 @@ def test_l8_a_photo_that_went_leaves_the_finished_copy(tmp_path, monkeypatch, ca
     assert side.parent == (out if to_folder else p.dir) and tw.LEFTOVER_NAME_RE.search(side.name)
     assert tr.exif_directories(side).entries["ExifIFD", 34855].value == b"\x64\x00"
     assert names(p) == (["_DSF1.jpg"] if to_folder else sorted(["_DSF1.jpg", side.name]))
-    monkeypatch.setattr(tw, "LEFTOVER_MIN_AGE_S", 0)            # and no later run takes it while the photo is away
+    an_hour_later(monkeypatch, tmp_path)            # and no later run takes it while the photo is away
     assert cx.main(["--input-dir", str(p.dir), "--no-safe-mode"]) == 0
     assert side.exists()
 
@@ -346,7 +356,7 @@ def test_l9_l10_killed(tmp_path, monkeypatch, stage):
     monkeypatch.chdir(tmp_path)
     assert cx.main(["--input-dir", str(p.dir), "--no-safe-mode"]) == 0
     assert [n for n in names(p) if n not in ("_DSF1.jpg", "_DSF1.tif")] == left, "a fresh one may be another run's"
-    monkeypatch.setattr(tw, "LEFTOVER_MIN_AGE_S", 0)
+    an_hour_later(monkeypatch, tmp_path)
     assert cx.main(["--input-dir", str(p.dir), "--no-safe-mode"]) == 0
     assert names(p) == ["_DSF1.jpg", "_DSF1.tif"] and p.tiff.read_bytes() == twin.tiff.read_bytes()
 
