@@ -2620,7 +2620,7 @@ _EXIF_BYTE_TEXT = frozenset({("IFD0", c) for c in (40091, 40092, 40093, 40094, 4
 #: Degrees, minutes, seconds (and hours): exiftool writes them as another three numbers with the same sum.
 _EXIF_SEXAGESIMAL = frozenset({("GPS", c) for c in (2, 4, 7, 20, 22)})
 _EXIF_ALPHABET = re.compile(rb"(ASCII|JIS|UNICODE)?[\0 ]*")
-_MAKER_NOTE = ("ExifIFD", 37500)
+MAKER_NOTE = ("ExifIFD", 37500)
 #: What a camera writes for a lens or a number it does not know: `----` (Sony), `-- mm f/--` (NX Studio, with a
 #: lens without contacts), `0000000000`. An empty text like any other.
 _NO_LENS = re.compile(rb"(?=.*-)[-\s]*(mm)?[-\s]*(f/)?[-\s]*")
@@ -2948,7 +2948,7 @@ def exif_copy_plan(source, tiff, kind, elsewhere=None, kept_blocks=()):
     left_out += [_EXIF_NAMES[k] for k in _EXIF_INVENTED if k not in brings]
     deletions += [k for k in _EXIF_INVENTED if k not in own and k not in brings]
     # (a note exiftool rebuilds is never the source's bytes again: beside one of the TIFF's it says nothing)
-    changes = any(k not in own or (k != _MAKER_NOTE and not same_exif_value(k, e, source.byteorder, own[k], tiff.byteorder))
+    changes = any(k not in own or (k != MAKER_NOTE and not same_exif_value(k, e, source.byteorder, own[k], tiff.byteorder))
                   for k, e in brings.items()) or any(k in own for k in deletions)
     if unknown_keys and changes:
         notes.append(f"no value in the {kind}, kept the TIFF's own: {', '.join(map(_tag_name, unknown_keys))}")
@@ -3012,7 +3012,7 @@ def exif_copy_result(plan, source, before, after):
     own, new = _at_home(before), _at_home(after)
     missing = []
     for key, entry in plan.brings.items():
-        if key == _MAKER_NOTE:
+        if key == MAKER_NOTE:
             if key not in new:
                 missing.append(_tag_name(key))
         elif key not in new or not same_exif_value(key, entry, source.byteorder, new[key], after.byteorder):
@@ -3021,7 +3021,7 @@ def exif_copy_result(plan, source, before, after):
     skipped = set(tiffraw.EXIF_POINTERS) | {at for at, _size in tiffraw.PICTURE_TAGS} | _NOT_EXIF_TAGS
     for (d, code), entry in before.entries.items():
         key = (_EXIF_HOME.get(code, d) if d != "GPS" else d, code)
-        if code in skipped or key in plan.brings or key in plan.deletions or (d, code) == _MAKER_NOTE:
+        if code in skipped or key in plan.brings or key in plan.deletions or (d, code) == MAKER_NOTE:
             continue
         # a value too large to load stands in page 0, where exif_copy_diff compares it from the files
         if d == "IFD0" and entry.value is None and entry.why == "not loaded":
@@ -3030,9 +3030,9 @@ def exif_copy_result(plan, source, before, after):
             changed.append(_tag_name(key))
     changed += [_tag_name(k) for k in plan.deletions if k in own and k in new]
     added = [_tag_name(k) for k in new if k not in own and k not in plan.brings]
-    note, was, now = plan.brings.get(_MAKER_NOTE), own.get(_MAKER_NOTE), new.get(_MAKER_NOTE)
+    note, was, now = plan.brings.get(MAKER_NOTE), own.get(MAKER_NOTE), new.get(MAKER_NOTE)
     if was is not None and now is None and note is None:
-        changed.append(_tag_name(_MAKER_NOTE))
+        changed.append(_tag_name(MAKER_NOTE))
     rewritten = now is not None and now.value != (note or was or now).value and (
         was is None or was.value != now.value)
     # one tag can stand in two directories
@@ -3082,8 +3082,8 @@ def exif_copy_diff(tiff, side, plan, source, before, blocks=()):
                 changed.append(f"page {i} {name}" if i else name)
     result = exif_copy_result(plan, source, before, tiffraw.exif_directories(written))
     changed += [name for name in result.changed if name not in changed]
-    if result.note_rewritten and _MAKER_NOTE not in plan.brings and not _same_maker_note(tiff, side):
-        changed.append(_tag_name(_MAKER_NOTE))
+    if result.note_rewritten and MAKER_NOTE not in plan.brings and not _same_maker_note(tiff, side):
+        changed.append(_tag_name(MAKER_NOTE))
     return result._replace(changed=changed)
 
 

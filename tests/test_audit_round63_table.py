@@ -515,7 +515,7 @@ def test_exiftool_writes_every_tag_but_those_the_table_names(tmp_path):
     can = set(tw.exiftool(["-listw", "-EXIF:All"]).split()) | set(tw.exiftool(["-listw", "-GPS:All"]).split())
     xiaomi = {("ExifIFD", 39321), ("ExifIFD", 39424)}       # exiftool lists them and does not copy them
     leave = {(d, c) for rule, d, tags in tw.EXIF_COPY_TABLE for c in tags if rule == tw.LEAVE}
-    assert {k for k, n in tw._EXIF_NAMES.items() if n not in can} - leave - {tw._MAKER_NOTE} | xiaomi == \
+    assert {k for k, n in tw._EXIF_NAMES.items() if n not in can} - leave - {tw.MAKER_NOTE} | xiaomi == \
         tw._EXIF_NOT_WRITTEN
 
 
@@ -570,11 +570,9 @@ def test_what_the_reading_after_the_write_can_see():
 def test_a_maker_note_exiftool_rebuilds_is_said_once(tmp_path):
     """22 of 28 cameras' notes come out other bytes (MV-13); the Fuji's is carried byte for byte."""
     root = Path(os.environ["TW_FIXTURES"])
-    p = Pair(tmp_path)
+    p = Pair(tmp_path, ifd0=[(305, "A", "NX Studio 1.9")])
     shutil.copy2(root / "JPEG_varied" / "nikonz8_mpo3_422_o6___DSC_1606.JPG", p.source)
-    line = p.run()
-    assert line.startswith("WARN (EXIF copied) |") and "[maker note rewritten by exiftool]" in line
-    assert "not copied" not in line, line
+    assert p.run() == "OK | _DSF1.tif <= _DSF1.jpg [maker note rewritten by exiftool]", "a remark (63b)"
     assert p.run() == "OK | _DSF1.tif <= _DSF1.jpg"
     shutil.copy2(root / "fuji_s3s5" / "250309_東京駅_S5Pro" / "_DSF4796.JPG", p.source)
     q = Pair(tmp_path, folder="fuji")

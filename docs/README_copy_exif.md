@@ -235,14 +235,15 @@ Since 3.4.1. Until then everything came, as printed, and the line said `OK`: see
 - `[not copied as it is in the JPEG: ...]`: these tags did not come, or with another value (some phones' private tags, a GPS position without its
   side, an IPTC time without a zone: ExifTool would write this computer's zone into it). Named in every run.
 - `[XMP not copied, the TIFF's is not sound: ...]` (or `IPTC`, or `the source's`): the block is damaged or holds a property twice. Nothing is written into it.
-- `[added by exiftool: ...]` and `[maker note rewritten by exiftool]`.
+- `[added by exiftool: ...]`, and `[maker note rewritten by exiftool]` when it is the TIFF's own note (it reads the same as before, or the line is an `ERROR`).
 
 `WARN (nothing to copy: <JPEG> has no EXIF)`: nothing is written; with `--compress-zip` the TIFF is still compressed.
 `ERROR (the EXIF of <JPEG> cannot be read: ...)`: the file is damaged, or no JPEG at all. `ERROR (the tags of the TIFF cannot be read - nothing
 written)`: a tag given twice, or of the Exif 3 text type; nobody could check what was written into it. With `ERROR (exiftool EXIF)` the line gives
 ExifTool's own reason.
 
-Two remarks do not make an `OK` line a `WARN`, and an equal second run leaves them out: `[no value in the JPEG, kept the TIFF's own: FocalLength, ...]`
+Three remarks do not make an `OK` line a `WARN`, and an equal second run leaves them out: `[maker note rewritten by exiftool]` (every camera but the Fujis: the
+values are there, a small preview inside the note may go), `[no value in the JPEG, kept the TIFF's own: FocalLength, ...]`
 (the JPEG says "unknown" there), and `[XMP left out: crs, tiff]` (groups that are never copied).
 
 ### IPTC and XMP

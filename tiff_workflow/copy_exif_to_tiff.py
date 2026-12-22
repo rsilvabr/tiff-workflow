@@ -583,13 +583,13 @@ def _dry_refusal(run, p, final_dir, writes):
     return None
 
 
-def _write_exif(p, exif, side, seen, icc_tag, own, warns, missing):
+def _write_exif(p, exif, side, seen, icc_tag, own, warns, notes, missing):
     """The one exiftool command that writes the photo with the EXIF (and XMP, IPTC) of the pair to `side`, a file
     that was not there -- never onto the photo: in place exiftool can lose it (on a share, with a viewer holding
     it, only its `_exiftool_tmp` was left) -- and the proof that it did that and nothing else (tw.exif_copy_diff,
     audit round 63). None, or the ERROR line; `side` is the caller's to remove. It gets the photo's date. The
-    names of what did not arrive as it is in the source go into `missing`, the rest there is to say into `warns`.
-    `seen`: the photo before its first read (tw.file_identity); `own`: see process_pair."""
+    names of what did not arrive as it is in the source go into `missing`, the rest there is to say into `warns` and
+    `notes`. `seen`: the photo before its first read (tw.file_identity); `own`: see process_pair."""
     name = p.tif_name
     parked: list = []
     try:
@@ -646,7 +646,9 @@ def _write_exif(p, exif, side, seen, icc_tag, own, warns, missing):
     if diff.added:
         warns.append(f"added by exiftool: {', '.join(diff.added)}")
     if diff.note_rewritten:
-        warns.append("maker note rewritten by exiftool")
+        # every camera but the Fujis: exiftool rebuilds the note, without its preview at most -- a remark; one of the
+        # TIFF's own that it rebuilt (it reads the same: the gate) is a WARN
+        (warns if exif.plan.brings.get(tw.MAKER_NOTE) is None else notes).append("maker note rewritten by exiftool")
     try:
         os.utime(tw.any_path(side), ns=(os.stat(tw.any_path(side)).st_atime_ns, seen[1]))
     except OSError as e:
@@ -886,7 +888,7 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
         side = copy_tmp or tw.new_temp_sibling_path(tiff, run.run_id)
         if not tiff_copied:
             own.append(side)
-        failed = _write_exif(p, exif, side, seen, icc_tag, own, warns, missing)
+        failed = _write_exif(p, exif, side, seen, icc_tag, own, warns, notes, missing)
         if not failed and not tiff_copied:
             state, why = tw.land_over_photo(side, tiff, seen, tw.tasks_stopping)
             if state == "changed":
