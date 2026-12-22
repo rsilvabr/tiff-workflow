@@ -181,7 +181,9 @@ def test_r3_a_place_that_cannot_be_looked_at_is_not_empty(tmp_path, capsys):
         rc, out = lib.move(capsys)
     finally:
         allow_read(there)
-    assert rc == 1 and "FAILED: the place on the backup cannot be looked at -- source kept" in out, out
+    # Python 3.9 stumbles over the path itself (Path.resolve raises) and says that: FAILED as well
+    assert rc == 1 and re.search(r"\] FAILED: (the place on the backup cannot be looked at|\[WinError 5\].*)"
+                                 " -- source kept", out), out
     assert there.read_bytes() == b"another photo" and lib.backup.read_bytes() == b"the original"
     assert [p.name for p in there.parent.iterdir()] == ["a [1].tif"]
 

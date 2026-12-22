@@ -346,7 +346,6 @@ def main(argv=None) -> int:
                 what = "timestamped" if src.parent.name.upper() == "OLD_TIFFS" else "renamed"
                 status = f"KEPT (its {what} sibling {sibling} is still here)"
             else:
-                os.makedirs(_long(dst.parent), exist_ok=True)
                 # os.path.exists said False of a photo whose attributes may not be read, and the copy
                 # replaced it (audit round 63, R3): "cannot be read" is not "nothing there"
                 there = tw.presence(_long(dst))
@@ -365,6 +364,7 @@ def main(argv=None) -> int:
                         skipped += 1
                         status = "SKIPPED: a DIFFERENT file with this name is already on the backup"
                 else:
+                    os.makedirs(_long(dst.parent), exist_ok=True)
                     tmp = dst.with_name(dst.name + ".copying")
                     with open(_long(src), "rb") as fi, open(_long(tmp), "wb") as fo:
                         for chunk in iter(lambda: fi.read(8 * 2**20), b""):
