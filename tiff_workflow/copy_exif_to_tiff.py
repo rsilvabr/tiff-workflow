@@ -822,6 +822,10 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
             return f"WARN ({exif.nothing}{warn})"
         return f"WARN (EXIF copied{warn})" if warns else ok
 
+    def but_exif_in(error):
+        """An ERROR of the ZIP step: the EXIF is in the TIFF itself by then, so the line says what that did."""
+        return error if tiff_copied or exif.nothing else error + said()
+
     if not opt["compress_zip"]:
         failed = land_copy()
         if failed:
@@ -836,7 +840,7 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
         st = os.stat(tiff_target)
     except OSError as e:
         drop_copy()
-        return PairResult(f"ERROR (cannot read the TIFF) | {name} | {e}")
+        return PairResult(but_exif_in(f"ERROR (cannot read the TIFF) | {name} | {e}"))
     read_length, read_mtime_ns, read_ident = st.st_size, st.st_mtime_ns, tw.file_id(st)
 
     # One exiftool read: the compression here, the layout and the page markers for the ZIP
@@ -849,7 +853,7 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
     if not comp:
         why = tw.because(tiff_target)
         drop_copy()
-        return PairResult(f"ERROR (exiftool check) | {name} | cannot detect compression{why}")
+        return PairResult(but_exif_in(f"ERROR (exiftool check) | {name} | cannot detect compression{why}"))
     if tw.is_compressed(comp, opt["skip_lzw_as_compressed"]):
         failed = land_copy()
         if failed:
@@ -888,7 +892,7 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
     except tw.tiffraw.TiffDamaged as e:
         drop_copy()
         what = "original untouched" if tiff_copied or exif.nothing else "EXIF copied, not compressed"
-        return PairResult(f"ERROR (source damaged: {e} - {what}) | {name}")
+        return PairResult(but_exif_in(f"ERROR (source damaged: {e} - {what}) | {name}"))
     except (tw.tiffraw.TiffRawError, OSError):
         pass
 
@@ -897,7 +901,7 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
     zipped = _zip_staged(run, name, tiff_target, facts, write_dst, timeout, load_factor, drop_copy, own,
                          decode=not tiff_copied and tw.same_path(final_dst, tiff))
     if zipped.error:
-        return PairResult(zipped.error)
+        return PairResult(but_exif_in(zipped.error))
     if zipped.skip:
         failed = land_copy()
         if failed:

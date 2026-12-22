@@ -117,6 +117,18 @@ def test_r2_copy_exif_writes_no_zip_of_it(tmp_path, to_folder):
 
 
 @need_tools
+def test_r2_the_error_still_says_which_date_was_replaced(tmp_path):
+    """The EXIF is in by then: an ERROR of the ZIP step must not hide what it did."""
+    folder = tmp_path / FOLDER
+    folder.mkdir()
+    f = damaged_preview(tmp_path / "x.tif", 1).replace(folder / "a.tif")
+    tw.exiftool(["-q", "-overwrite_original", "-ExifIFD:DateTimeOriginal=2025:03:09 11:12:07", str(f)])
+    exifgen.jpeg(folder / "a.jpg", exif=[(36867, "A", "2025:03:09 10:12:07")])
+    rc, out = run(COPY_EXIF, ["--input-dir", folder, "--compress-zip", "--no-safe-mode"], tmp_path)
+    assert rc == 1 and "not compressed) | a.tif [date replaced: 2025:03:09 11:12:07 -> 2025:03:09 10:12:07]" in out, out
+
+
+@need_tools
 @pytest.mark.parametrize("comp0", [1, 5])
 def test_r2_a_sound_later_page_is_compressed_as_before(tmp_path, comp0):
     folder = tmp_path / FOLDER
