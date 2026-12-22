@@ -2808,7 +2808,7 @@ def run_subprocess(cmd: List[str], timeout: Optional[int] = None,
 
 
 #: a folder of this name is another one's by its plain path (tw.OddFolder; audit round 63, R4)
-_ODD_FOLDER = "its name ends in a dot or a space, and Windows opens another folder by it - rename it"
+_ODD_FOLDER = "its name ends in a dot, and Windows opens another folder by it - rename it"
 
 
 def _dirs_below(folder: Path) -> List[Path]:
@@ -2822,12 +2822,14 @@ def _dirs_below(folder: Path) -> List[Path]:
     the system cannot identify is not entered and SAID (audit round 52, round 51's n8: Restore
     answered "No OLD_TIFFs folders found" over backups below one)."""
     found = []
-    # (folder, the folders it was reached through, itself included, a junction among them)
-    stack: List[Tuple[Path, Tuple[Path, ...], bool]] = [(Path(folder), (Path(folder),), False)]
+    # (folder, the folders it was reached through, itself included, a junction among them, its full path:
+    # made once, for full_path takes a space off the end of a folder's name)
+    stack: List[Tuple[Path, Tuple[Path, ...], bool, str]] = [
+        (Path(folder), (Path(folder),), False, tw.full_path(str(folder)))]
     while stack:
-        cur, trail, linked = stack.pop()
+        cur, trail, linked, full = stack.pop()
         try:
-            with os.scandir(tw.long_path(tw.full_path(str(cur)))) as it:
+            with os.scandir(tw.long_path(full)) as it:
                 entries = list(it)
         except OSError:
             continue
@@ -2856,7 +2858,7 @@ def _dirs_below(folder: Path) -> List[Path]:
                           f"leads (a read failed). OLD_TIFFs folders below it are not in this list.")
                 if back:
                     continue
-            stack.append((path, trail + (path,), through))
+            stack.append((path, trail + (path,), through, os.path.join(full, e.name)))
     return sorted(found)
 
 

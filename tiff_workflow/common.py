@@ -634,25 +634,26 @@ def path_units(path):
 
 
 class OddFolder(str):
-    """The path of a folder whose name ends in a dot or a space (audit round 63, R4). NTFS holds such
-    folders (they come from macOS or a share); by its plain name Windows opens ANOTHER one, `roll` for
-    `roll.`: `roll.\\x.tif` was found and `roll\\x.tif` was compressed under its name, `OK`. The listings do
-    not enter it and hand it over as this kind of `unreadable`; it is an ERROR (report_unread_folders)."""
+    """The path of a folder Windows opens ANOTHER one for (audit round 63, R4). NTFS holds folders whose name
+    ends in a dot or a space (they come from macOS or a share). A dot goes wherever it stands in a path:
+    `roll.\\x.tif` was found and `roll\\x.tif` was compressed under its name, `OK`; the listings do not enter
+    such a folder. A space goes only at the end of a whole path: `roll \\x.tif` is that photo, and only the folder
+    itself, given as an input folder, is another one. An ERROR where it keeps a TIFF out of the run
+    (report_unread_folders)."""
 
 
 def is_odd_name(name):
-    """Whether Windows would open another folder for this name of one (OddFolder)."""
-    return name.endswith((".", " ")) and name not in (".", "..")
+    """Whether Windows opens another folder by a path with this folder's name in it: it ends in a dot."""
+    return name.endswith(".") and name not in (".", "..")
 
 
 def _odd_input(entry):
     """Whether the text of an --input-dir entry names a folder Windows would take for another one: asked
-    before full_path, which turns `roll.` into `roll`. A space at the end is mostly a slip of the typing
-    ("A ; B"): it counts only when a folder of exactly that name is there."""
-    parts = re.split(r"[\\/]", entry.strip().rstrip("\\/"))
-    if any(is_odd_name(p) for p in parts):
+    before full_path, which turns `roll.` into `roll`. A space counts at the end of the whole path only, and
+    only when a folder of exactly that name is there: mostly it is a slip of the typing ("A ; B")."""
+    if any(is_odd_name(p) for p in re.split(r"[\\/]", entry.strip())):
         return True
-    raw = entry.lstrip().rstrip("\t\r\n")
+    raw = entry.lstrip().rstrip("\t\r\n").rstrip("\\/")
     if not IS_WINDOWS or not raw.endswith(" "):
         return False
     head, name = os.path.split(raw)
@@ -666,7 +667,26 @@ def input_dir_problem(entry):
     return f"input directory not found: {entry}"
 
 
-_ODD_WHY = "its name ends in a dot or a space, and Windows opens another folder by it"
+_ODD_WHY = "Windows opens another folder by its name, which ends in a dot or a space"
+
+
+def _folders_with_tiffs(folder):
+    """`folder` and the folders below it that hold a TIFF of their own, as list_files walks them, by paths Windows
+    takes as they are. One that cannot be listed counts: nobody can say that it holds none. Below a folder whose
+    name ends in a space list_dirs looked itself: only that folder is asked."""
+    stack = [str(folder)]
+    while stack:
+        cur = stack.pop()
+        try:
+            with os.scandir(long_path(cur)) as it:
+                entries = [e for e in it if not entry_flags(e)[0]]
+            if is_odd_name(os.path.basename(folder)):
+                stack += [os.path.join(cur, e.name) for e in entries if e.is_dir() and not entry_flags(e)[1]]
+            here = any(is_tiff_name(e.name) and not is_leftover_name(e.name) and e.is_file() for e in entries)
+        except OSError:
+            here = True
+        if here:
+            yield cur
 
 
 def report_unread_folders(log, error, unreadable, roots, left_out=lambda folder: False):
@@ -674,10 +694,12 @@ def report_unread_folders(log, error, unreadable, roots, left_out=lambda folder:
     (`error(text)`: counted, so the run ends with exit 1) for a folder of an odd name (OddFolder) and for an
     input folder itself (`roots`): nothing of it was looked at, and a scheduled run said exit 0 (audit round
     63). Below an input folder one that cannot be opened stays a WARN: a drive's root always holds some.
-    `left_out(folder)`: the filters of the run leave it out anyway, so it is not said."""
+    `left_out(folder)`: the run would not take the TIFFs of that folder anyway. An odd folder is said only when
+    it, or one below it, holds a TIFF the run would have taken (63b: `papers etc.` with texts in it made every
+    scheduled run a failure)."""
     for folder in sorted(set(unreadable), key=lambda f: (f.lower(), isinstance(f, OddFolder))):
         if isinstance(folder, OddFolder):
-            if not left_out(folder):
+            if not all(map(left_out, _folders_with_tiffs(folder))):
                 error(f"ERROR (folder not read: {_ODD_WHY} - rename it) | {folder}")
         elif any(same_path(folder, full_path(r)) for r in roots):
             error(f"ERROR (cannot read the input folder) | {folder}")
@@ -1098,7 +1120,9 @@ def list_files(root, recurse, unreadable=None):
 
 
 def list_dirs(root, recurse, unreadable=None):
-    """Every folder below `root` (full paths), same rules as list_files."""
+    """Every folder below `root` (full paths), same rules as list_files. One whose name ends in a space is
+    entered, as there, but it is no answer: the caller takes each folder as an input folder, and by that path
+    alone Windows opens another one (OddFolder)."""
     root = full_path(root)
     found = []
     stack = [root]
@@ -1125,7 +1149,10 @@ def list_dirs(root, recurse, unreadable=None):
                 if unreadable is not None:
                     unreadable.append(OddFolder(path))
                 continue
-            found.append(path)
+            if not e.name.endswith(" "):
+                found.append(path)
+            elif unreadable is not None:
+                unreadable.append(OddFolder(path))
             if recurse and not link:
                 stack.append(path)
     found.sort(key=str.lower)
@@ -1817,6 +1844,22 @@ def backup_tiff_metadata(src, write_dst, timeout=None):
     return meta
 
 
+def exif_container(block, *near):
+    """A temp file (named and placed like metadata_container_path's) that is a JPEG of nothing but the EXIF `block`:
+    the source of a copy from a JPEG that holds a second EXIF which differs -- exiftool brings the values of both,
+    the second over the first (audit round 63). The caller deletes it. Raises ToolError."""
+    path = metadata_container_path(*near)
+    parts = [block[i:i + 65527] for i in range(0, len(block), 65527)]
+    try:
+        with open(path, "wb") as f:
+            f.write(b"\xff\xd8" + b"".join(b"\xff\xe1" + struct.pack(">H", len(p) + 8) + b"Exif\0\0" + p
+                                            for p in parts) + b"\xff\xd9")
+    except OSError as e:
+        remove_quietly(path)
+        raise ToolError(f"no metadata container: {e}", str(e)) from e
+    return path
+
+
 #: The IPTC times. exiftool writes each of them through IptcTime, which completes a time without
 #: a zone with the zone of the COMPUTER that runs the rewrite (WriteIPTC.pl, "use local system
 #: timezone by default"; no option turns it off): a Capture One export's 15:02:12 came out
@@ -2437,6 +2480,8 @@ LEAVE = "leave"
 LEAVE_RAF = "leave of a RAF"
 #: the TIFF's when it has text, else the source's; both filled and different: the TIFF's, and the line says so
 OWN_TEXT = "own text"
+#: the same for the stars: a 0 is none, and the two tags of them (EXIF_STARS) are one rating
+OWN_STARS = "own stars"
 #: the TIFF's when it has one, else the source's, without a word: it says which program wrote the file, and when
 OWN_FIRST = "own first"
 #: the source's replaces the TIFF's (the camera values)
@@ -2475,13 +2520,15 @@ EXIF_COPY_TABLE = (
         34736: "GeoTiffDoubleParams", 34737: "GeoTiffAsciiParams", 42112: "GDALMetadata", 42113: "GDALNoData"}),
     (LEAVE_RAF, "ExifIFD", {41486: "FocalPlaneXResolution", 41487: "FocalPlaneYResolution",
                             41488: "FocalPlaneResolutionUnit"}),
-    (OWN_TEXT, "IFD0", {270: "ImageDescription", 315: "Artist", 33432: "Copyright"}),
+    (OWN_TEXT, "IFD0", {270: "ImageDescription", 315: "Artist", 33432: "Copyright", 40091: "XPTitle",
+                        40092: "XPComment", 40093: "XPAuthor", 40094: "XPKeywords", 40095: "XPSubject"}),
     (OWN_TEXT, "ExifIFD", {37510: "UserComment"}),
     (OWN_FIRST, "IFD0", {11: "ProcessingSoftware", 269: "DocumentName", 305: "Software", 306: "ModifyDate",
                          316: "HostComputer"}),
     (OWN_FIRST, "ExifIFD", {42042: "RAWDevelopingSoftware", 42043: "ImageEditingSoftware",
                             42044: "MetadataEditingSoftware"}),
-    (SOURCE_0, "IFD0", {18246: "Rating", 18249: "RatingPercent", 50736: "DNGLensInfo"}),
+    (OWN_STARS, "IFD0", {18246: "Rating", 18249: "RatingPercent"}),
+    (SOURCE_0, "IFD0", {50736: "DNGLensInfo"}),
     # an ApertureValue or MaxApertureValue of 0 would be f/1.0: a lens without contacts writes it too
     (SOURCE_0, "ExifIFD", {
         33434: "ExposureTime", 33437: "FNumber", 34850: "ExposureProgram", 34855: "ISO", 37378: "ApertureValue",
@@ -2489,8 +2536,7 @@ EXIF_COPY_TABLE = (
         37386: "FocalLength", 41989: "FocalLengthIn35mmFormat", 41996: "SubjectDistanceRange", 42034: "LensInfo"}),
     # the rest by name: a blank one of the source must be named to be left out, a missing one to be told
     (SOURCE, "IFD0", {
-        271: "Make", 272: "Model", 34118: "SEMInfo", 40091: "XPTitle", 40092: "XPComment", 40093: "XPAuthor",
-        40094: "XPKeywords", 40095: "XPSubject", 50341: "PrintIM", 50708: "UniqueCameraModel",
+        271: "Make", 272: "Model", 34118: "SEMInfo", 50341: "PrintIM", 50708: "UniqueCameraModel",
         50709: "LocalizedCameraModel", 50735: "CameraSerialNumber", 50741: "MakerNoteSafety",
         50898: "PanasonicTitle", 50899: "PanasonicTitle2", 51044: "FrameRate", 51058: "TStop", 51081: "ReelName",
         51105: "CameraLabel"}),
@@ -2540,6 +2586,22 @@ _NOT_EXIF_TAGS = frozenset({330, 700, 33723, 34377, 34665, 34675, 34853, 37724, 
 EXIF_DATES = ((("IFD0", 306), ("ExifIFD", 37520), ("ExifIFD", 36880)),
               (("ExifIFD", 36867), ("ExifIFD", 37521), ("ExifIFD", 36881)),
               (("ExifIFD", 36868), ("ExifIFD", 37522), ("ExifIFD", 36882)))
+EXIF_STARS = (("IFD0", 18246), ("IFD0", 18249))
+#: The camera's place and the one it looked at: latitude, longitude and the side of each, one position. It comes
+#: whole or not at all (audit round 63): the new number would stand beside the old N or S, and one without its
+#: side is read as north or east.
+#: (One of the two alone, with its side, comes where the TIFF has no position.)
+GPS_POSITIONS = tuple(tuple(("GPS", c) for c in codes) for codes in ((1, 2, 3, 4), (19, 20, 21, 22)))
+#: {a GPS number: (the tag that says how to read it, what that one may hold)}. The reference comes with its
+#: number and never without it; one the source lacks (EXIF then has a default) takes the TIFF's old one away.
+GPS_REFERENCES = {("GPS", 6): (("GPS", 5), "0123"), ("GPS", 13): (("GPS", 12), "KMN"),
+                  ("GPS", 15): (("GPS", 14), "TM"), ("GPS", 17): (("GPS", 16), "TM"),
+                  ("GPS", 24): (("GPS", 23), "TM"), ("GPS", 26): (("GPS", 25), "KMN")}
+#: The tags the rules above decide in groups, not one by one.
+_EXIF_GROUPED = frozenset(k for group in (*EXIF_DATES, *GPS_POSITIONS, EXIF_STARS) for k in group) | frozenset(
+    k for number, (ref, _) in GPS_REFERENCES.items() for k in (number, ref))
+#: What of the EXIF directory exiftool reads and does not write into a TIFF: said before the write, not after it.
+_EXIF_NOT_WRITTEN = frozenset(("ExifIFD", c) for c in (37388, 37389, 39321, 39424, 41995))
 #: Tags exiftool adds to a directory it makes or rebuilds: deleted in the same command where neither file has them.
 _EXIF_INVENTED = (("ExifIFD", 40961), ("ExifIFD", 37121), ("ExifIFD", 36864), ("GPS", 0))
 #: Texts that begin with 8 bytes naming their alphabet, and texts stored as another type than ASCII.
@@ -2548,7 +2610,14 @@ _EXIF_BYTE_TEXT = frozenset({("IFD0", c) for c in (40091, 40092, 40093, 40094, 4
                             | {("ExifIFD", 36864), ("ExifIFD", 40960)})
 #: Degrees, minutes, seconds (and hours): exiftool writes them as another three numbers with the same sum.
 _EXIF_SEXAGESIMAL = frozenset({("GPS", c) for c in (2, 4, 7, 20, 22)})
+_EXIF_ALPHABET = re.compile(rb"(ASCII|JIS|UNICODE)?[\0 ]*")
 _MAKER_NOTE = ("ExifIFD", 37500)
+#: What a camera writes for a lens or a number it does not know: `----` (Sony), `-- mm f/--` (NX Studio, with a
+#: lens without contacts), `0000000000`. An empty text like any other.
+_NO_LENS = re.compile(rb"(?=.*-)[-\s]*(mm)?[-\s]*(f/)?[-\s]*")
+_NO_SERIAL = re.compile(rb"[0\s]+")
+_EXIF_NO_TEXT = {("ExifIFD", 42036): _NO_LENS, ("ExifIFD", 65002): _NO_LENS, ("ExifIFD", 42033): _NO_SERIAL,
+                 ("ExifIFD", 42037): _NO_SERIAL, ("ExifIFD", 65001): _NO_SERIAL, ("IFD0", 50735): _NO_SERIAL}
 #: Dates before this one are not believed when two files are compared: a camera whose clock was reset (the S3
 #: Pro and S5 Pro are of 2004 and 2007) or a computer without its battery would warn on every photo. The real
 #: pairs are of 2025, exported 2 to 145 days after the shot.
@@ -2562,10 +2631,17 @@ def _exif_text(entry):
     return entry.value.split(b"\0")[0].decode("utf-8", "replace").strip()
 
 
+def _exif_alphabet(value):
+    """(the 8 bytes that name the alphabet of a UserComment or a GPS text of its kind, the text). b"" for a value
+    without them, which is a text as it stands: two phones write a bare `GPS` or `network` (audit round 63)."""
+    head = value[:8]
+    return (head, value[8:]) if len(head) == 8 and _EXIF_ALPHABET.fullmatch(head) else (b"", value)
+
+
 def _exif_coded_text(entry, bo):
     """The text of a UserComment (or a GPS text of its kind), whichever alphabet and byte order it is in."""
-    head, data = entry.value[:8], entry.value[8:]
-    if head == b"UNICODE\0":
+    head, data = _exif_alphabet(entry.value)
+    if head[:7] == b"UNICODE":
         if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
             bo, data = ("<" if data[:1] == b"\xff" else ">"), data[2:]
         return data[:len(data) & ~1].decode("utf-16-le" if bo == "<" else "utf-16-be", "replace").strip("\0 ")
@@ -2574,13 +2650,14 @@ def _exif_coded_text(entry, bo):
 
 def _exif_blank(key, entry):
     """Whether an entry is an empty text: no character but spaces and NUL (511 spaces in every Fuji S3/S5
-    Copyright), or nothing at all."""
+    Copyright), nothing at all, or what a camera writes for "none" (_EXIF_NO_TEXT)."""
     if entry.value is None:
         return False
-    data = entry.value[8:] if key in _EXIF_CODED_TEXT else entry.value
+    data = _exif_alphabet(entry.value)[1] if key in _EXIF_CODED_TEXT else entry.value
     if entry.count and entry.type not in (2, 129) and key not in _EXIF_CODED_TEXT | _EXIF_BYTE_TEXT:
         return False
-    return not data.strip(b"\0 \t\r\n")
+    data = data.strip(b"\0 \t\r\n")
+    return not data or (key in _EXIF_NO_TEXT and bool(_EXIF_NO_TEXT[key].fullmatch(data.split(b"\0")[0])))
 
 
 def _exif_numbers(entry, bo):
@@ -2610,9 +2687,9 @@ def same_exif_value(key, a, a_bo, b, b_bo):
     if a.value is None or b.value is None:
         return False
     if key in _EXIF_CODED_TEXT:
+        heads = [_exif_alphabet(e.value)[0].strip(b"\0 ") for e in (a, b)]
         return a.value == b.value or (
-            (a.value[:8] == b.value[:8] or not a.value[:8].strip(b"\0"))
-            and _exif_coded_text(a, a_bo) == _exif_coded_text(b, b_bo))
+            heads[0] in (heads[1], b"") and _exif_coded_text(a, a_bo) == _exif_coded_text(b, b_bo))
     if a.type == b.type and a.value == b.value and (a_bo == b_bo or tiffraw.TYPE_SIZES.get(a.type) == 1):
         return True
     if a.type in (2, 129) and b.type in (2, 129) or key in _EXIF_BYTE_TEXT:
@@ -2673,42 +2750,132 @@ class ExifCopy(NamedTuple):
     deletions: tuple    # the (directory, code) keys deleted in the same command
     notes: tuple        # what the line says: [...]
     warns: tuple        # the same, but each makes the line a WARN
+    cannot: tuple       # names of the source's tags that cannot come: exiftool does not write them, half a position
     changes: bool       # False: the TIFF already holds all of it (a second run)
     dates: dict         # {tag name: its new text} of DateTimeOriginal / CreateDate where this copy changes them
+
+
+class _Sides:
+    """The two EXIFs of a pair, asked one tag at a time (exif_copy_plan and its groups)."""
+
+    def __init__(self, source, tiff):
+        self.source, self.tiff = source, tiff
+        self.src, self.own = _at_home(source), _at_home(tiff)
+        self.twice = {(_EXIF_HOME.get(c, d) if d != "GPS" else d, c) for d, c in source.twice}
+
+    def filled(self, key):
+        """The TIFF has it and it is no empty text."""
+        return key in self.own and not _exif_blank(key, self.own[key])
+
+    def comes(self, key):
+        """The source has it, once, readable, and it is no empty text and no 0/0."""
+        return (key in self.src and key not in self.twice and self.src[key].value is not None
+                and not _exif_blank(key, self.src[key]) and not _exif_unknown(None, self.src[key], self.source.byteorder))
+
+    def equal(self, key):
+        return key in self.src and key in self.own and same_exif_value(
+            key, self.src[key], self.source.byteorder, self.own[key], self.tiff.byteorder)
+
+    def is_zero(self, key):
+        return self.comes(key) and all(
+            n in (0, (0, 0)) for n in _exif_numbers(self.src[key], self.source.byteorder) or (1,))
+
+    def letter(self, key):
+        """What a one-letter (or one-number) reference of the source says."""
+        if not self.comes(key):
+            return ""
+        numbers = _exif_numbers(self.src[key], self.source.byteorder)
+        return _exif_text(self.src[key]) if numbers is None else ",".join(str(n) for n in numbers)
+
+
+def _copy_stars(sides):
+    """(the keys of EXIF_STARS that come, those the line names as kept unknown, whether the TIFF's rating was kept
+    against another one). A 0 is no rating; two different ratings are never mixed (5 stars and 75 %)."""
+    def rated(entries, bo):
+        return [k for k in EXIF_STARS if k in entries and any(
+            n not in (0, (0, 0)) for n in _exif_numbers(entries[k], bo) or ())]
+    mine, its = rated(sides.own, sides.tiff.byteorder), rated(sides.src, sides.source.byteorder)
+    both = [k for k in its if k in mine]
+    if mine and its and not (both and all(map(sides.equal, both))):
+        return [], [], True
+    return [k for k in its if sides.comes(k)], [k for k in mine if k in sides.src and k not in its], False
+
+
+def _copy_gps(sides):
+    """(the keys of GPS_POSITIONS and GPS_REFERENCES that come, those of the TIFF that go, those the line names as
+    "the source has none", those of the source that cannot come)."""
+    brings, deletions, unknown, cannot = [], [], [], []
+    nowhere = False
+    for group in GPS_POSITIONS:
+        ref1, lat, ref2, lon = group
+        good = [sides.letter(ref1) in ("N", "S"), sides.comes(lat), sides.letter(ref2) in ("E", "W"), sides.comes(lon)]
+        if sides.is_zero(lat) and sides.is_zero(lon):           # 0, 0: a receiver without a fix
+            nowhere = nowhere or group is GPS_POSITIONS[0]
+            unknown += [k for k in (lat, lon) if k in sides.own and not sides.equal(k)]
+            continue
+        # a coordinate has its side; one alone comes only where the TIFF has none it could be mixed with
+        halves = [group[i:i + 2] for i in (0, 2) if all(good[i:i + 2])]
+        if len(halves) == 2 or not (lat in sides.own or lon in sides.own):
+            brings += [k for half in halves for k in half]
+        cannot += [k for k, ok, number in zip(group, good, (0, 1, 0, 1))    # a lone N says nothing
+                   if k not in brings and sides.comes(k) and (number or not ok)]
+    for key, (ref, letters) in GPS_REFERENCES.items():
+        if key == ("GPS", 6) and nowhere and sides.is_zero(key):        # the height of that place
+            unknown += [key] if key in sides.own and not sides.equal(key) else []
+            continue
+        if not sides.comes(key):
+            continue
+        brings.append(key)
+        says = sides.letter(ref)
+        if len(says) == 1 and says in letters:
+            brings.append(ref)
+        else:
+            cannot += [ref] if says else []
+            if ref in sides.own and not sides.equal(key):
+                deletions.append(ref)
+    return brings, deletions, unknown, cannot
 
 
 def exif_copy_plan(source, tiff, kind):
     """What copying the EXIF of `source` onto `tiff` (both tiffraw.exif_directories) brings, leaves out,
     deletes and says; `kind` is "JPEG" or "RAF". EXIF_COPY_TABLE decides, and on top of it, for every tag
     (audit round 63): an empty text and a 0/0 are never brought; a number that says "unknown" replaces no value
-    of the TIFF, and the line names it; a tag the source holds twice with different contents is not brought. Reads
-    nothing and writes nothing: a dry run says what the real run does."""
-    src, own = _at_home(source), _at_home(tiff)
-    brings: dict = {}
-    left_out: list = []
-    deletions: list = []
-    kept, unknown, twice, notes, warns = [], [], [], [], []
-    twice_keys = {(_EXIF_HOME.get(c, d) if d != "GPS" else d, c) for d, c in source.twice}
-
-    def filled(key):
-        return key in own and not _exif_blank(key, own[key])
-    members = {m for trio in EXIF_DATES for m in trio}
+    of the TIFF, and the line names it; a tag the source holds twice with different contents is not brought. What
+    belongs together comes together: a date with its fraction and zone, a position with its sides, a GPS number with
+    its reference, the two tags of the stars. Reads nothing and writes nothing: a dry run says what the real run
+    does."""
+    sides = _Sides(source, tiff)
+    src, own, twice_keys, filled = sides.src, sides.own, sides.twice, sides.filled
+    kept, notes, warns, left_out = [], [], [], []
+    stars, unknown_keys, stars_kept = _copy_stars(sides)
+    gps, deletions, gps_unknown, cannot_keys = _copy_gps(sides)
+    unknown_keys += gps_unknown
+    brings = {key: src[key] for key in stars + gps}
+    for key in (k for k in src if k in _EXIF_GROUPED and k not in brings and not any(k in t for t in EXIF_DATES)):
+        left_out.append(_EXIF_NAMES[key])
+        if src[key].value is None:
+            cannot_keys.append(key)
+        elif key[0] == "GPS" and key in own and _exif_unknown(None, src[key], source.byteorder):
+            unknown_keys.append(key)
+    twice = [_tag_name(k) for k in src if k in twice_keys and k in _EXIF_NAMES and _EXIF_RULES[k] != LEAVE]
     for key, entry in src.items():
         rule = _EXIF_RULES.get(key, SOURCE)
-        if rule == LEAVE or (rule == LEAVE_RAF and kind == "RAF") or key in members:
+        if rule == LEAVE or (rule == LEAVE_RAF and kind == "RAF") or key in _EXIF_GROUPED:
             continue
         if key in twice_keys and key in _EXIF_NAMES:
-            twice.append(_tag_name(key))
+            pass
         elif _exif_blank(key, entry):
             pass
+        elif key in _EXIF_NOT_WRITTEN or key not in _EXIF_NAMES:
+            cannot_keys.append(key)
         elif rule == OWN_TEXT and filled(key):
-            if not same_exif_value(key, entry, source.byteorder, own[key], tiff.byteorder):
+            if not sides.equal(key):
                 kept.append(_tag_name(key))
         elif rule == OWN_FIRST and filled(key):
             pass
         elif filled(key) and _exif_unknown(key, entry, source.byteorder):
             if not _exif_unknown(key, own[key], tiff.byteorder):
-                unknown.append(_tag_name(key))
+                unknown_keys.append(key)
         elif _exif_unknown(None, entry, source.byteorder):
             pass        # 0/0 and nothing else: exiftool would write 0, and a MaxApertureValue of 0 is f/1.0
         else:
@@ -2746,11 +2913,14 @@ def exif_copy_plan(source, tiff, kind):
             if old and (was, now) not in [r[1:] for r in replaced]:
                 what = "date replaced" if date == ("ExifIFD", 36867) else f"{_EXIF_NAMES[date]} replaced"
                 replaced.append((what, was, now))
+    kept += ["Rating"] if stars_kept else []
     if kept:
         warns.append(f"kept the TIFF's own {', '.join(kept)}")
     warns += [f"{what}: {was} -> {now}" for what, was, now in replaced]
     if twice:
         warns.append(f"twice in the {kind}, not copied: {', '.join(twice)}")
+    if source.lost:
+        warns.append(f"not read in the {kind}, not copied: {'; '.join(source.lost)}")
     another = _another_photo(src, own)
     if another:
         warns.append(f"may be another photo: {'; '.join(another)}")
@@ -2759,9 +2929,10 @@ def exif_copy_plan(source, tiff, kind):
     deletions += [k for k in _EXIF_INVENTED if k not in own and k not in brings]
     changes = any(k not in own or not same_exif_value(k, e, source.byteorder, own[k], tiff.byteorder)
                   for k, e in brings.items()) or any(k in own for k in deletions)
-    if unknown and changes:
-        notes.append(f"no value in the {kind}, kept the TIFF's own: {', '.join(unknown)}")
-    return ExifCopy(brings, tuple(left_out), tuple(deletions), tuple(notes), tuple(warns), changes, dates)
+    if unknown_keys and changes:
+        notes.append(f"no value in the {kind}, kept the TIFF's own: {', '.join(map(_tag_name, unknown_keys))}")
+    return ExifCopy(brings, tuple(left_out), tuple(deletions), tuple(notes), tuple(warns),
+                    tuple(map(_tag_name, cannot_keys)), changes, dates)
 
 
 def _another_photo(src, own):
@@ -2770,7 +2941,8 @@ def _another_photo(src, own):
     which has no date of the shot, can show. A hint, never a refusal: a date or a name can have been corrected."""
     out = []
     for key in (("IFD0", 271), ("IFD0", 272), ("ExifIFD", 42033)):
-        mine, its = _exif_text(own.get(key)), _exif_text(src.get(key))
+        mine, its = ("" if key in side and _exif_blank(key, side[key]) else _exif_text(side.get(key))
+                     for side in (own, src))
         if mine and its and mine.lower() != its.lower():
             out.append(f"{_EXIF_NAMES[key]} {mine} / {its}")
     taken, mine = _exif_filled_date(src.get(("ExifIFD", 36867))), _exif_filled_date(own.get(("ExifIFD", 36867)))

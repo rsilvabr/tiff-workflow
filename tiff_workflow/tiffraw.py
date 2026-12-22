@@ -32,6 +32,9 @@ from typing import NamedTuple, Optional
 
 #: Values larger than this are not loaded: the tag keeps its offset and size.
 MAX_LOADED_VALUE = 64 * 1024 * 1024
+#: The values of all the tags of one file together may have the bytes of the file and this much more (some
+#: writers let two tags share one value): 600 entries that point at the same 60 MB made 36 GB (audit round 63).
+SHARED_VALUES = 64 * 1024 * 1024
 #: More pages than this in one chain is not a photo: refused.
 MAX_PAGES = 65535
 
@@ -94,6 +97,18 @@ class DeflateCheck(NamedTuple):
     other: list             # [(page index, compression code)] of the pages not checked
 
 
+class _Budget:
+    """How many bytes of values may still be loaded from one file (SHARED_VALUES)."""
+
+    def __init__(self, file_size):
+        self.left = file_size + SHARED_VALUES
+
+    def take(self, size):
+        self.left -= size
+        if self.left < 0:
+            raise TiffRawError("its tags hold more bytes than the file has")
+
+
 def _read_at(f, offset, size, file_size):
     if offset < 0 or size < 0 or offset + size > file_size:
         raise TiffRawError(f"a value at {offset} (+{size}) lies outside the file ({file_size} bytes)")
@@ -132,6 +147,7 @@ def read_structure(path):
                 raise TiffRawError(f"not a TIFF (magic {magic})")
             pages = []
             seen = set()
+            budget = _Budget(file_size)
             offset = first
             while offset:
                 if offset in seen:
@@ -139,7 +155,7 @@ def read_structure(path):
                 if len(pages) >= MAX_PAGES:
                     raise TiffRawError(f"more than {MAX_PAGES} pages")
                 seen.add(offset)
-                page = _read_ifd(f, bo, bigtiff, offset, pointer_at, file_size)
+                page = _read_ifd(f, bo, bigtiff, offset, pointer_at, file_size, budget)
                 pages.append(page)
                 pointer_at = page.offset + (8 + 20 * len(page.tags) if bigtiff
                                             else 2 + 12 * len(page.tags))
@@ -153,7 +169,7 @@ def read_structure(path):
         raise TiffRawError(f"cannot parse {path}: {e}") from e
 
 
-def _read_ifd(f, bo, bigtiff, offset, pointer_at, file_size):
+def _read_ifd(f, bo, bigtiff, offset, pointer_at, file_size, budget):
     if bigtiff:
         n = struct.unpack(bo + "Q", _read_at(f, offset, 8, file_size))[0]
         entry_size, head_size, ptr_size = 20, 8, 8
@@ -185,7 +201,11 @@ def _read_ifd(f, bo, bigtiff, offset, pointer_at, file_size):
             at = struct.unpack(bo + ("Q" if bigtiff else "I"), field)[0]
             if at + size > file_size:
                 raise TiffRawError(f"tag {code} points outside the file")
-            value = _read_at(f, at, size, file_size) if size <= MAX_LOADED_VALUE else None
+            if size <= MAX_LOADED_VALUE:
+                budget.take(size)
+                value = _read_at(f, at, size, file_size)
+            else:
+                value = None
         if code in tags:
             raise TiffRawError(f"tag {code} twice in the IFD at {offset}")
         tags[code] = Tag(typ, count, value, at, size)
@@ -384,6 +404,11 @@ def _entry_numbers(f, bo, big, code, typ, count, field, file_size, keep=_VALUES_
 #: The directories of an EXIF block, by the names exiftool gives them, and the tags that point at
 #: them (exif_directories). Interoperability hangs below the EXIF directory; one below page 0 is read too.
 EXIF_POINTERS = {34665: "ExifIFD", 34853: "GPS", 40965: "InteropIFD"}
+#: So many bytes between the segments of a JPEG are passed over; after more it is none.
+_MAX_STRAY = 65536
+#: The two of them an EXIF is whole without: one that is not where its pointer says is named (ExifDirectories.lost)
+#: and the rest is read; a real JPEG has its Interoperability directory outside the block.
+_SIDE_DIRECTORIES = {"GPS": 34853, "InteropIFD": 40965}
 #: Page tags of a TIFF whose values exif_directories does not load: whole blocks of other metadata,
 #: judged by others (XMP, IPTC, Photoshop, ICC profile, Photoshop's layers).
 _NOT_EXIF_VALUES = frozenset({700, 33723, 34377, 34675, 37724})
@@ -402,6 +427,8 @@ class ExifDirectories(NamedTuple):
     byteorder: str          # "<" or ">"
     entries: dict           # {(directory, code): ExifEntry}, the first of two with one code
     twice: frozenset        # the keys given twice with different contents
+    lost: tuple = ()        # what is there and was not read, in words: a GPS directory outside the block, ...
+    first: bytes = b""      # a JPEG with a second EXIF block that differs: the bytes of the first, the one read
 
 
 #: No EXIF at all: a JPEG without an EXIF segment.
@@ -418,8 +445,11 @@ def exif_directories(path):
 
     An ENTRY that cannot be read (a type nobody knows, a value outside the block) is kept with value None
     and `why`: exiftool skips such a tag and reads the rest. TiffRawError for a file that is neither, that
-    cannot be opened, that is cut inside its EXIF, whose directories lie outside it or loop, and for a JPEG
-    with two EXIF blocks: "cannot be read" is never "there is none"."""
+    cannot be opened, that is cut inside its EXIF or before one was seen, or whose page or EXIF directory lies
+    outside it or loops: "cannot be read" is never "there is none". A whole EXIF with rubbish around it is
+    read: stray bytes between two segments, a cut after it, an equal or an empty second EXIF block. What is
+    left unread beside it is named in `lost`: a second block that differs, a GPS or Interoperability directory
+    that is not where its pointer says (audit round 63, the check of its first half)."""
     try:
         with open(path, "rb") as f:
             f.seek(0, os.SEEK_END)
@@ -434,11 +464,14 @@ def exif_directories(path):
                 if not start or start + length > size:
                     raise TiffRawError("the JPEG inside the RAF lies outside the file")
                 size = start + length
-            block = _jpeg_exif(f, start, size)
+            block, second = _jpeg_exif(f, start, size)
         if block is None:
             return NO_EXIF
         with io.BytesIO(block) as f:
-            return _exif_block(f, len(block))
+            found = _exif_block(f, len(block))
+        if second:
+            found = found._replace(lost=(*found.lost, "a second EXIF block that differs"), first=block)
+        return found
     except OSError as e:
         raise TiffRawError(f"cannot read {path}: {e}") from e
     except struct.error as e:
@@ -446,38 +479,57 @@ def exif_directories(path):
 
 
 def _jpeg_exif(f, start, end):
-    """The bytes of the EXIF block of the JPEG at `start`, from its II/MM on, or None without one."""
+    """(the bytes of the EXIF block of the JPEG at `start`, from its II/MM on, or None without one; whether
+    another block that differs follows)."""
     if _read_at(f, start, 2, end) != b"\xff\xd8":
         raise TiffRawError("no JPEG and no TIFF")
-    at = start + 2
-    block, full = None, False       # full: the last EXIF segment had the most a segment holds
+    blocks: list = []
+    full = False                    # the last EXIF segment had the most a segment holds: it may go on
+    try:
+        for code, at, n in _jpeg_segments(f, start + 2, end):
+            if code != 0xE1 or n < 6 or _read_at(f, at, 5, end) != b"Exif\0":
+                continue
+            data = _read_at(f, at + 6, n - 6, end)
+            if full and data[:4] not in (b"II*\0", b"MM\0*"):
+                blocks[-1] += data                  # exiftool's EXIF of more than one segment
+                if len(blocks[-1]) > _MAX_EXIF_BLOCK:
+                    raise TiffRawError("an EXIF block of more than 64 MB")
+            elif not blocks or not blocks[0].strip(b"\0"):
+                blocks[:1] = [bytearray(data)]
+            elif data.strip(b"\0"):
+                blocks.append(bytearray(data))
+            full = n >= 65531
+    except TiffRawError:
+        if full or not blocks:      # cut inside the EXIF, or nobody can say whether there was one
+            raise
+    if not blocks:
+        return None, False
+    return bytes(blocks[0]), any(b != blocks[0] for b in blocks[1:])
+
+
+def _jpeg_segments(f, at, end):
+    """(marker code, where its data starts, how many bytes) of each segment of a JPEG up to its picture. Bytes
+    between two segments that belong to none are passed over, as exiftool does. TiffRawError where the file ends
+    before the picture, or inside a segment."""
+    stray = 0
     while True:
         marker = _read_at(f, at, 2, end)
-        at += 2
-        while marker == b"\xff\xff":            # fill bytes
-            marker = b"\xff" + _read_at(f, at, 1, end)
+        while marker[0] != 0xFF or marker[1] in (0, 0xFF):      # stray bytes, or fill bytes
+            stray += 1
+            if stray > _MAX_STRAY:
+                raise TiffRawError(f"a JPEG marker is missing at {at}")
             at += 1
-        if marker[0] != 0xFF or marker[1] == 0:
-            raise TiffRawError(f"a JPEG marker is missing at {at - 2}")
+            marker = _read_at(f, at, 2, end)
+        at += 2
         code = marker[1]
         if code in (0xDA, 0xD9):                # the picture starts, or the file ends
-            return None if block is None else bytes(block)
+            return
         if code == 0x01 or 0xD0 <= code <= 0xD8:
             continue
         n = struct.unpack(">H", _read_at(f, at, 2, end))[0]
         if n < 2 or at + n > end:
             raise TiffRawError("the JPEG is cut inside a segment")
-        if code == 0xE1 and n >= 8 and _read_at(f, at + 2, 5, end) == b"Exif\0":
-            data = _read_at(f, at + 8, n - 8, end)
-            if block is None:
-                block = bytearray(data)
-            elif full and data[:4] not in (b"II*\0", b"MM\0*"):
-                block += data                   # exiftool's EXIF of more than one segment
-                if len(block) > _MAX_EXIF_BLOCK:
-                    raise TiffRawError("an EXIF block of more than 64 MB")
-            else:
-                raise TiffRawError("two EXIF blocks in one JPEG")
-            full = n >= 65533
+        yield code, at + 2, n - 2
         at += n
 
 
@@ -494,21 +546,24 @@ def _exif_block(f, size):
     entries: dict = {}
     twice = set()
     seen = set()
+    lost = []
+    budget = _Budget(size)
     todo = [("IFD0", first)]
     while todo:
         name, offset = todo.pop(0)
-        if not offset or offset in seen:
-            raise TiffRawError(f"the {name} directory is not where it should be")
-        seen.add(offset)
         try:
-            found = _exif_entries(f, bo, big, offset, size, name)
+            if not offset or offset in seen:
+                raise TiffRawError(f"the {name} directory is not where it should be")
+            found = _exif_entries(f, bo, big, offset, size, name, budget)
         except TiffRawError as e:
-            if name != "InteropIFD":
+            if name not in _SIDE_DIRECTORIES:
                 raise
-            # one real JPEG has it outside its block: nothing of it is ever copied, so the rest counts
-            key = ("ExifIFD" if ("ExifIFD", 40965) in entries else "IFD0", 40965)
+            pointer = _SIDE_DIRECTORIES[name]
+            key = next(k for k in (("ExifIFD", pointer), ("IFD0", pointer)) if k in entries)
             entries[key] = entries[key]._replace(value=None, why=str(e))
+            lost.append(f"its {name} directory ({e})")
             continue
+        seen.add(offset)
         for code, entry in found:
             key = (name, code)
             if key in entries:
@@ -524,10 +579,10 @@ def _exif_block(f, size):
             if entry.value is None or entry.type not in _SUBIFD_TYPES or entry.count != 1:
                 raise TiffRawError(f"the pointer to the {target} directory cannot be read")
             todo.append((target, struct.unpack(bo + _STRUCT_CODES[entry.type], entry.value)[0]))
-    return ExifDirectories(bo, entries, frozenset(twice))
+    return ExifDirectories(bo, entries, frozenset(twice), tuple(lost))
 
 
-def _exif_entries(f, bo, big, offset, size, name):
+def _exif_entries(f, bo, big, offset, size, name, budget):
     """[(code, ExifEntry)] of the directory at `offset`, in its order. An empty directory is one: cameras
     write a GPS directory without entries."""
     n = struct.unpack(bo + ("Q" if big else "H"), _read_at(f, offset, 8 if big else 2, size))[0]
@@ -550,6 +605,7 @@ def _exif_entries(f, bo, big, offset, size, name):
         elif count * unit <= len(field):
             value = field[:count * unit]
         else:
+            budget.take(count * unit)
             value = _read_at(f, at, count * unit, size)
         out.append((code, ExifEntry(typ, count, value, why)))
     return out
@@ -710,6 +766,7 @@ def _chunks(page, bo, idx):
     if len(bits) != spp:
         raise TiffRawError(f"page {idx}: {len(bits)} BitsPerSample values for {spp} samples")
     planar = (_ints(page, 284, bo, [1]) or [1])[0]
+    shared = _shared_colours(page, bo, spp, planar)
     if w <= 0 or h <= 0:
         raise TiffRawError(f"page {idx} is {w}x{h}")
     if 322 in page.tags:
@@ -730,7 +787,8 @@ def _chunks(page, bo, idx):
         out = []
         for i, (o, c) in enumerate(zip(offsets, counts)):
             plane_bits = bits[i // (across * down)] if planar == 2 else sum(bits)
-            out.append((o, c, {-(-tw_ * plane_bits // 8) * tl}))
+            out.append((o, c, {-(-tw_ * plane_bits // 8) * tl}
+                        | {_shared_size(tw_, tl, hv, bits[0]) for hv in shared}))
         return out
     rps = (_ints(page, 278, bo, [h]) or [h])[0]
     rps = min(max(rps, 1), h)
@@ -748,8 +806,25 @@ def _chunks(page, bo, idx):
         row = -(-w * plane_bits // 8)
         strip = i % per_plane
         rows = min(rps, h - strip * rps)
-        out.append((o, c, {row * rows, row * rps}))
+        out.append((o, c, {row * rows, row * rps}
+                    | {_shared_size(w, n, hv, bits[0]) for hv in shared for n in (rows, rps)}))
     return out
+
+
+def _shared_colours(page, bo, spp, planar):
+    """[(across, down)]: how many pixels of a YCbCr page can share one pair of colour samples (tag 530). A page
+    that does not say means 2 x 2 to libtiff and 1 x 1 to some writers: a strip may have either size. [] for
+    any other page (audit round 63: a sound 4:2:0 preview in Deflate was called damaged)."""
+    if (_ints(page, 262, bo, [0]) or [0])[0] != 6 or spp != 3 or planar != 1:
+        return []
+    across, down = ((_ints(page, 530, bo, [2, 2]) or [2, 2]) + [1])[:2]
+    return [(across, down)] if across in (1, 2, 4) and down in (1, 2, 4) else []
+
+
+def _shared_size(width, rows, hv, bits):
+    """The bytes of `rows` rows of such a page: blocks of across x down brightness samples and one Cb and Cr."""
+    across, down = hv
+    return -(-(-(-width // across) * (across * down + 2) * bits) // 8) * -(-rows // down)
 
 
 def _inflated_size(f, at, count, chunk, idx):

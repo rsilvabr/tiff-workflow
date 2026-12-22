@@ -8,7 +8,9 @@ import hashlib
 import os
 import re
 import shutil
+import struct
 import sys
+import zlib
 from pathlib import Path
 
 import numpy as np
@@ -139,6 +141,44 @@ def test_r2_a_sound_later_page_is_compressed_as_before(tmp_path, comp0):
     assert tiffraw.check_deflate(str(folder / "a.tif")).verified == [0, 1]
 
 
+@need_tools
+@pytest.mark.parametrize("tag530,sub", [((2, 2), (2, 2)), ((2, 1), (2, 1)), (None, (2, 2)), (None, (1, 1)), ((4, 1), (4, 1))])
+def test_a_sound_subsampled_preview_is_not_damaged(tmp_path, tag530, sub):
+    """The check of 63a, minor 5: a YCbCr page stores two colours for several pixels (tag 530)."""
+    across, down = sub
+    w, h = 80, 61
+    block = bytes(range(60, 60 + across * down)) + b"\x80\x80"
+    ycc = zlib.compress(block * (-(-w // across) * -(-h // down)))
+    small = [(254, 4, 1, 1), (256, 3, 1, w), (257, 3, 1, h), (258, 3, 3, (8, 8, 8)), (259, 3, 1, 8), (262, 3, 1, 6),
+             (273, 4, 1, 0), (277, 3, 1, 3), (278, 3, 1, h), (279, 4, 1, len(ycc))]
+    small += [(530, 3, 2, tag530)] if tag530 else []
+    big = tiffgen.page(np.full((3, 90, 120), 90), 2)
+    tiffgen.write(str(tmp_path / "a.tif"), big)
+    raw = bytearray((tmp_path / "a.tif").read_bytes())
+    s = tiffraw.read_structure(str(tmp_path / "a.tif"))
+    data = len(raw)
+    raw += ycc + b"\0" * (len(ycc) % 2)
+    bits = len(raw)
+    raw += struct.pack("<3H", 8, 8, 8)
+    at = len(raw)
+    last = s.pages[0]
+    raw[last.offset + 2 + 12 * len(last.tags):last.offset + 6 + 12 * len(last.tags)] = struct.pack("<I", at)
+    raw += struct.pack("<H", len(small))
+    for code, typ, n, v in small:
+        v = data if code == 273 else bits if code == 258 else v
+        raw += struct.pack("<HHI", code, typ, n) + (struct.pack("<2H", *v) if isinstance(v, tuple) else struct.pack("<I", v))
+    raw += bytes(4)
+    (tmp_path / "a.tif").write_bytes(bytes(raw))
+    assert tiffraw.check_deflate(str(tmp_path / "a.tif")).verified == [1]
+    rc, out = run(COMPRESS, ["--mode", 1, "--input-dir", tmp_path], tmp_path)
+    assert rc == 0 and "source damaged" not in out, out
+    bad = bytearray(raw)
+    bad[data + len(ycc) // 2] ^= 4
+    (tmp_path / "a.tif").write_bytes(bytes(bad))
+    with pytest.raises(tiffraw.TiffDamaged):
+        tiffraw.check_deflate(str(tmp_path / "a.tif"))
+
+
 # --- R3: tools/move_old_backups.py ------------------------------------------------------------------------
 
 sys.path.insert(0, str(Path(INSTALL or ROOT) / "tools"))
@@ -255,9 +295,9 @@ def colour_of(path):
     return int(tiffgen.read(path)[0][0].ravel()[0]) if Path(path).exists() else None
 
 
-@pytest.fixture(params=["roll.", "roll "], ids=["dot", "space"])
+@pytest.fixture(params=["roll."])
 def rolls(tmp_path, request):
-    """`roll` with photo 10 and, beside it, `roll.` (or `roll `) with photo 200 of the same name."""
+    """`roll` with photo 10 and, beside it, `roll.` with photo 200 of the same name."""
     top = tmp_path / FOLDER
     (top / "roll").mkdir(parents=True)
     odd = "\\\\?\\" + str(top / "roll") + request.param[4:]
@@ -272,7 +312,7 @@ def rolls(tmp_path, request):
         shutil.rmtree(odd, ignore_errors=True)
 
 
-ODD_LINE = "ERROR (folder not read: its name ends in a dot or a space, and Windows opens another folder by it"
+ODD_LINE = "ERROR (folder not read: Windows opens another folder by its name, which ends in a dot or a space"
 
 
 @windows
@@ -304,6 +344,129 @@ def test_r4_copy_exif_and_thumbnails(tmp_path, rolls):
     assert rc == 1 and out.count(ODD_LINE) == 1 and "1 removed" in out, out
 
 
+@pytest.fixture
+def spaced(tmp_path):
+    """`sp` with photo 10 and, beside it, `sp ` with photo 200, each with a folder `in S5pro` that holds another
+    photo (20 and 220) of the same name; every photo has its JPEG."""
+    top = tmp_path / FOLDER
+    photos = {"sp\\x.tif": 10, "sp\\in S5pro\\x.tif": 20, "sp \\x.tif": 200, "sp \\in S5pro\\x.tif": 220}
+    for name, value in photos.items():
+        os.makedirs(os.path.dirname(f"\\\\?\\{top}\\{name}"), exist_ok=True)
+        small_tiff(f"\\\\?\\{top}\\{name}", value)
+        exifgen.jpeg(f"\\\\?\\{top}\\{name[:-3]}jpg", exif=[(34855, "S", value)])
+    try:
+        yield top, photos
+    finally:
+        shutil.rmtree(f"\\\\?\\{top}\\sp ", ignore_errors=True)
+
+
+def colours_below(top):
+    """{relative path: its colour} of the TIFFs below `top`, by paths Windows takes as they are."""
+    root = "\\\\?\\" + str(top)
+    return {os.path.join(d, f)[len(root) + 1:]: colour_of(os.path.join(d, f)) for d, _dirs, files in os.walk(root)
+            for f in files if f.endswith(".tif")}
+
+
+@windows
+@need_tools
+@pytest.mark.parametrize("mode", [2, 3, 8, 9])
+def test_r4_a_folder_ending_in_a_space_is_worked_in(tmp_path, spaced, mode):
+    """The check of 63a, minor 1: inside a path Windows keeps the space (`sp \\x.tif` is that photo, WIN-13), and
+    v3.4.0 worked there rightly; 3.4.1-dev1 refused it, exit 1."""
+    top, photos = spaced
+    rc, out = run(COMPRESS, ["--mode", mode, "--input-dir", top], tmp_path)
+    assert rc == 0 and "ERROR" not in out and "4/4" in out, out
+    after = colours_below(top)
+    if mode == 2:
+        assert sorted(after.values()) == sorted(2 * list(photos.values()))
+        return
+    for name, value in photos.items():
+        assert after[name] == value, name
+    extra = {3: ("ZIP", 4), 8: ("", 0), 9: ("OLD_TIFFs", 4)}[mode]
+    assert len(after) == 4 + extra[1]
+    for name, value in after.items():
+        if extra[0] and extra[0] in name.split("\\"):
+            assert value == photos[name.replace(extra[0] + "\\", "")], name
+
+
+@windows
+@need_tools
+def test_r4_below_a_folder_ending_in_a_space(tmp_path, spaced):
+    """As --input-dir, by --auto-find, and with --recursive: the photo of that folder, not the twin's."""
+    top, photos = spaced
+    below = f"{top}\\sp \\in S5pro"
+
+    def iso(name):
+        entry = tiffraw.exif_directories(f"\\\\?\\{top}\\{name}").entries.get(("ExifIFD", 34855))
+        return None if entry is None else int.from_bytes(entry.value, "little")
+    rc, out = run(COPY_EXIF, ["--input-dir", below], tmp_path)
+    assert rc == 0 and "1/1" in out, out
+    assert {n: iso(n) for n in photos} == {**dict.fromkeys(photos), "sp \\in S5pro\\x.tif": 220}
+    rc, out = run(COPY_EXIF, ["--input-dir", top, "--auto-find"], tmp_path)
+    assert rc == 0 and out.count("1/1") + out.count("2/2") >= 1, out
+    assert {n: iso(n) for n in photos} == {**dict.fromkeys(photos), "sp \\in S5pro\\x.tif": 220, "sp\\in S5pro\\x.tif": 20}
+    rc, out = run("generate_thumbnails.py", ["--input-dir", top, "--recursive"], tmp_path)
+    assert rc == 0 and "4/4 processed" in out, out
+    rc, out = run(COMPRESS, ["--mode", 1, "--input-dir", below], tmp_path)
+    after = colours_below(top)
+    assert rc == 0 and len(after) == 5 and {v for n, v in after.items() if n not in photos} == {220}, after
+
+
+@windows
+@need_tools
+def test_r4_a_folder_ending_in_a_space_as_the_folder_itself(tmp_path, spaced):
+    """There Windows takes the space off: as the end of --input-dir (with a separator too), and as what
+    --auto-find found, which is worked on as an input folder."""
+    top, _photos = spaced
+    before = colours_below(top)
+    for where in (f"{top}\\sp ", f"{top}\\sp \\"):
+        rc, out = run(COPY_EXIF, ["--input-dir", where], tmp_path)
+        assert rc == 1 and "ERROR: input directory not read: Windows opens another folder by its name" in out, out
+    rc, out = run(COPY_EXIF, ["--input-dir", top, "--auto-find", "--folder-pattern", "sp"], tmp_path)
+    assert rc == 1 and out.count(ODD_LINE) == 1 and f"| {top}\\sp " in out and "OK | x.tif <= x.jpg" in out, out
+    assert colours_below(top) == before
+    e = tiffraw.exif_directories(f"\\\\?\\{top}\\sp \\x.tif").entries
+    assert ("ExifIFD", 34855) not in e
+
+
+@windows
+@need_tools
+@pytest.mark.parametrize("script,args", [(COPY_EXIF, ["--auto-find"]), (COPY_EXIF, []), (COMPRESS, ["--mode", 3]),
+                                         ("generate_thumbnails.py", ["--recursive"])])
+def test_r4_an_odd_folder_that_keeps_no_photo_out_is_no_error(tmp_path, script, args):
+    """Minor 2: `papers etc.` with texts in it, and for --auto-find a folder it would not take."""
+    top = tmp_path / FOLDER
+    (top / "S5pro").mkdir(parents=True)
+    small_tiff(top / "S5pro" / "x.tif", 10)
+    exifgen.jpeg(top / "S5pro" / "x.jpg", exif=[(34855, "S", 200)])
+    odd = f"\\\\?\\{top}\\papers etc."
+    os.makedirs(odd + "\\below.")
+    os.makedirs(f"\\\\?\\{top}\\S5pro\\notes.")
+    Path(odd + "\\below.\\x.txt").write_text("x")
+    at = top / "S5pro" if args == [] else top
+    try:
+        rc, out = run(script, [*args, "--input-dir", at], tmp_path)
+        assert rc == 0 and "ERROR" not in out and "1/1" in out, out
+        small_tiff(odd + "\\below.\\y.tif", 99)
+        rc, out = run(script, [*args, "--input-dir", at], tmp_path)
+        if script == COPY_EXIF:             # it takes no TIFF of a folder that is not named S5pro
+            assert rc == 0 and "ERROR" not in out, out
+        else:
+            assert rc == 1 and out.count(ODD_LINE) == 1 and "papers etc." in out, out
+        if script == COMPRESS:              # nor does a run that is told not to
+            shutil.rmtree(top / "S5pro" / "ZIP")
+            rc, out = run(script, [*args, "--input-dir", top, "--include-folders", "S5pro"], tmp_path)
+            assert rc == 0 and "ERROR" not in out, out
+        if args == ["--auto-find"]:
+            os.makedirs(odd + "\\old S5pro")
+            small_tiff(odd + "\\old S5pro\\z.tif", 99)
+            rc, out = run(script, [*args, "--input-dir", at], tmp_path)
+            assert rc == 1 and out.count(ODD_LINE) == 1, out
+    finally:
+        shutil.rmtree(odd, ignore_errors=True)
+        shutil.rmtree(f"\\\\?\\{top}\\S5pro\\notes.", ignore_errors=True)
+
+
 @windows
 @need_tools
 @pytest.mark.parametrize("script,args", [(COMPRESS, ["--mode", 1]), (COPY_EXIF, []),
@@ -318,7 +481,7 @@ def test_r4_as_the_input_folder(tmp_path, rolls, script, args):
         lists.append(["--input-dir-file", tmp_path / "list.txt"])
     for where in lists:
         rc, out = run(script, [*args, *where], tmp_path)
-        assert rc == 1 and "ERROR: input directory not read: its name ends in a dot or a space" in out, out
+        assert rc == 1 and "ERROR: input directory not read: Windows opens another folder by its name" in out, out
         assert tree(top) == before
 
 
@@ -333,6 +496,7 @@ def test_r4_the_neighbours_of_an_input_name(tmp_path, monkeypatch):
         found, missing = tw.resolve_input_dirs([entry])
         assert len(found) == 1 and not missing, entry
     assert tw.resolve_input_dirs([f"{tmp_path}\\a.b", " ", f"{tmp_path}\\A.B "])[0] == [f"{tmp_path}\\a.b"]
+    assert tw.resolve_input_dirs([f"{tmp_path}\\a.b \\"])[0] == [f"{tmp_path}\\a.b"], "no such folder: a slip"
     for entry in (f"{tmp_path}\\a.b.", f"{tmp_path}\\a.b.\\", f"{tmp_path}\\gone.\\x", "a.b.."):
         found, missing = tw.resolve_input_dirs([entry])
         assert not found and isinstance(missing[0], tw.OddFolder), entry

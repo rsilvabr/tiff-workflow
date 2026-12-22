@@ -97,11 +97,9 @@ def test_no_exif_is_not_cannot_be_read(tmp_path):
     whole = g.jpeg_bytes(g.block(**CAMERA))
     (tmp_path / "cut.jpg").write_bytes(whole[:300])
     (tmp_path / "empty.jpg").write_bytes(b"")
-    (tmp_path / "two.jpg").write_bytes(
-        g.jpeg_bytes(g.block(**CAMERA), after=g.segment(0xE1, b"Exif\0\0" + g.block(ifd0=[(271, "A", "x")]))))
     raf = g.raf(tmp_path / "cut.raf", **CAMERA).read_bytes()
     (tmp_path / "cut.raf").write_bytes(raf[:-20])
-    for name in ("a.jpg", "cut.jpg", "empty.jpg", "two.jpg", "cut.raf", "gone.jpg"):
+    for name in ("a.jpg", "cut.jpg", "empty.jpg", "cut.raf", "gone.jpg"):
         with pytest.raises(tr.TiffRawError):
             tr.exif_directories(tmp_path / name)
 
@@ -164,6 +162,66 @@ def test_a_tag_given_twice(tmp_path):
     assert not tr.exif_directories(same).twice
     other = g.jpeg(tmp_path / "b.jpg", ifd0=[(274, "S", 6), (274, "S", 1)])
     assert tr.exif_directories(other).twice == {("IFD0", 274)}
+
+
+def second(**dirs):
+    return g.segment(0xE1, b"Exif\0\0" + g.block(**dirs))
+
+
+@pytest.mark.parametrize("raf", [False, True])
+@pytest.mark.parametrize("what,before,after,cut", [
+    ("an equal second EXIF", b"", second(**CAMERA), 0), ("an empty one", b"", b"\xff\xe1\0\x08Exif\0\0", 0),
+    ("an empty one first", b"\xff\xe1\0\x08Exif\0\0", b"", 0), ("stray bytes after it", b"", b"\0\0", 0),
+    ("stray bytes before it", b"\0\xff\0\x12", b"", 0), ("a cut after it", b"", b"", 60),
+    ("a cut inside the next segment", b"", b"\xff\xe2\x70\0", 0)])
+def test_rubbish_around_a_whole_exif(tmp_path, raf, what, before, after, cut):
+    """The check of 63a, minor 4: v3.4.0 copied these, 3.4.1-dev1 refused them."""
+    whole = tr.exif_directories(g.jpeg(tmp_path / "a.jpg", **CAMERA))
+    data = g.jpeg_bytes(g.block(**CAMERA), before, after)
+    data = data[:len(data) - cut]
+    if raf:
+        data = b"FUJIFILMCCD-RAW ".ljust(84, b"\0") + struct.pack(">II", 160, len(data)) + bytes(68) + data
+    (tmp_path / "b.jpg").write_bytes(data)
+    assert tr.exif_directories(tmp_path / "b.jpg") == whole, what
+
+
+def test_a_second_exif_that_differs_and_a_gps_directory_nowhere_are_named(tmp_path):
+    p = tmp_path / "a.jpg"
+    p.write_bytes(g.jpeg_bytes(g.block(**CAMERA), after=second(ifd0=[(271, "A", "x")])))
+    got = tr.exif_directories(p)
+    assert got.lost == ("a second EXIF block that differs",) and got.first == g.block(**CAMERA)
+    assert got.entries == tr.exif_directories(g.jpeg(tmp_path / "b.jpg", **CAMERA)).entries
+    for code, name in ((34853, "GPS"), (40965, "InteropIFD")):
+        for to in (0, 8, 60000):                # nowhere, page 0 again, outside
+            block = bytearray(g.block(**CAMERA))
+            at = block.find(struct.pack("<HHI", code, 4, 1))
+            block[at + 8:at + 12] = struct.pack("<I", to)
+            p.write_bytes(g.jpeg_bytes(bytes(block)))
+            got = tr.exif_directories(p)
+            assert len(got.lost) == 1 and got.lost[0].startswith(f"its {name} directory ("), got.lost
+            assert got.entries["ExifIFD", 34855] and not [k for k in got.entries if k[0] == name]
+
+
+def test_rubbish_that_hides_whether_there_was_an_exif_is_no_answer(tmp_path):
+    p = tmp_path / "a.jpg"
+    for data in (g.jpeg_bytes(None)[:20], g.jpeg_bytes(None)[:2] + bytes(70000) + g.jpeg_bytes(None)[2:]):
+        p.write_bytes(data)
+        with pytest.raises(tr.TiffRawError):
+            tr.exif_directories(p)
+
+
+@pytest.mark.parametrize("read", [tr.exif_directories, tr.read_structure])
+def test_the_values_of_one_file_have_a_limit_together(tmp_path, monkeypatch, read):
+    """The check of 63a, minor 8: 600 entries pointing at the same 60 MB made 36 GB of a small file."""
+    monkeypatch.setattr(tr, "SHARED_VALUES", 5000)
+    n, at = 60, 2000
+    raw = b"II" + struct.pack("<HIH", 42, 8, n) + b"".join(
+        struct.pack("<HHII", 60000 + i, 1, 1000, at) for i in range(n)) + bytes(4)
+    (tmp_path / "a.tif").write_bytes(raw.ljust(at + 1000, b"x"))
+    with pytest.raises(tr.TiffRawError, match="more bytes than the file"):
+        read(str(tmp_path / "a.tif"))
+    monkeypatch.setattr(tr, "SHARED_VALUES", 60000)
+    read(str(tmp_path / "a.tif"))
 
 
 def test_an_interop_directory_outside_does_not_cost_the_rest(tmp_path):

@@ -2368,7 +2368,7 @@ def _collect_files(run, mode, input_roots):
         """The run's filters leave this folder out below every input folder it lies in."""
         inside = [r for r in input_roots if tw.segments_below(folder, r) is not None]
         return all(tw.path_excluded(folder, r, [*SKIPPED_BACKUP_NAMES, *run.exclude_names])
-                   for r in inside)
+                   or not tw.path_included(folder, r, run.include_names) for r in inside)
     tw.report_unread_folders(log, run.error, unreadable, input_roots, left_out)
     for root, n in in_output.items():
         out = tw.full_path(run.opt["output_dir"])

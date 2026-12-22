@@ -574,16 +574,19 @@ def _dry_refusal(run, p, final_dir):
     return None
 
 
-def _write_exif(p, exif, target, icc_tag, own, warns):
+def _write_exif(p, exif, target, icc_tag, own, warns, missing):
     """The one exiftool command that writes the EXIF (and XMP, IPTC) of the pair onto `target`, and its
-    result read back with tiffraw (audit round 63): None, or the ERROR line. What did not arrive as it is in
-    the source goes into `warns`. `own`: see process_pair."""
+    result read back with tiffraw (audit round 63): None, or the ERROR line. The names of what did not arrive as
+    it is in the source go into `missing`, the rest there is to say into `warns`. `own`: see process_pair."""
     name = p.tif_name
     # exiftool expands printf codes in the -tagsfromfile ARGUMENT: a JPEG named `50%off.jpg`
     # is read as `50ff.jpg`, exiftool warns and STILL EXITS 0. Park the tags in a container
     # with a safe name first; a name without '%' is passed through untouched.
     try:
-        jpeg_meta = tw.backup_tiff_metadata(p.jpeg, target)
+        if exif.source.first:
+            jpeg_meta = tw.exif_container(exif.source.first, target, p.jpeg)
+        else:
+            jpeg_meta = tw.backup_tiff_metadata(p.jpeg, target)
     except tw.ToolError as e:
         why = _exiftool_sentence(e.output, [p.jpeg])
         return f"ERROR (metadata container failed - EXIF copy refused) | {name}{f' | {why}' if why else ''}"
@@ -620,12 +623,11 @@ def _write_exif(p, exif, target, icc_tag, own, warns):
     except tw.tiffraw.TiffRawError as e:
         return (f"ERROR (the EXIF cannot be read back) | {name} | "
                 f"{tw.open_problem(target) or tw.one_line(tw.without_paths(e, [target]))}")
-    missing, changed, added, note_rewritten = tw.exif_copy_result(exif.plan, exif.source, exif.before, after)
+    gone, changed, added, note_rewritten = tw.exif_copy_result(exif.plan, exif.source, exif.before, after)
     if changed:
         where = " | it was written in place: compare it with your backup" if tw.same_path(target, p.tiff) else ""
         return f"ERROR (exiftool changed tags of the TIFF's own: {', '.join(changed)}) | {name}{where}"
-    if missing:
-        warns.append(f"not copied as it is in the {p.source}: {', '.join(missing)}")
+    missing += [name for name in gone if name not in missing]
     if added:
         warns.append(f"added by exiftool: {', '.join(added)}")
     if note_rewritten:
@@ -682,10 +684,11 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
     exif, failed = _read_exif(p, opt["icc_policy"].lower())
     if failed:
         return PairResult(failed)
-    warns, notes = list(exif.plan.warns), list(exif.plan.notes)
+    warns, notes, missing = list(exif.plan.warns), list(exif.plan.notes), list(exif.plan.cannot)
 
     def said():
-        return "".join(f" [{t}]" for t in warns + notes)
+        lost = [f"not copied as it is in the {p.source}: {', '.join(missing)}"] if missing else []
+        return "".join(f" [{t}]" for t in warns + lost + notes)
 
     if opt["dry_run"]:
         refusal = _dry_refusal(run, p, final_dir)
@@ -694,7 +697,7 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
         if exif.nothing:
             return PairResult(f"WARN ({exif.nothing}) | {name}{said()}")
         zip_info = " + ZIP" if opt["compress_zip"] else ""
-        head = f"WARN (dry run: EXIF{zip_info})" if warns else f"DRY (EXIF{zip_info})"
+        head = f"WARN (dry run: EXIF{zip_info})" if warns or missing else f"DRY (EXIF{zip_info})"
         return PairResult(f"{head} | {name} <= {jpeg_name}{raw_suffix}{said()}")
 
     timeout = opt["magick_timeout"] if opt["magick_timeout"] > 0 else 30
@@ -809,7 +812,7 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
             return f"ERROR (copy to OutputDir failed) | {name}: {e}"
 
     if not exif.nothing:
-        failed = _write_exif(p, exif, tiff_target, icc_tag, own, warns)
+        failed = _write_exif(p, exif, tiff_target, icc_tag, own, warns, missing)
         if failed:
             drop_copy()
             return PairResult(failed)
@@ -820,7 +823,7 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
             return "WARN (heuristic JPEG match)"
         if exif.nothing:
             return f"WARN ({exif.nothing}{warn})"
-        return f"WARN (EXIF copied{warn})" if warns else ok
+        return f"WARN (EXIF copied{warn})" if warns or missing else ok
 
     def but_exif_in(error):
         """An ERROR of the ZIP step: the EXIF is in the TIFF itself by then, so the line says what that did."""
@@ -1112,8 +1115,8 @@ def process_folder(run, root):
     jpg_files = [f for f in tw.list_files(root, True, unreadable)
                  if f.ext.lower() in (".jpg", ".jpeg")]
     tiffs = _add_sources(run, all_files)
-    tw.report_unread_folders(log, run.error, unreadable, [root],
-                             lambda d: tw.path_excluded(d, root, run.exclude_names))
+    # The TIFFs of `root` itself are all it takes: a folder of an odd name below it keeps none out (63b)
+    tw.report_unread_folders(log, run.error, [d for d in unreadable if not isinstance(d, tw.OddFolder)], [root])
 
     if not tiffs:
         log(f"No TIFFs found in: {root}", "WARN")
@@ -1381,7 +1384,8 @@ def run_main(argv, state):
             matching, left_out = found[root]
             tw.report_unread_folders(
                 log, run.error, unread[root], [root],
-                lambda d, top=root: tw.path_excluded(d, top, [*AUTOFIND_SKIP, *run.exclude_names]))
+                lambda d, top=root: pattern.lower() not in os.path.basename(d).lower()
+                or tw.path_excluded(d, top, [*AUTOFIND_SKIP, *run.exclude_names]))
             if left_out:
                 log(f"Excluded {left_out} folder(s) under: {'; '.join(run.exclude_names)}")
             if not matching:

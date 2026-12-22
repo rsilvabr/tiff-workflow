@@ -132,10 +132,14 @@ def test_a_raf_leaves_its_previews_focal_plane(tmp_path):
 
 
 TEXTS = [("IFD0", 270, "ImageDescription", 37510), ("IFD0", 315, "Artist", 0), ("IFD0", 33432, "Copyright", 0),
-         ("ExifIFD", 37510, "UserComment", 0)]
+         ("ExifIFD", 37510, "UserComment", 0), ("IFD0", 40091, "XPTitle", 0), ("IFD0", 40092, "XPComment", 0),
+         ("IFD0", 40094, "XPKeywords", 0)]
 
 
 def text(code, value):
+    if code in (40091, 40092, 40094):       # Explorer's, UTF-16
+        raw = (value + "\0").encode("utf-16-le")
+        return code, "RAW", (1, len(raw), raw)
     return (code, "U", b"ASCII\0\0\0" + value.encode()) if code == 37510 else (code, "A", value)
 
 
@@ -147,7 +151,7 @@ def text(code, value):
     ("  ", "", "  ", False)])
 def test_the_four_texts(tmp_path, d, code, name, _, mine, its, wanted, warn):
     """The TIFF's when it has text, else the source's when that has text; both and different: a WARN that names
-    it, in every run -- the JPEG's may have been changed since. Every Fuji S3/S5 file has a Copyright of 511
+    it, in every run -- the JPEG's may have been changed since. Explorer's texts too (63b). Every Fuji S3/S5 file has a Copyright of 511
     spaces and an empty comment: v3.4.0 emptied the TIFF's with them, `OK`."""
     where = "ifd0" if d == "IFD0" else "exif"
     source = also(FUJI, **{where: [text(code, its)]})
@@ -157,6 +161,8 @@ def test_the_four_texts(tmp_path, d, code, name, _, mine, its, wanted, warn):
     e = p.after.entries.get((d, code))
     if wanted is None:
         assert e is None
+    elif code > 40000:
+        assert e.value.rstrip(b"\0 ") == wanted.encode("utf-16-le").rstrip(b"\0 ")
     else:
         assert e.value.rstrip(b"\0 ") == text(code, wanted)[2][:99].encode().rstrip() if code != 37510 else \
             e.value.rstrip(b"\0 ") == text(code, wanted)[2].rstrip(b"\0 ")
@@ -301,6 +307,55 @@ def test_a_rating_of_0_replaces_no_rating(tmp_path):
     assert (p.value("IFD0", 18246), p.value("IFD0", 18249)) == (5, 99)
 
 
+STARS = (18246, 18249)
+
+
+@pytest.mark.parametrize("mine,its,wanted,said", [
+    ((4, 75), (5, 99), (4, 75), "[kept the TIFF's own Rating]"), ((4, None), (5, 99), (4, None), "[kept the TIFF's own Rating]"),
+    ((None, None), (5, 99), (5, 99), ""), ((4, None), (4, 75), (4, 75), ""), ((0, 0), (5, 99), (5, 99), ""),
+    ((4, 75), (4, 75), (4, 75), ""), ((None, None), (0, 0), (None, None), ""), ((None, 75), (5, None), (None, 75),
+                                                                              "[kept the TIFF's own Rating]"),
+    ((4, None), (0, 0), (4, None), "[no value in the JPEG, kept the TIFF's own: Rating]")])
+def test_the_stars_are_one_rating(tmp_path, mine, its, wanted, said):
+    """The owner's third answer for 63b: a rating above 0 stays, named; 5 stars never stand beside 75 %."""
+    def tags(values):
+        return [(c, "S", v) for c, v in zip(STARS, values) if v is not None]
+    p = Pair(tmp_path, source=also(FUJI, ifd0=tags(its)), ifd0=HYPER + tags(mine))
+    line = p.run()
+    assert (p.value("IFD0", 18246), p.value("IFD0", 18249)) == wanted, line
+    assert line == ("WARN (EXIF copied)" if "Rating]" in said and "kept the TIFF's own R" in said else "OK") \
+        + " | _DSF1.tif <= _DSF1.jpg" + (f" {said}" if said else "")
+    again = p.run()
+    assert (said in again) if line.startswith("WARN") else again == "OK | _DSF1.tif <= _DSF1.jpg"
+
+
+@pytest.mark.parametrize("code,none,real", [
+    (42036, "----", "by hand"), (42036, "-- mm f/--", "by hand"), (42037, "0000000000", "123"), (42033, "0000", "77"),
+    (42036, "---- 50", None), (42037, "0001", None), (42036, "mm", None)])
+def test_what_a_camera_writes_for_none_is_an_empty_text(tmp_path, code, none, real):
+    """The check of 63a, minor 6: Sony's `----` and a serial number of zeros replaced what was written by hand;
+    NX Studio's `-- mm f/--` stands in 5 real files."""
+    p = Pair(tmp_path, source=also(FUJI, exif=[(code, "A", none)]), exif=[(code, "A", real or "by hand")])
+    assert p.run() == "OK | _DSF1.tif <= _DSF1.jpg"
+    assert p.value("ExifIFD", code) == (real or none)
+    q = Pair(tmp_path, source=also(FUJI, exif=[(code, "A", "its")]), exif=[(code, "A", none)], folder="other")
+    q.run()
+    assert q.value("ExifIFD", code) == "its"
+
+
+@pytest.mark.parametrize("text", [b"GPS", b"network", b"a longer text than eight", b"ASCII\0\0\0network",
+                                  b"\0" * 8 + b"network", b"ASCII   network"])
+def test_a_text_without_its_alphabet_is_a_text(tmp_path, text):
+    """Minor 3: `GPS` (Panasonic TZ10) and `network` (Xiaomi 17T Pro) were left out without a word."""
+    p = Pair(tmp_path, source=dict(also(FUJI, exif=[(37510, "U", text)]), gps=[*PLACE, (27, "U", text)]))
+    assert p.run() == p.run() == "OK | _DSF1.tif <= _DSF1.jpg"
+    for key in (("GPS", 27), ("ExifIFD", 37510)):
+        said = tw._exif_coded_text(p.after.entries[key], "<")
+        assert said == text.decode().replace("ASCII", "").strip("\0 ")
+    q = Pair(tmp_path, exif=[(37510, "U", text)], source=also(FUJI, exif=[(37510, "U", b"ASCII\0\0\0other")]), folder="q")
+    assert "[kept the TIFF's own UserComment]" in q.run()
+
+
 def test_both_filled_and_different_the_source_wins(tmp_path):
     p = Pair(tmp_path, exif=[(33437, "R", (56, 10)), (34855, "S", 3200), (42036, "A", "by hand")],
              source=also(FUJI, exif=[(42036, "A", "the camera's")]))
@@ -353,12 +408,114 @@ def test_gps_comes_whole_and_a_coordinate_is_its_sum(tmp_path):
     assert abs(sum(n / 60 ** i for i, n in enumerate(lat)) - (35 + 404567 / 600000)) < 1e-9
 
 
+def place(lat=(35, 40), ref1="N", lon=(139, 45), ref2="E", more=()):
+    out = [(2, "R", [(lat[0], 1), (lat[1], 1), (0, 1)]) if lat else None, (1, "A", ref1) if ref1 is not None else None,
+           (4, "R", [(lon[0], 1), (lon[1], 1), (0, 1)]) if lon else None, (3, "A", ref2) if ref2 is not None else None]
+    return [e for e in out if e] + list(more)
+
+
+PLACE = place()
+AWAY = place((23, 32), "S", (46, 38), "W")
+
+
+@pytest.mark.parametrize("its,mine,wanted,said", [
+    (PLACE, AWAY, PLACE, ""), (PLACE, None, PLACE, ""),
+    (place(ref1=None), AWAY, AWAY, "GPSLatitude, GPSLongitude"),        # half: the number would stand beside S
+    (place(ref1=" "), AWAY, AWAY, "GPSLatitude, GPSLongitude"), (place(ref2="se"), AWAY, AWAY, "GPSLatitude, GPSLongitudeRef, GPSLongitude"),
+    (place(lon=None, ref2=None), AWAY, AWAY, "GPSLatitude"), (place(lon=None, ref2=None), None, place(lon=None, ref2=None), ""),
+    (place(ref1=None), None, place(lat=None, ref1=None), "GPSLatitude"),
+    (place(None, "N", None, "E"), AWAY, AWAY, ""),                      # letters alone say nothing
+    (place((0, 0), "N", (0, 0), "E"), None, None, ""), (place((0, 0), None, (0, 0), None), None, None, "")])
+def test_a_position_comes_with_its_sides_or_not_at_all(tmp_path, its, mine, wanted, said):
+    p = Pair(tmp_path, source=dict(FUJI, gps=its), **({} if mine is None else {"gps": mine}))
+    line = p.run()
+    got = {k[1]: e.value for k, e in p.after.entries.items() if k[0] == "GPS"}
+    assert set(got) == {e[0] for e in wanted or ()}, line
+    for code, kind, v in wanted or ():
+        assert got[code].startswith(v.encode()) if kind == "A" else True
+        assert kind == "A" or tw.same_exif_value(("GPS", code), tr.ExifEntry(*g.value("<", kind, v)), "<",
+                                                 p.after.entries["GPS", code], "<")
+    assert line == (f"WARN (EXIF copied) | _DSF1.tif <= _DSF1.jpg [not copied as it is in the JPEG: {said}]" if said
+                    else "OK | _DSF1.tif <= _DSF1.jpg")
+
+
+def test_a_position_of_0_0_is_none_and_named(tmp_path):
+    """Minor 7, with the height of that place; a real 0 on the equator is one."""
+    nowhere = place((0, 0), "N", (0, 0), "E", [(5, "B", 0), (6, "R", (0, 1))])
+    p = Pair(tmp_path, source=dict(FUJI, gps=nowhere), gps=AWAY + [(5, "B", 0), (6, "R", (760, 1))])
+    assert p.run() == ("OK | _DSF1.tif <= _DSF1.jpg "
+                       "[no value in the JPEG, kept the TIFF's own: GPSLatitude, GPSLongitude, GPSAltitude]")
+    assert all(p.after.entries[k] == e for k, e in p.before.entries.items() if k[0] == "GPS")
+    assert p.run() == "OK | _DSF1.tif <= _DSF1.jpg"
+    q = Pair(tmp_path, source=dict(FUJI, gps=place((0, 0), "N", (9, 0), "E")), gps=AWAY, folder="equator")
+    assert q.run() == "OK | _DSF1.tif <= _DSF1.jpg"
+    assert (q.value("GPS", 1), q.value("GPS", 2), q.value("GPS", 3)) == ("N", [0, 0, 0], "E")
+
+
+@pytest.mark.parametrize("its,mine,wanted,said", [
+    ([(6, "R", (50, 1)), (5, "B", 0)], [(6, "R", (9, 1)), (5, "B", 1)], (50, 0), ""),
+    ([(6, "R", (50, 1))], [(6, "R", (9, 1)), (5, "B", 1)], (50, None), ""),     # 9 m below: not the new number's
+    ([(6, "R", (50, 1))], [(6, "R", (50, 1)), (5, "B", 1)], (50, 1), ""),
+    ([(6, "R", (50, 1)), (5, "B", 9)], None, (50, None), "GPSAltitudeRef"),
+    ([(5, "B", 0)], [(6, "R", (9, 1)), (5, "B", 1)], (9, 1), ""),
+    ([(6, "R", (0, 0)), (5, "B", 0)], [(6, "R", (9, 1)), (5, "B", 1)], (9, 1), "")])
+def test_a_height_and_its_reference(tmp_path, its, mine, wanted, said):
+    p = Pair(tmp_path, source=dict(FUJI, gps=its), **({} if mine is None else {"gps": mine}))
+    line = p.run()
+    assert (p.value("GPS", 6), p.value("GPS", 5)) == wanted, line
+    assert ("WARN" in line, said in line) == (bool(said), True), line
+
+
+def test_what_is_left_unread_beside_a_whole_exif_is_named(tmp_path):
+    """Minor 4: the first EXIF is copied and only it (exiftool alone brings the second one's values over the
+    first's), in a folder with a `%` too; a GPS directory that is nowhere does not cost the rest."""
+    other = also(FUJI, ifd0=[(271, "A", "OTHER")], exif=[(34855, "S", 6400), (42036, "A", "another lens")])
+    for folder in ("two", "50%off two"):
+        p = Pair(tmp_path, folder=folder)
+        p.source.write_bytes(g.jpeg_bytes(g.block(**FUJI), after=g.segment(0xE1, b"Exif\0\0" + g.block(**other))))
+        wanted = "[not read in the JPEG, not copied: a second EXIF block that differs]"
+        assert p.run("--dry-run") == f"WARN (dry run: EXIF) | _DSF1.tif <= _DSF1.jpg {wanted}"
+        for _turn in range(2):
+            assert p.run() == f"WARN (EXIF copied) | _DSF1.tif <= _DSF1.jpg {wanted}"
+        assert (p.value("IFD0", 271), p.value("ExifIFD", 34855)) == ("FUJIFILM", 100)
+        assert ("ExifIFD", 42036) not in p.after.entries
+        assert sorted(x.name for x in p.dir.iterdir()) == ["_DSF1.jpg", "_DSF1.tif"]
+    block = bytearray(g.block(**dict(FUJI, gps=PLACE)))
+    at = block.find(b"\x25\x88\x04\0\x01\0\0\0")
+    block[at + 8:at + 12] = b"\0\0\1\0"
+    p = Pair(tmp_path, folder="nowhere")
+    p.source.write_bytes(g.jpeg_bytes(bytes(block)))
+    line = p.run()
+    assert line.startswith("WARN (EXIF copied) |") and "[not read in the JPEG, not copied: its GPS directory (" in line
+    assert p.value("ExifIFD", 34855) == 100
+
+
+def test_an_equal_second_run_says_nothing_though_a_tag_can_never_come(tmp_path):
+    """Minor 9: the note came again as long as some other tag was missing, and that one is always."""
+    source = also(FUJI, exif=[(37389, "S", 11), (34970, "S", 7), (37386, "R", (0, 1))])
+    p = Pair(tmp_path, source=source, exif=[(37386, "R", (50, 1))])
+    never = "[not copied as it is in the JPEG: tag 34970, Noise]"
+    note = "[no value in the JPEG, kept the TIFF's own: FocalLength]"
+    assert p.run("--dry-run") == f"WARN (dry run: EXIF) | _DSF1.tif <= _DSF1.jpg {never} {note}"
+    assert p.run() == f"WARN (EXIF copied) | _DSF1.tif <= _DSF1.jpg {never} {note}"
+    assert p.run() == f"WARN (EXIF copied) | _DSF1.tif <= _DSF1.jpg {never}"
+
+
+def test_exiftool_writes_every_tag_but_those_the_table_names(tmp_path):
+    can = set(tw.exiftool(["-listw", "-EXIF:All"]).split()) | set(tw.exiftool(["-listw", "-GPS:All"]).split())
+    xiaomi = {("ExifIFD", 39321), ("ExifIFD", 39424)}       # exiftool lists them and does not copy them
+    leave = {(d, c) for rule, d, tags in tw.EXIF_COPY_TABLE for c in tags if rule == tw.LEAVE}
+    assert {k for k, n in tw._EXIF_NAMES.items() if n not in can} - leave - {tw._MAKER_NOTE} | xiaomi == \
+        tw._EXIF_NOT_WRITTEN
+
+
 def test_a_tag_that_cannot_arrive_is_named(tmp_path):
     """Never OK for something that did not come: a tag exiftool does not copy, a position without a side."""
     p = Pair(tmp_path, source=dict(also(FUJI, exif=[(37389, "S", 11), (34970, "S", 7)]), gps=[(3, "A", "se")]))
     line = p.run()
     assert line.startswith("WARN (EXIF copied) |") and "[not copied as it is in the JPEG: " in line
     assert set(line.split("in the JPEG: ")[1].rstrip("]").split(", ")) == {"Noise", "tag 34970", "GPSLongitudeRef"}
+    assert p.run("--dry-run").endswith(line.split("[")[1]), "the dry run says it too (63b)"
 
 
 # --- read back after the write -----------------------------------------------------------------------
