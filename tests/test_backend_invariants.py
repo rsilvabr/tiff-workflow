@@ -3899,6 +3899,8 @@ class TestGatesFailClosed:
             seen.append(cmds)
             return [answer[0] for _ in cmds]
         monkeypatch.setattr(tw, "exiftool_commands", commands)
+        landed = []         # the entry read back from the written file (round 63): there is none here
+        monkeypatch.setattr(tw, "history_recorded", lambda path, when: landed.append((path, when)) or True)
         dst, src = "E:\\伊豆沼 [x]\\a 50%.tif", "C:\\t\\tw_0123.mie"
         assert tw.finish_written_tiff(dst, src, ["-IFD0:SubfileType#=0"], "compress mode 9") == \
             tw.Finished(True, True, True)
@@ -3912,6 +3914,10 @@ class TestGatesFailClosed:
         assert history.startswith("-XMP-xmpMM:History={Action=converted,"), \
             "= after the copy: += in the same command doubles the copied entries"
         assert history.endswith(",Parameters=compress mode 9}")
+        assert landed[-1][0] == dst and f",When={landed[-1][1]}," in history, "that very entry is looked for"
+        monkeypatch.setattr(tw, "history_recorded", lambda path, when: False)
+        assert tw.finish_written_tiff(dst, src, [], "x") == tw.Finished(True, True, False)
+        monkeypatch.setattr(tw, "history_recorded", lambda path, when: True)
         assert tw.finish_written_tiff(dst, src, [], None) == tw.Finished(True, True, True)
         assert seen[-1] == [restore], "nothing else to write: the copy alone"
         assert tw.finish_written_tiff(dst, src, None) == tw.Finished(True, False, True), \
@@ -3954,6 +3960,7 @@ class TestGatesFailClosed:
             return {"same": src_times, "none": (),
                     "other": (("TimeCreated", "15:02:12+09:00"),)}[written]
         monkeypatch.setattr(tw, "iptc_times", read)
+        monkeypatch.setattr(tw, "history_recorded", lambda path, when: True)
         dst, src = "E:\\伊豆沼 [x]\\a 50%.tif", "C:\\t\\tw_0123.mie"
         assert tw.finish_written_tiff(dst, src, [], "x", src_iptc_times=src_times) == \
             tw.Finished(True, True, True)
@@ -3968,6 +3975,7 @@ class TestGatesFailClosed:
     def test_a_source_without_iptc_times_reads_nothing_more(self, monkeypatch):
         monkeypatch.setattr(tw, "exiftool_commands", lambda cmds: [tw.ExifResult(0, "") for _ in cmds])
         monkeypatch.setattr(tw, "iptc_times", lambda p: pytest.fail("no read without times to keep"))
+        monkeypatch.setattr(tw, "history_recorded", lambda path, when: True)
         assert tw.finish_written_tiff("E:\\a.tif", "E:\\b.tif", [], "x") == tw.Finished(True, True, True)
         assert tw.finish_written_tiff("E:\\a.tif", "E:\\b.tif", [], "x", src_iptc_times=()) == \
             tw.Finished(True, True, True)

@@ -1402,6 +1402,10 @@ def run_main(argv, state):
 
 def main(argv=None):
     tw.setup_console()
+    problem = tw.temp_path_problem()
+    if problem:
+        tw.say(problem)
+        return 1
     state = {}
     try:
         return run_main(sys.argv[1:] if argv is None else argv, state)

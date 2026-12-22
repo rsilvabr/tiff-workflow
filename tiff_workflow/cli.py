@@ -13,6 +13,8 @@ import importlib
 import sys
 from typing import Optional, Sequence
 
+from .common import say, temp_path_problem
+
 #: The backends by subcommand (v3.1): the file of the package each one is. The wizard reads a
 #: backend's PARAMS table from that file with `ast`, and keeps a step of a journal as
 #: [subcommand, *args] (T8). The Windows program takes the same three names.
@@ -30,6 +32,10 @@ def run_backend(sub: str, args: Sequence[str]) -> int:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     """The exit code of `convert_tiff.py` with `argv` (sys.argv[1:] when None): a backend when
     the first word is one of SUBCOMMANDS, the wizard otherwise."""
+    problem = temp_path_problem()       # first of all: with it, nothing else would ever come back
+    if problem:
+        say(problem)
+        return 1
     argv = sys.argv[1:] if argv is None else [str(a) for a in argv]
     if argv and argv[0] in SUBCOMMANDS:
         return run_backend(argv[0], argv[1:])

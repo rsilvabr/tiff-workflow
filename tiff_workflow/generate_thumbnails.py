@@ -500,6 +500,10 @@ def remove_thumbnails(opt, log, c, input_roots, recurse, size):
 
 def main(argv=None):
     tw.setup_console()
+    problem = tw.temp_path_problem()
+    if problem:
+        tw.say(problem)
+        return 1
     try:
         return run(sys.argv[1:] if argv is None else argv)
     except KeyboardInterrupt:

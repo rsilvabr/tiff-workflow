@@ -1515,6 +1515,21 @@ def magick_path_spec(path):
     return str(path).replace("%", "%%")
 
 
+def temp_path_problem():
+    """"" or why no run can start with this temp folder: with a TMP of more than 260 characters Windows'
+    GetTempPathW never comes back, and starting any program calls it -- every run hung without a word (audit
+    round 63). Counted as Windows does (path_units), a backslash at the end included; TEMP counts only when
+    TMP is not set. Asked before anything else: it starts nothing itself."""
+    if not IS_WINDOWS:
+        return ""
+    name = "TMP" if os.environ.get("TMP") else "TEMP"
+    units = path_units(os.environ.get(name) or "")
+    if units <= 260:
+        return ""
+    return (f"ERROR: the path of the temp folder ({name}) has {units} characters, and Windows starts no program "
+            f"with more than 260: set {name} to a shorter one")
+
+
 def temp_file_path(suffix):
     """A new name in the temp folder (the file is not created)."""
     return os.path.join(tempfile.gettempdir(), f"tw_{uuid.uuid4().hex[:16]}{suffix}")
@@ -3098,7 +3113,27 @@ def history_agent():
     return f"tiff-workflow {TOOLKIT_VERSION} ({TOOLKIT_URL})"
 
 
-def _history_assignment(parameters, append=False):
+def _history_when():
+    """Now, as the When of a History entry: 2026-12-22T21:05:07+09:00."""
+    now = datetime.now().astimezone()
+    off = now.strftime("%z")
+    return now.strftime("%Y-%m-%dT%H:%M:%S") + (off[:3] + ":" + off[3:5] if off else "")
+
+
+def history_recorded(path, when):
+    """Whether page 0 of the TIFF at `path` holds a History entry of this toolkit of the moment `when`, read
+    from the packet's own bytes (tag 700; exiftool writes UTF-8). exiftool drops every XMP edit of a command
+    where the packet holds one property twice or only zero bytes, and exits 0 (audit round 63): the entry was
+    believed to be there, and in the padded conversion it is the only record of the 16 bits."""
+    try:
+        packet = tiffraw.read_structure(path).pages[0].tags.get(700)
+    except tiffraw.TiffRawError:
+        return False
+    return (packet is not None and packet.value is not None
+            and when.encode() in packet.value and history_agent().encode() in packet.value)
+
+
+def _history_assignment(parameters, append=False, when=None):
     """The exiftool assignment that adds this rewrite to xmpMM:History (Action, When,
     SoftwareAgent, Parameters); earlier entries (Capture One, scanner software) are kept.
     It goes in the SAME command as the metadata copy (finish_written_tiff), and which
@@ -3112,10 +3147,9 @@ def _history_assignment(parameters, append=False):
       audit round 36): `+=`. Nothing is copied into the list, so `=` would REPLACE the
       source's entries with this one alone (measured); `+=` adds it after them.
 
-    The values must stay free of the struct characters , { } [ ] |."""
-    now = datetime.now().astimezone()
-    off = now.strftime("%z")
-    when = now.strftime("%Y-%m-%dT%H:%M:%S") + (off[:3] + ":" + off[3:5] if off else "")
+    `when`: its moment (_history_when), now when not given. The values must stay free of the struct
+    characters , { } [ ] |."""
+    when = when or _history_when()
     op = "+=" if append else "="
     return (f"-XMP-xmpMM:History{op}{{Action=converted,When={when},"
             f"SoftwareAgent={history_agent()},Parameters={parameters}}}")
@@ -3161,7 +3195,8 @@ def finish_written_tiff(dst, tag_source, markers, history=None, src_iptc_times=(
     Verdicts, all from the one command: the metadata as before (status 0 and the source was
     opened), the markers by the status, the History by the status and no "error" in what
     exiftool printed (its paths taken out first, without_paths) -- a warning about any part
-    now fails the History too (the safe side). FAIL-CLOSED: exiftool that cannot be started
+    now fails the History too (the safe side) -- and by the entry itself, read back from the written
+    file (history_recorded, audit round 63). FAIL-CLOSED: exiftool that cannot be started
     fails all three; never raises for it."""
     original = tag_source if src is None else src
     carried = carried_groups(original, dst)
@@ -3194,7 +3229,8 @@ def finish_written_tiff(dst, tag_source, markers, history=None, src_iptc_times=(
             extra += photoshop_iptc_copy_deletion(src_structure, dst_structure, carried)
     extra += list(markers or [])
     if history is not None:
-        extra.append(_history_assignment(history, append="XMP" in carried))
+        when = _history_when()
+        extra.append(_history_assignment(history, append="XMP" in carried, when=when))
     command = command[:-1] + extra + command[-1:]
     try:
         r = exiftool_commands([command], **_timeout_arg(timeout))[0]
@@ -3203,7 +3239,8 @@ def finish_written_tiff(dst, tag_source, markers, history=None, src_iptc_times=(
     said = without_paths(r.output, [tag_source, dst, original])
     metadata = _metadata_restored(r, [tag_source, dst, original])
     done_markers = markers is not None and (not markers or r.status == 0)
-    done_history = history is None or (r.status == 0 and not re.search("error", said, re.I))
+    done_history = history is None or (r.status == 0 and not re.search("error", said, re.I)
+                                       and history_recorded(dst, when))
     lost = carry_missing_tags(original, dst, thumb_page) if r.status == 0 else ()
     return Finished(metadata, done_markers, done_history, lost)
 

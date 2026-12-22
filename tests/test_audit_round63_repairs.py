@@ -379,3 +379,121 @@ def test_an_input_folder_that_cannot_be_listed_is_an_error(tmp_path, script, arg
         assert rc == 0 and f"WARN | cannot read folder (skipped): {top}\\shut" in out, out
     finally:
         allow_read(top / "shut" / "x.tif")
+
+
+# --- the History entry, read back ------------------------------------------------------------------------
+
+_P = ('<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF '
+      'xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">%s</rdf:RDF></x:xmpmeta><?xpacket end="w"?>')
+_DESC = '<rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/">%s</rdf:Description>'
+PACKETS = {
+    "none": None,
+    "sound": (_P % (_DESC % "<xmp:CreatorTool>a scanner</xmp:CreatorTool>")).encode(),
+    # one property twice: exiftool drops every XMP edit of the command and exits 0
+    "dup": (_P % (_DESC % "<xmp:CreatorTool>a</xmp:CreatorTool><xmp:CreatorTool>b</xmp:CreatorTool>")).encode(),
+    "NULs": bytes(400),
+}
+
+
+def with_xmp(path, packet, stretched=False):
+    img = (np.arange(3 * 40 * 60).reshape(3, 40, 60) * 7) % 256
+    page = tiffgen.page(img * 257 if stretched else img, 2, bits=16 if stretched else 8,
+                        tags=[] if packet is None else [(700, 1, list(packet))])
+    tiffgen.write(str(path), page)
+    return path
+
+
+@need_tools
+@pytest.mark.parametrize("kind", PACKETS)
+def test_a_history_entry_that_is_not_there_is_said(tmp_path, kind):
+    """v3.4.0: `OK` for "dup" and "NULs", without an entry."""
+    folder = tmp_path / FOLDER
+    folder.mkdir()
+    f = with_xmp(tmp_path / "x.tif", PACKETS[kind]).replace(folder / "a.tif")
+    rc, out = run(COMPRESS, ["--mode", 1, "--input-dir", folder], tmp_path)
+    made = folder / "ZIP" / "a.tif"
+    entry = tw.exiftool(["-s3", "-XMP-xmpMM:HistorySoftwareAgent", str(made)]).strip() if made.exists() else ""
+    assert f.exists()
+    if kind in ("none", "sound"):
+        assert rc == 0 and "] OK (" in out and entry == tw.history_agent(), out
+    else:
+        assert not entry
+        assert "[history not written] | a.tif" in out and "] WARN (" in out or "] ERROR (" in out, out
+
+
+@need_tools
+def test_a_second_entry_is_added_and_found(tmp_path):
+    """`+=`: magick carried the packet, so the entry joins the one an earlier run wrote -- and a file whose
+    only entry is an EARLIER one has not got this run's."""
+    folder = tmp_path / FOLDER
+    folder.mkdir()
+    with_xmp(tmp_path / "x.tif", PACKETS["sound"]).replace(folder / "a.tif")
+    for mode in (1, 1):
+        rc, out = run(COMPRESS, ["--mode", mode, "--input-dir", folder, "--overwrite"], tmp_path)
+        assert rc == 0 and "history not written" not in out, out
+    made = folder / "ZIP" / "a.tif"
+    when = tw.exiftool(["-s3", "-XMP-xmpMM:HistoryWhen", str(made)]).strip().replace(":", "-", 2)
+    packet = tiffraw.read_structure(str(made)).pages[0].tags[700].value.decode()
+    stamp = re.search(r'stEvt:when(?:="|>)([^"<]+)', packet).group(1)
+    assert when and tw.history_recorded(str(made), stamp)
+    assert not tw.history_recorded(str(made), "2001-01-01T00:00:00+09:00")
+    assert not tw.history_recorded(str(tmp_path / "gone.tif"), stamp)
+
+
+@need_tools
+@pytest.mark.parametrize("kind", ["sound", "dup", "NULs"])
+def test_the_padded_conversion_knows_that_its_entry_is_missing(tmp_path, kind):
+    """The entry is the only record that the file held 16 bits: without it the result says so (exif_ok), and
+    the photo keeps its 16 bits (_finalize_padded). v3.4.0 landed the "dup" one without it."""
+    from tiff_workflow import wizard as ct
+    f = with_xmp(tmp_path / "a.tif", PACKETS[kind], stretched=True)
+    before = md5(f)
+    r = ct._convert_padded(f, tmp_path / "a8.tif")
+    assert md5(f) == before
+    if kind == "sound":
+        assert r.status == "ok" and r.exif_ok, r
+        assert tw.history_agent().encode() in tiffraw.read_structure(str(tmp_path / "a8.tif")).pages[0].tags[700].value
+    else:
+        assert not r.exif_ok, r
+
+
+# --- a TMP that is too long --------------------------------------------------------------------------------
+
+@windows
+@pytest.mark.parametrize("module", ["convert_tiff.py compress", "convert_tiff.py copy-exif", "convert_tiff.py",
+                                    "-m compress_tiff_zip", "-m copy_exif_to_tiff", "-m generate_thumbnails"])
+@pytest.mark.parametrize("units,name", [(260, "TMP"), (261, "TMP"), (261, "TEMP")])
+def test_a_tmp_too_long_is_said_at_once(tmp_path, module, units, name):
+    """v3.4.0: nothing was printed and nothing ended (Windows' GetTempPathW). One sentence, exit 1; 260 is
+    fine. An emoji is two units."""
+    import subprocess
+    base = str(tmp_path / "t") + "\\"
+    long = base + "\U0001F4F7" + "x" * (units - tw.path_units(base) - 2)
+    assert tw.path_units(long) == units
+    env = {k: v for k, v in os.environ.items() if k.upper() not in ("TMP", "TEMP", "TMPDIR")}
+    env.update({name: long, "PYTHONIOENCODING": "utf-8"})
+    if units == 260:
+        env["TMP"] = long
+    install = Path(INSTALL or ROOT)
+    what = ([str(install / "convert_tiff.py"), *module.split()[1:]] if module.startswith("convert")
+            else ["-m", "tiff_workflow." + module.split()[1]])
+    r = subprocess.run([sys.executable, *what, "--version" if module == "convert_tiff.py" else "--help"],
+                       cwd=str(install), env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+    out = r.stdout.decode("utf-8", "replace")
+    if units == 260:
+        assert r.returncode == 0 and "ERROR" not in out, out
+    else:
+        assert r.returncode == 1 and out.count("\n") == 1, out
+        assert f"ERROR: the path of the temp folder ({name}) has 261 characters" in out, out
+
+
+@windows
+def test_which_of_the_two_counts(monkeypatch):
+    long, short = "C:\\" + "x" * 300, "C:\\t"
+    for tmp, temp, bad in ((short, long, ""), (long, short, "TMP"), (None, long, "TEMP"), ("", long, "TEMP"),
+                           (None, None, ""), ("C:\\" + "x" * 256 + "\\", short, ""),
+                           ("C:\\" + "x" * 257 + "\\", short, "TMP")):
+        for key, v in (("TMP", tmp), ("TEMP", temp)):
+            monkeypatch.delenv(key, raising=False) if v is None else monkeypatch.setenv(key, v)
+        said = tw.temp_path_problem()
+        assert (f"({bad})" in said) if bad else said == "", (tmp, temp, said)
