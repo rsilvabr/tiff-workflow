@@ -458,13 +458,7 @@ def exif_directories(path):
             head = f.read(16)
             if head[:4] in (b"II*\0", b"MM\0*", b"II+\0", b"MM\0+"):
                 return _exif_block(f, size)
-            start = 0
-            if head == b"FUJIFILMCCD-RAW ":
-                start, length = struct.unpack(">II", _read_at(f, 84, 8, size))
-                if not start or start + length > size:
-                    raise TiffRawError("the JPEG inside the RAF lies outside the file")
-                size = start + length
-            block, second = _jpeg_exif(f, start, size)
+            block, second = _jpeg_exif(f, *_jpeg_place(f, size))
         if block is None:
             return NO_EXIF
         with io.BytesIO(block) as f:
@@ -609,6 +603,101 @@ def _exif_entries(f, bo, big, offset, size, name, budget):
             value = _read_at(f, at, count * unit, size)
         out.append((code, ExifEntry(typ, count, value, why)))
     return out
+
+
+def jpeg_blocks(path):
+    """What else than EXIF a JPEG, or the JPEG inside a Fuji RAF, holds before its picture: (has it XMP, has it a
+    Photoshop block -- where a JPEG keeps its IPTC --, the bytes of its colour profile or b""). TiffRawError as
+    exif_directories; a file cut after them is read as far as it goes."""
+    xmp = photoshop = False
+    parts = {}
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            start, end = _jpeg_place(f, f.tell())
+            if _read_at(f, start, 2, end) != b"\xff\xd8":
+                raise TiffRawError("no JPEG and no TIFF")
+            try:
+                for code, at, n in _jpeg_segments(f, start + 2, end):
+                    if code not in (0xE1, 0xE2, 0xED):
+                        continue
+                    data = _read_at(f, at, n, end)
+                    if code == 0xE1 and data.startswith((b"http://ns.adobe.com/xap/1.0/\0",
+                                                         b"http://ns.adobe.com/xmp/extension/\0")):
+                        xmp = True
+                    elif code == 0xE2 and data.startswith(b"ICC_PROFILE\0") and n > 14:
+                        parts.setdefault(data[12], data[14:])
+                    elif code == 0xED:
+                        photoshop = True
+            except TiffRawError:
+                pass
+    except OSError as e:
+        raise TiffRawError(f"cannot read {path}: {e}") from e
+    return xmp, photoshop, b"".join(parts[k] for k in sorted(parts))
+
+
+def _jpeg_place(f, size):
+    """(start, end) of the JPEG in the open file: the whole of it, or the one inside a Fuji RAF."""
+    f.seek(0)
+    if f.read(16) != b"FUJIFILMCCD-RAW ":
+        return 0, size
+    start, length = struct.unpack(">II", _read_at(f, 84, 8, size))
+    if not start or start + length > size:
+        raise TiffRawError("the JPEG inside the RAF lies outside the file")
+    return start, start + length
+
+
+# --- One file against another, as they are stored (audit round 63) ------------------------------------------
+
+#: The positions a rewrite moves, and the tag with the sizes of what lies there.
+PICTURE_TAGS = ((273, 279), (324, 325), (513, 514))
+#: Tags that point at something this module does not follow: SubIFDs, and what old JPEG compression, Kodak and Leaf
+#: keep outside the directory. (A tag of type IFD that is none of EXIF_POINTERS is one too.)
+UNFOLLOWED_TAGS = frozenset({330, 400, 519, 520, 521, 33424, 34954})
+
+
+def unfollowed(structure):
+    """[(page, code)] of the tags of a file that point at something nothing here compares."""
+    return [(i, code) for i, page in enumerate(structure.pages) for code, tag in sorted(page.tags.items())
+            if code in UNFOLLOWED_TAGS or (tag.type in (13, 18) and code not in EXIF_POINTERS)]
+
+
+def stored_picture(page, byteorder):
+    """[(offset, size)] of the strips, the tiles and the embedded JPEG of a page, in their order. TiffRawError
+    where one of the two lists is missing or shorter than the other."""
+    out = []
+    for at, size in PICTURE_TAGS:
+        offsets, sizes = _ints(page, at, byteorder), _ints(page, size, byteorder)
+        if offsets is None and sizes is None:
+            continue
+        if offsets is None or sizes is None or len(offsets) != len(sizes):
+            raise TiffRawError(f"the lists {at} and {size} of a page do not fit each other")
+        out += zip(offsets, sizes)
+    return out
+
+
+def same_stored(a, b, pairs, chunk=1 << 20):
+    """Whether the file `a` holds at each (offset, size) of a pair the bytes the file `b` holds at the other one:
+    `pairs` is [((offset, size), (offset, size))]. Read block by block, so a value of any size is compared.
+    TiffRawError where one lies outside its file or cannot be read."""
+    try:
+        with open(a, "rb") as fa, open(b, "rb") as fb:
+            for (at, size), (to, other) in pairs:
+                if size != other:
+                    return False
+                fa.seek(at)
+                fb.seek(to)
+                left = size
+                while left:
+                    x, y = fa.read(min(left, chunk)), fb.read(min(left, chunk))
+                    if not x or len(x) != len(y):
+                        raise TiffRawError("a strip or a value lies outside the file")
+                    if x != y:
+                        return False
+                    left -= len(x)
+    except OSError as e:
+        raise TiffRawError(f"cannot read: {e}") from e
+    return True
 
 
 def _swapped(data, typ):

@@ -2739,6 +2739,9 @@ def _plausible_date(text):
     return when if _PLAUSIBLE_FROM <= when <= datetime.now() + timedelta(days=1) else None
 
 
+_BLOCK_NAMES = {700: "XMP", 33723: "IPTC", 34377: "Photoshop block", 34675: "colour profile", 37724: "Photoshop layers"}
+
+
 def _tag_name(key):
     return _EXIF_NAMES.get(key) or f"tag {key[1]}"
 
@@ -2975,32 +2978,105 @@ def exif_copy_deletions(plan):
     return [f"-{d}:{_EXIF_NAMES[d, code]}=" for d, code in plan.deletions]
 
 
+class CopyDiff(NamedTuple):
+    """What a copy of the EXIF did not do as planned (exif_copy_result, exif_copy_diff)."""
+    missing: list       # of the source: it did not arrive, or with another value
+    changed: list       # of the TIFF's own: it differs, or it is gone. Forbids the landing
+    added: list         # nobody asked for it
+    note_rewritten: bool    # the maker note is there in other bytes than the source's (or the TIFF's own)
+
+
 def exif_copy_result(plan, source, before, after):
-    """What the write did not do as planned, read back with tiffraw: (names of the source that did not arrive
-    or arrived with another value, names of the TIFF that changed or went, names nobody asked for, whether the
-    maker note was written anew by exiftool). `before` and `after`: the TIFF's exif_directories."""
+    """The EXIF part of exif_copy_diff: `before` and `after` are the exif_directories of the TIFF and of the
+    written file, `source` the source's. What the plan did not bring or delete must be the same type and bytes,
+    in the Interoperability directory too. A maker note of the TIFF's own that came out in other bytes is
+    "rewritten": the caller asks whether it still says the same."""
     own, new = _at_home(before), _at_home(after)
-    missing, changed = [], []
+    missing = []
     for key, entry in plan.brings.items():
         if key == _MAKER_NOTE:
             if key not in new:
                 missing.append(_tag_name(key))
         elif key not in new or not same_exif_value(key, entry, source.byteorder, new[key], after.byteorder):
             missing.append(_tag_name(key))
-    moved = (273, 324, 513)                     # positions in the file
-    for key, entry in own.items():
-        if key in plan.brings or key in plan.deletions or key[1] in moved or entry.value is None:
+    changed = [f"{d} directory" for d in {k[0] for k in after.twice}] + list(after.lost)
+    skipped = set(tiffraw.EXIF_POINTERS) | {at for at, _size in tiffraw.PICTURE_TAGS} | _NOT_EXIF_TAGS
+    for (d, code), entry in before.entries.items():
+        key = (_EXIF_HOME.get(code, d) if d != "GPS" else d, code)
+        if code in skipped or key in plan.brings or key in plan.deletions or (d, code) == _MAKER_NOTE:
             continue
-        if key == _MAKER_NOTE and key in new:
+        # a value too large to load stands in page 0, where exif_copy_diff compares it from the files
+        if d == "IFD0" and entry.value is None and entry.why == "not loaded":
             continue
-        if key not in new or not same_exif_value(key, entry, before.byteorder, new[key], after.byteorder):
+        if entry.value is None or after.entries.get((d, code)) != entry:
             changed.append(_tag_name(key))
     changed += [_tag_name(k) for k in plan.deletions if k in own and k in new]
     added = [_tag_name(k) for k in new if k not in own and k not in plan.brings]
     note, was, now = plan.brings.get(_MAKER_NOTE), own.get(_MAKER_NOTE), new.get(_MAKER_NOTE)
+    if was is not None and now is None and note is None:
+        changed.append(_tag_name(_MAKER_NOTE))
     rewritten = now is not None and now.value != (note or was or now).value and (
         was is None or was.value != now.value)
-    return list(dict.fromkeys(missing)), changed, added, rewritten      # one tag can stand in two directories
+    # one tag can stand in two directories
+    return CopyDiff(list(dict.fromkeys(missing)), list(dict.fromkeys(changed)), added, rewritten)
+
+
+def exif_copy_diff(tiff, side, plan, source, before, blocks=()):
+    """The gate of copy-exif (audit round 63): `side`, the file exiftool wrote from the photo `tiff` and the EXIF of
+    `source` (`before` and `source`: their exif_directories), held against both. Read by tiffraw, by nothing that
+    wrote it:
+
+    - as many pages, the same byte order and kind of file;
+    - the stored picture of every page, strip by strip or tile by tile, the same BYTES (so a damaged strip stays
+      what it was);
+    - every tag of every page the same type, count and bytes, one of any size too (it is compared in blocks from
+      both files), except positions, what the plan brings to page 0 and the `blocks` (tag codes) the caller judges;
+    - the EXIF, GPS and Interoperability directories: exif_copy_result.
+
+    A CopyDiff: anything in `changed` forbids the landing. TiffRawError when one of the two cannot be read or holds
+    a pointer nothing follows (tiffraw.unfollowed): never "the same"."""
+    s, d = tiffraw.read_structure(tiff), tiffraw.read_structure(side)
+    changed = []
+    if (s.byteorder, s.bigtiff) != (d.byteorder, d.bigtiff):
+        changed.append("the byte order")
+    if len(s.pages) != len(d.pages):
+        return CopyDiff([], [*changed, f"{len(s.pages)} page(s) are {len(d.pages)}"], [], False)
+    if tiffraw.unfollowed(s) or tiffraw.unfollowed(d):
+        raise tiffraw.TiffRawError("a tag points at something that is not compared")
+    positions = {at for at, _size in tiffraw.PICTURE_TAGS}
+    judged = {code for d_, code in [*plan.brings, *plan.deletions] if d_ != "GPS"} | set(blocks) | set(tiffraw.EXIF_POINTERS)
+    for i, (p, q) in enumerate(zip(s.pages, d.pages)):
+        a, b = tiffraw.stored_picture(p, s.byteorder), tiffraw.stored_picture(q, d.byteorder)
+        if len(a) != len(b) or not tiffraw.same_stored(tiff, side, zip(a, b)):
+            changed.append(f"the picture of page {i}")
+        for code in sorted(set(p.tags) | set(q.tags)):
+            x, y = p.tags.get(code), q.tags.get(code)
+            if (i == 0 and code in judged) or (code in positions and x and y):
+                continue
+            if x is None and i == 0 and _EXIF_HOME.get(code) and code not in _NOT_EXIF_TAGS:
+                continue            # "added", by exif_copy_result
+            if x is None or y is None or (x.type, x.count) != (y.type, y.count) or (
+                    i and code in tiffraw.EXIF_POINTERS) or (
+                    x.value != y.value if x.value is not None and y.value is not None
+                    else not tiffraw.same_stored(tiff, side, [((x.offset, x.size), (y.offset, y.size))])):
+                name = _BLOCK_NAMES.get(code) or _tag_name((_EXIF_HOME.get(code, "IFD0"), code))
+                changed.append(f"page {i} {name}" if i else name)
+    result = exif_copy_result(plan, source, before, tiffraw.exif_directories(side))
+    changed += [name for name in result.changed if name not in changed]
+    if result.note_rewritten and _MAKER_NOTE not in plan.brings and not _same_maker_note(tiff, side):
+        changed.append(_tag_name(_MAKER_NOTE))
+    return result._replace(changed=changed)
+
+
+def _same_maker_note(a, b):
+    """Whether exiftool reads the same out of the maker notes of two files (its offsets apart): it wrote the TIFF's
+    own anew. False when it cannot say."""
+    try:
+        x, y = ({k: v for k, v in reading.items() if k.startswith("MakerNotes:")} for reading in metadata_readings([a, b]))
+    except (ToolError, ValueError):
+        return False
+    return bool(x) and x.keys() == y.keys() and all(
+        _is_maker_note_offset(k) or _same_value(v, y[k]) for k, v in x.items())
 
 
 def tags_unreadable(path):
