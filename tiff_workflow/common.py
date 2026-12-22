@@ -735,8 +735,9 @@ def numbered_name(directory, stem, ext, taken):
 
 def long_path(path):
     """`path` behind the \\\\?\\ prefix, which lifts Windows' 260-character limit for the
-    file calls of this process (ImageMagick and exiftool are not long-path aware: the
-    backends refuse an over-long output name instead)."""
+    file calls of this process. For the tools the backends refuse an over-long output name
+    instead: ImageMagick opens 259 characters by the plain name, and behind the prefix it reads
+    a `[ ]` as a pattern (exiftool opens a longer path by its plain name)."""
     p = str(path)
     if not IS_WINDOWS or p.startswith("\\\\"):
         return p

@@ -10,6 +10,26 @@ the [GitHub Releases page](https://github.com/rsilvabr/tiff-workflow/releases).
 
 ---
 
+## v3.4.1-dev1
+
+Development version, not published (tag only). Audit round 63, first half: what copy-exif carries, and small safe repairs. **Files copy-exif wrote
+before need a look: [known_issues.md](known_issues.md), first entry.**
+
+- **`copy-exif` copies the camera's values exactly** (f/2.83 was 2.8), and leaves the TIFF's own alone: its resolution (an S3 Pro TIFF went from 300 to 72 dpi with
+  its RAF), its colour tags, `Software` and `ModifyDate`, and its Copyright, Artist, ImageDescription and UserComment when they have text (every Fuji S3/S5 pair emptied Copyright and
+  comment). An empty text or a number that means "unknown" replaces nothing. A date comes with its fraction and zone, or not at all
+- Its line says what it did not say: `[date replaced: A -> B]`, `[kept the TIFF's own Copyright]`, `[may be another photo: ...]`, a tag that did not arrive, a rebuilt maker note. Each is a `WARN`; the
+  first three are in the dry run too. An ordinary Fuji pair ends in a plain `OK`
+- A JPEG without EXIF is `WARN (nothing to copy: ...)`, one that cannot be read an `ERROR`, and so is a TIFF whose tags cannot be read (it got its EXIF unchecked). A failure gives ExifTool's own reason
+- A damaged ZIP (Deflate) strip on a later page is an `ERROR` in `compress` and `copy-exif --compress-zip`; only the first page's compression decided whether it was looked for
+- An edit saved during a run that keeps the size and the date (`exiftool -P`) is seen and stays
+- A folder whose name ends in a dot or a space is an `ERROR` and is not read (Windows opened another one by that name), also as `--input-dir`. An input folder that cannot be listed is an `ERROR`, exit code 1
+- A History entry that ExifTool left out is said (`[history not written]`), and the padded conversion then leaves the photo as it is
+- `tools/move_old_backups.py` never replaces a file it may not look at, and a `--source` that is not there is an error
+- A temp folder path (`TMP`) over 260 characters is said at once; until now every command hung without a word
+
+---
+
 ## v3.4.0
 
 2026-12-18. The audit release: everything that writes, replaces or deletes a file was reviewed again, in audit rounds 35 to 62. Nothing to relearn: the wizard, the command line and the presets of v3.3.0 work as before. Most of what changed closes rare cases -- made-up or damaged files, a file another program changes during a run, names with `[ ]`, kinds of TIFF that no camera or scanner known here writes. A few of them could lose a photo or its tags; those are the ones [known_issues.md](known_issues.md) lists.

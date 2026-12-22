@@ -1969,7 +1969,7 @@ def step_basic_params(cfg: "ConfigManager", workflow: Dict) -> bool:
     workflow["dry_run"] = _ask_yes_no("Dry-run mode?", False)
 
     # Safe mode and Skip LZW
-    workflow["safe_mode"] = _ask_yes_no([("Safe mode?", "cyan"), " (skip multi-page TIFFs)"], safe_default)
+    workflow["safe_mode"] = _ask_yes_no([("Safe mode?", "cyan"), " (skip TIFFs with a second full-size page)"], safe_default)
     workflow["skip_lzw"] = _ask_yes_no([("Skip LZW as already compressed?", "cyan"),
                                         " (LZW files will be ignored)"], skip_default)
     # compress only (v3.2): rewrite the ZIP files saved without a predictor -- Capture One's
@@ -2381,7 +2381,7 @@ REGISTRY: Dict[str, Tuple[Opt, ...]] = {
         # default: omitting it let a backend whose own default was edited run with a
         # different value than the summary showed (audit round 17, the jxl-photo #467 class).
         Opt("safe_mode", "safe_mode", "bool", "safety", "asked", "Safe mode",
-            "Skip multi-page TIFFs.", danger=True),
+            "Skip TIFFs with a second full-size page (a smaller preview page stays in and is kept).", danger=True),
         Opt("skip_lzw_as_compressed", "skip_lzw", "bool", "files", "asked", "Skip LZW",
             "Treat LZW files as already compressed and ignore them."),
         Opt("recompress_zip", "recompress_zip", "flag", "files", "asked", "Recompress ZIP",
@@ -2451,7 +2451,7 @@ REGISTRY: Dict[str, Tuple[Opt, ...]] = {
         Opt("compress_zip", "compress_zip", "flag", "run", "internal", "Compress to ZIP",
             "Compress the TIFF in the same pass."),
         Opt("safe_mode", "safe_mode", "bool", "safety", "asked", "Safe mode",
-            "Skip multi-page TIFFs.", danger=True),
+            "Skip TIFFs with a second full-size page (a smaller preview page stays in and is kept).", danger=True),
         # --skip-lzw-as-compressed is a switch in the Copy EXIF backend (a bool in
         # compress_tiff_zip.py): its default is OFF by type, so only "yes" is passed.
         Opt("skip_lzw_as_compressed", "skip_lzw", "true_bool", "files", "asked", "Skip LZW",
@@ -7032,7 +7032,7 @@ _REVIEW_ROWS: Tuple[ReviewRow, ...] = (
     ReviewRow("exclude_folders", "Exclude folders", "names", ("thumbnails",), _thumbs_recursive),
     ReviewRow("workers", "Workers", "workers", _BATCH + ("thumbnails",)),
     ReviewRow("staging", "Staging folder (SSD for faster I/O)", "staging", _BATCH),
-    ReviewRow("safe_mode", "Safe mode (skip multi-page TIFFs)", "bool", _BATCH),
+    ReviewRow("safe_mode", "Safe mode (skip TIFFs with a second full-size page)", "bool", _BATCH),
     ReviewRow("skip_lzw", "Skip LZW as already compressed", "bool", _BATCH),
     ReviewRow("recompress_zip", "Recompress ZIP TIFFs saved without a predictor", "bool",
               _COMPRESSING),
@@ -7516,6 +7516,9 @@ def _run_exif_or_compress(cfg: "ConfigManager", workflow_type: str) -> bool:
             _review_remember(cfg, workflow)
             _review_save_preset(cfg, workflow_type, label, commands(False), autofind=autofind)
 
+        if workflow_type != "compress":
+            _say("  The EXIF is written into the TIFFs themselves, without a backup. (On the command line, "
+                 "--output-dir writes copies instead.)", "yellow")
         pattern_str = ", ".join(patterns)
         header = [["Task:", wf_names[workflow_type]], ["Pattern:", pattern_str],
                   ["Folder:", str(root)], ["Sessions:", f"{len(found_folders)} folder(s)"]]

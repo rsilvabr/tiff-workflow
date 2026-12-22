@@ -58,7 +58,7 @@ PARAMS = (
     P("workers", "int", 8, lo=1, hi=64),
     P("cap_workers", "int", 0, lo=0, hi=64, help="0 = no cap; >0 = clamp parallel workers to this value"),
     P("dry_run", "switch"),
-    P("safe_mode", "bool", True, help="true = skip multi-page TIFFs"),
+    P("safe_mode", "bool", True, help="skip TIFFs with a second full-size page (a smaller preview page stays in and is kept)"),
     P("skip_lzw_as_compressed", "bool", False, help="true = treat LZW as already compressed"),
     P("recompress_zip", "switch", help="Also rewrite TIFFs already ZIP-compressed WITHOUT a predictor (Capture One exports); a file is kept only when it comes out smaller"),
     P("recompress_min_saving", "float", 1.0, lo=0, hi=50, help="--recompress-zip keeps a rewritten file only when it is at least this many percent smaller"),
@@ -133,7 +133,8 @@ _STAGING_DIR_RE = re.compile(
 _OVERLAY_PATH_NAMES = ("zip_suffix", "zip_subfolder_name", "export_marker", "export_zip_subfolder",
                        "export_tiff_subfolder")
 
-# Windows refuses longer paths and magick.exe is not long-path aware. In tw.path_units, not len().
+# By its plain name magick.exe opens no longer path (behind the \\?\ prefix it does, but reads a `[ ]` there
+# as a pattern). In tw.path_units, not len().
 MAX_PATH_CHARS = 259
 TEMP_SIBLING_CHARS = 26  # ".<8 hex>_<12 hex>.tif"
 

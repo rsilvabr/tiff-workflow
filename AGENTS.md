@@ -76,8 +76,7 @@ starts it.
   `TIFFWORKFLOW_NO_GAIN`, blank = off; a candidate the rewrite refuses before writing is a SKIP
   with the reason, never an ERROR: it is fine as it is -- except a source whose Deflate does not
   inflate (`tiffraw.check_deflate` raises `tiffraw.TiffDamaged`; round 45, every mode, never in a
-  dry run; asked ONLY when page 0 is Deflate: a damaged strip on a later page behind an uncompressed or
-  LZW page 0 is rewritten as sound, and copy-exif never asks): that file
+  dry run; asked of every source since round 63, whatever page 0 is, and by copy-exif `--compress-zip` before its ZIP): that file
   is not fine, and the line is an ERROR (`source damaged`, exit 1), never
   remembered as no gain; a plain `TiffRawError`, a structure tiffraw does not read, is no
   verdict), `--zip-predictor on|auto` (auto: a
@@ -91,7 +90,14 @@ starts it.
   SKIP before anything is written, in every mode and its dry run (rule A, `tw.folded_directory`,
   round 62; after Safe Mode and the `--generate-thumbnail` refusal).
 - `tiff_workflow/copy_exif_to_tiff.py` -- EXIF from the Fuji S3/S5 Pro JPEG (or RAF) into
-  the TIFF, optionally compressing it (`--compress-zip`). Worker: `process_pair`. Rule A is asked
+  the TIFF, optionally compressing it (`--compress-zip`). Worker: `process_pair`. **What the copy carries is ONE list,
+  `tw.EXIF_COPY_TABLE`** (round 63: place, code, exiftool name, rule); the decision (`tw.exif_copy_plan`, from both files' EXIF read by
+  `tiffraw.exif_directories`, before the dry-run return), the arguments (`tw.exif_copy_args`, `exif_copy_deletions`) and the reading after the
+  write (`tw.exif_copy_result`) are made from it: never name a tag of that copy anywhere else, and a new row is the owner's decision. Its
+  rules: what describes the JPEG's own picture or file never enters the TIFF (resolution, colour, IFD1); an empty value never replaces a
+  filled one, whatever the tag, nor does a number that says "unknown"; a date goes with its fraction and zone or not at all (`EXIF_DATES`); by
+  value, `-EXIF:All#`. What does not arrive, a replaced date and a text kept against the JPEG's are WARNs, in every run where they are true. A TIFF or a source
+  whose tags cannot be read is an ERROR, nothing written. Rule A is asked
   of the source right after the plan's refusal, before the dry run and Safe Mode: `SKIP (EXIF not
   copied - ...)`, nothing written, nothing copied to `--output-dir` (round 62).
 - `tiff_workflow/generate_thumbnails.py` -- sRGB thumbnails, standalone.
@@ -107,7 +113,8 @@ starts it.
   tags of every page, without judging the rest, round 55; `page_tags`: which of them a page has and how many
   values, none read -- a 16-bit TransferFunction has 196,608, more than `page_numbers` reads, round 60; `subifd_tags`:
   which of them the SubIFDs of each page hold -- every offset of a tag 330 and the chain each starts, nothing else
-  followed and no value read, round 62), the Deflate
+  followed and no value read, round 62; `exif_directories`: the EXIF of a TIFF, a JPEG or a RAF, page 0 with its EXIF, GPS and Interop directories, by
+  content, round 63), the Deflate
   check of every strip (`check_deflate`, the first half of `tw.zip_integrity` since round 37), the samples of every
   16-bit page (`sample_scan`, round 55b: what Diagnose asks), every sample of a written file against its source
   (`compare_samples`, round 56: the second witness of the padded conversion), the fit check of every page at
@@ -187,6 +194,9 @@ starts it.
   on the same volume, and the swap is a rename: modes 0/9 land through
   `complete_keep_original` (never move originals while planning again), every staging loop
   through `move_file_into_place` (never a copy from another drive onto a file).
+  **"Still the same file" is size, write time and file id** (`tw.file_identity`, `tw.source_state(..., ident)`, `Job`/`JobResult`/`PairResult.src_ident`;
+  round 63): an `exiftool -P` edit keeps the first two to the nanosecond. An id missing on either side decides nothing. An edit in place with
+  its date put back is not seen: documented, no change time (it moves for backups and hard links too).
   A landing replaces only what it may (audit round 42, owner's answer Q1): the file's own
   source, and with `--overwrite` what the run SAW at the destination (`dst_seen`) -- that FILE,
   its size and write time (`dst_seen_as`, `tw.file_identity`), compared right before the
@@ -444,7 +454,8 @@ starts it.
   only into a file that already says that Make, and dropped it silently, round 39) and `--XMP:all`/`--ICC_Profile:all`/`--IPTC:all`/`--Photoshop:all` for
   each block magick carried exactly (`carried_groups`; rewritten, the XMP lost
   `crs:HealVersion`). The History entry is `+=` when the XMP is left out (`=` would replace the
-  source's entries with this one) and `=` when it is copied (jxl-photo #531). The tags the
+  source's entries with this one) and `=` when it is copied (jxl-photo #531). It counts as written only when it is read back from the
+  written file's packet (`history_recorded`, round 63: exiftool drops it with exit 0 where a property stands twice). The tags the
   writers invent, `WRITER_INVENTED_TAGS` (sRGB primaries and white point on every page, ExifIFD
   ColorSpace/ComponentsConfiguration/ExifVersion, YCbCrPositioning), and the version tag it adds to
   a GPS or Interoperability directory (`DIRECTORY_VERSION_TAGS`, round 53), are deleted in the same
@@ -555,6 +566,10 @@ starts it.
   tree. Never start a backend in a new process group or console.
 - **`shutil.which` returns `magick.EXE`**, and ImageMagick prints the name it
   was started under in every message (`find_tool` lower-cases the extension).
+- **A folder name that ends in a dot or a space is another folder's by its plain path** (round 63, R4): `list_files`, `list_dirs` and the wizard's
+  walks do not enter one (`tw.is_odd_name`, `tw.OddFolder`), `resolve_input_dirs` looks at the text before `full_path`, and
+  `tw.report_unread_folders` makes it an ERROR, as an input folder that cannot be listed; below one it stays a WARN.
+- **A TMP over 260 characters stops every program start** (`GetTempPathW` never returns): `tw.temp_path_problem`, asked first by `cli.main` and each backend.
 - Windows' 260-character path limit: staged names in mode 8 blew past it
   (round 13). Keep generated names short: by its plain name `magick.exe` opens 259 characters;
   behind the `\\?\` prefix it opens longer ones, but the prefix does not stop `[ ]` globbing (above).

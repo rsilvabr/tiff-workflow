@@ -396,7 +396,7 @@ cannot be put back is named: `ORIGINAL LEFT IN OLD_TIFFs: <path>` (since 3.4.0-d
 
 Right before a compressed copy takes the place of its original -- mode 8, modes 0/9, mode 2/5
 in place, and copy-exif `--compress-zip` in place -- and right before mode 8 deletes a `.tiff`,
-the original must still be the file the run read (same size and date):
+the original must still be the file the run read (same size and date and, since 3.4.1, the same number Windows gives the file):
 
 - **saved again meanwhile** (an export written over it): it stays as it is, the copy of the old
   version is dropped, and the file is an error:
@@ -413,10 +413,10 @@ the original must still be the file the run read (same size and date):
   until then such an original was "gone" and the copy was dropped).
   No later run removes it while its photo is missing; move it where you want it by hand.
 
-**An edit that keeps both the size and the date is not seen**, for example one made with
-`exiftool -P`: the copy of the old version then takes the photo's place, and the line says `OK`. In
-mode 8 and copy-exif `--compress-zip` the edit is lost; in modes 0/9 it is only in `OLD_TIFFs/`. Do
-not edit photos in a folder while a run works on it.
+An edit with `exiftool -P`, which can keep the size and the date to the last digit, is seen since 3.4.1: it leaves a new file under the
+name. **An edit written into the file itself, with its size and date put back, is not seen**: the copy of the old version then takes the
+photo's place, and the line says `OK`. In mode 8 and copy-exif `--compress-zip` that edit is lost; in modes 0/9 it is only in `OLD_TIFFs/`. The
+same on a network drive that gives its files no number. Do not edit photos in a folder while a run works on it.
 
 A compressed copy that is gone before it could land is an error too (`ERROR (not landed) |
 <name> | the compressed file is gone before it could land: ...`), never an OK.
@@ -755,8 +755,8 @@ Parameters=compress_tiff_zip mode 1: ZIP (Deflate)          (with a thumbnail:
 - Always on (no switch). No cost of its own since v3.1.1: it goes in the rewrite that copies
   the metadata back (until then a rewrite of its own, 0.5-0.9 s per file).
 - If the entry cannot be written the file is still a good ZIP: the line is a `WARN` ending
-  in `[history not written]`, never an `ERROR`. In rare files with damaged XMP (a property given
-  twice, or nothing but zero bytes) the entry is missing without a word.
+  in `[history not written]`, never an `ERROR`. Since 3.4.1 the entry is read back from the written file: in rare files with
+  damaged XMP (a property given twice, or nothing but zero bytes) ExifTool leaves it out without an error, and until then so did the line.
 
 The rest of the metadata is copied from the original. The IPTC times (TimeCreated and the
 others) are kept exactly as they were since v3.2: exiftool gives a time without a zone the zone
@@ -837,8 +837,8 @@ shape (none of 160 test TIFFs).
 **Damage that is already in a photo is copied with it.** Only ZIP (Deflate) data carries a checksum.
 A changed byte inside an uncompressed, LZW or PackBits TIFF usually cannot be noticed: the photo is
 compressed as it is, `OK`, and the new file looks sound. A damaged ZIP strip is noticed where a ZIP
-file is rewritten (`--recompress-zip`, `--skip-compressed-with-thumb`); on a later page behind an
-uncompressed or LZW first page it is rewritten as if it were good.
+file is rewritten (`--recompress-zip`, `--skip-compressed-with-thumb`) and, since 3.4.1, on any page of any TIFF, such as a ZIP
+preview behind an uncompressed photo: `ERROR (source damaged: page 1: ... - original untouched)`. A dry run does not look for it.
 
 With a `%` in the name the metadata goes through a container file (`tw_<hex>.mie`); a warning
 while it is made refuses the write (`ERROR (metadata container failed - write refused)`), except
@@ -865,9 +865,15 @@ Sample output:
 
 ---
 
-**A folder that cannot be opened** is a `WARN`, `cannot read folder (skipped): <folder>`, and the exit
-code stays 0, also when it was the only one (`copy-exif` and `thumbnails` too): look for that line in
-the log of a scheduled run.
+**A folder that cannot be opened** (the same in `copy-exif` and `thumbnails`):
+
+- the input folder itself: `ERROR (cannot read the input folder) | <folder>`, exit code 1 (since 3.4.1; before, a `WARN` and 0);
+- a folder below it: a `WARN`, `cannot read folder (skipped): <folder>`, and the exit code stays 0, for the root of a drive always holds
+  some. Look for that line in the log of a scheduled run.
+
+**A folder whose name ends in a dot or a space** (they come from macOS or a network share) is not read: Windows would open another
+folder, `roll` for `roll.`. It is `ERROR (folder not read: ... - rename it) | <folder>`, exit code 1, and so is `--input-dir` with such a name
+(since 3.4.1). A folder the run leaves out anyway (`OLD_TIFFs`, `--exclude-folders`) is not reported.
 
 ---
 

@@ -197,7 +197,7 @@ def test_from_says_where_each_value_comes_from(tmp_path, monkeypatch, ui):
     assert first["Exclude folders"] == ("OLD;_tmp x", "last run")
     assert first["Only folders named"] == ("-", "-")
     assert first["Cap workers (0 = no cap)"] == ("2", "settings file")
-    assert first["Safe mode (skip multi-page TIFFs)"][1] == "script"
+    assert first["Safe mode (skip TIFFs with a second full-size page)"][1] == "script"
     assert after["Workers"] == ("3", "you")
     assert after["Staging folder (SSD for faster I/O)"] == (str(stg), "last run")
     # nothing remembered: the config's workers

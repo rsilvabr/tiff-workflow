@@ -12,6 +12,49 @@ This document tracks critical and significant bug fixes applied to the TIFF Work
 > that way now. Rounds 8-14 shipped after v2.2 and make up **v2.3**. Rounds 15-16 make up **v2.4**,
 > rounds 17-22 **v2.5**.
 
+## v3.4.1-dev1 - Audit round 63, first half: what copy-exif carries, and small safe repairs
+
+Tests: `tests/test_audit_round63.py` (the reader), `tests/test_audit_round63_table.py` (a test per row of the table),
+`tests/test_audit_round63_repairs.py` (R1 to R4, History, TMP); fixtures: `tests/exifgen.py`.
+
+### HIGH - copy-exif emptied, rounded and replaced the TIFF's own tags
+**Issue:** `-EXIF:All` copied everything, by its printed value. Every Fuji S3/S5 JPEG and RAF holds a Copyright of 511 spaces and an empty
+UserComment: the TIFF's own were gone. MaxApertureValue 2.83 became 2.8; the JPEG's resolution (72 dpi in an S3 Pro's RAF), white point,
+primaries, ColorSpace, Gamma, Software and ModifyDate replaced the TIFF's; the tags of the JPEG's thumbnail directory (IFD1) landed in page 0; a
+date came without its fraction and zone, or they without it. All `OK`.
+- **Fix:** both files' EXIF is read first (`tiffraw.exif_directories`), one table (`tw.EXIF_COPY_TABLE`) decides, and `-EXIF:All# --IFD1:all` with the table's
+  exclusions copies the rest by value. In a path with a `%` the container brought an ExifVersion of exiftool's own: excluded too. The result is read back; what did not
+  arrive is named. Notes: `date replaced`, `kept the TIFF's own`, `may be another photo` (Make, Model, serial number, date; a TIFF saved more than a day before the shot;
+  dates before 2010 are not believed: a reset clock).
+- **Files:** `tiff_workflow/tiffraw.py`, `tiff_workflow/common.py`, `tiff_workflow/copy_exif_to_tiff.py`
+
+### HIGH - an edit that kept the size and the date was lost (R1)
+**Issue:** `source_state` and `file_identity` compared size and write time. An `exiftool -P` edit of the same length keeps both to the nanosecond: mode 8 and
+`copy-exif --compress-zip` put the old photo over it, `OK`.
+- **Fix:** the file id too (`tw.file_id`; `src_ident` in `Job`, `JobResult`, `PairResult`); one missing on either side decides nothing.
+- **Files:** `tiff_workflow/common.py`, `compress_tiff_zip.py`, `copy_exif_to_tiff.py`, `wizard.py`
+
+### MEDIUM - a damaged Deflate strip on a later page was rewritten as sound (R2)
+**Issue:** compress asked `check_deflate` only when page 0 is Deflate, copy-exif never.
+- **Fix:** asked of every source, 3 ms where no page is Deflate; copy-exif asks before its ZIP (the EXIF stays in).
+- **Files:** `tiff_workflow/compress_tiff_zip.py`, `tiff_workflow/copy_exif_to_tiff.py`
+
+### MEDIUM - move_old_backups replaced a photo it could not look at (R3)
+**Issue:** `os.path.exists` says False where the attributes may not be read; then `os.replace`, and the source was deleted.
+- **Fix:** `tw.presence` ("unknown" = FAILED) and `tw.move_file_to_empty`. A `--source` that is not there: an error, exit 1 (it said "Found 0 file(s)").
+- **Files:** `tools/move_old_backups.py`
+
+### MEDIUM - the photo of `roll` was compressed under the name of `roll.` (R4)
+**Issue:** the listing used the long-path prefix and found the folder; every later call used the plain path, and Windows drops the dot (or space) at its end.
+`--input-dir "...\roll."` worked on `roll` without a word.
+- **Fix:** such a folder is not entered and is an ERROR (`tw.OddFolder`, `tw.report_unread_folders`), as is `--input-dir` naming one. An input folder that cannot be listed: an ERROR, exit 1 (a WARN, exit 0).
+- **Files:** `tiff_workflow/common.py`, the three backends, `tiff_workflow/wizard.py`
+
+### LOW - "History written" was believed; a long TMP hung every run
+**Issue:** exiftool drops every XMP edit where a property stands twice or the packet is all zero bytes, exit 0. With a TMP over 260 characters Windows' GetTempPathW never returns.
+- **Fix:** the entry is read back from tag 700 (`tw.history_recorded`); `tw.temp_path_problem` is asked first of all.
+- **Files:** `tiff_workflow/common.py`, `tiff_workflow/cli.py`, the three backends
+
 ## v3.4.0 - Audit round 62: the metadata findings of the cross audit of 2026-12-19
 
 Tests: `tests/test_audit_round62.py` (fixtures: `tests/tiffdirs.py`, the shapes S01-S22 of the round's state table).

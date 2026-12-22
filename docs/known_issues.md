@@ -49,35 +49,112 @@ writes (it adds no history entry).
 
 ## The list, newest first
 
-### copy-exif rounds EXIF values and puts the JPEG's colour tags on the TIFF -- every version, 3.4.0 included
+### copy-exif rounds EXIF values, puts the JPEG's own tags on the TIFF and empties its Copyright and comment -- before 3.4.1
 
-**What:** copy-exif copies the camera's EXIF through the printed value, so some numbers are rounded:
-`MaxApertureValue` 2.8284 becomes 2.8, `ApertureValue` 6.342 becomes 6.3, a focal length of 84.24 mm
-becomes 84.2. It also copies the JPEG's `WhitePoint`, `PrimaryChromaticities` and `ColorSpace` over the
-TIFF's own. They describe the JPEG: a Fuji TIFF exported in sRGB, beside a JPEG in Adobe RGB, says Adobe
-RGB primaries and ColorSpace "Uncalibrated" next to its sRGB profile. The picture and its ICC profile do
-not change; a program that reads these tags instead of the profile would show other colours. The line
-says `OK`.
+**What:** copy-exif took everything the JPEG's EXIF says, as it is printed, and the line said `OK`. The picture and its
+ICC profile never changed. In the TIFF:
 
-**Which versions:** every version, 3.4.0 included.
+- **An empty Copyright and an empty comment replaced the TIFF's own.** Every Fuji S3 Pro and S5 Pro JPEG and RAF holds a
+  Copyright of 511 spaces and an empty `UserComment`: a TIFF whose owner had filled them in lost both, on **every** pair of these cameras. So did
+  any other text the JPEG holds empty, such as the name of a lens written by hand.
+- **Numbers were rounded**: `MaxApertureValue` 2.8284 became 2.8, `ApertureValue` 6.342 became 6.3, a focal length of
+  84.24 mm became 84.2.
+- **The JPEG's colour tags came along**: `WhitePoint`, `PrimaryChromaticities`, `ColorSpace`, `Gamma`. A TIFF in sRGB beside
+  a JPEG in Adobe RGB then says Adobe RGB next to its sRGB profile. A program that reads these tags instead of the profile
+  would show other colours.
+- **A TIFF of an S3 Pro with its EXIF from the RAF went from 300 to 72 dpi** (the RAF's preview says 72). Only the print size.
+- `Software` and `ModifyDate` became the camera's (harmless; the program and the date of the export are gone).
 
-**Which files:** the rounding: every TIFF copy-exif wrote can have it, and nothing in the file says so. The
-colour tags, in `cmd` (TIFFs whose tags say Adobe RGB and whose profile does not; from inside the folder,
-as above):
+**Which versions:** every version before 3.4.1, 3.4.0 included.
+
+**What to do, in this order:**
+
+1. **Do not run 3.4.0 or an older version again to mend anything**: it empties Copyright and comment. Use 3.4.1 or later.
+2. **Run copy-exif 3.4.1 or later again on the same folders**, with the JPEG or RAF still beside the TIFFs. It writes the exact numbers and
+   leaves the TIFF's own Copyright, comment, artist and description alone. **It puts the date of the JPEG back over a date you corrected in the TIFF**: do a dry
+   run first (`--dry-run`) and look for `date replaced` in its lines.
+3. What was replaced does not come back that way. The commands below find it and say what can be done.
+
+The commands only list files, but for those that say so. Go into the folder first (`cd`). In PowerShell:
+
+**Rounded numbers.** A Fuji camera stores these three values in hundredths; a rounded one is no longer a hundredth. Made for the S3 Pro and S5
+Pro: files of other cameras can be listed although nothing is wrong with them. Running 3.4.1 again mends them.
 
 ```
-exiftool -r -ext tif -ext tiff -if "$IFD0:PrimaryChromaticities =~ / 0\.21 0\.71 / and $ICC_Profile:ProfileDescription !~ /Adobe/i" -p "$Directory/$FileName" .
+exiftool -r -m -ext tif -ext tiff -if '($ExifIFD:MaxApertureValue#>0 and abs(abs(200*log($ExifIFD:MaxApertureValue#)/log(2))-int(abs(200*log($ExifIFD:MaxApertureValue#)/log(2))+0.5))>0.02) or ($ExifIFD:ApertureValue#>0 and abs(abs(200*log($ExifIFD:ApertureValue#)/log(2))-int(abs(200*log($ExifIFD:ApertureValue#)/log(2))+0.5))>0.02) or ($ExifIFD:ShutterSpeedValue#>0 and abs(abs(100*log($ExifIFD:ShutterSpeedValue#)/log(2))-int(abs(100*log($ExifIFD:ShutterSpeedValue#)/log(2))+0.5))>0.02)' -p '$Directory/$FileName' .
 ```
 
-(Tested on copies of nine Fuji S3/S5 Pro TIFFs after copy-exif 3.4.0: it lists the two with an sRGB profile, not the
-seven in Adobe RGB. A TIFF without a profile is not listed.)
-
-**What to do:** keep the camera's JPEG (or RAF) next to the TIFF: it holds the exact values. To take the three
-tags out of a TIFF the command lists (the profile stays, the pixels do not change, `-P` keeps the date):
+**The JPEG's colour tags beside a profile.** Running again does not take them out: the TIFF's own are gone, and they are not needed beside
+a profile. The second command removes them (and `ComponentsConfiguration`, which came the same way) from exactly the files the first one lists; the
+profile, the picture and the date stay. It leaves the file as it was beside each one, as `<name>_original`: as large as the photo.
 
 ```
-exiftool -overwrite_original -P -IFD0:PrimaryChromaticities= -IFD0:WhitePoint= -ExifIFD:ColorSpace= "D:\Photos\photo.tif"
+exiftool -r -m -ext tif -ext tiff -if '$IFD0:WhitePoint =~ /^0\.313 0\.329\b/ and $ICC_Profile:ProfileDescription' -p '$Directory/$FileName  $ICC_Profile:ProfileDescription' .
 ```
+
+```
+exiftool -r -m -P -ext tif -ext tiff -if '$IFD0:WhitePoint =~ /^0\.313 0\.329\b/ and $ICC_Profile:ProfileDescription' '-IFD0:WhitePoint=' '-IFD0:PrimaryChromaticities=' '-ExifIFD:ColorSpace=' '-ExifIFD:Gamma=' '-ExifIFD:ComponentsConfiguration=' .
+```
+
+**S3 Pro at 72 dpi**, and the command that puts 300 back (it leaves an `_original` too):
+
+```
+exiftool -r -m -ext tif -ext tiff -if '$IFD0:Model =~ /S3Pro/ and $IFD0:XResolution == 72' -p '$Directory/$FileName' .
+```
+
+```
+exiftool -r -m -P -ext tif -ext tiff -if '$IFD0:Model =~ /S3Pro/ and $IFD0:XResolution == 72' '-IFD0:XResolution=300' '-IFD0:YResolution=300' .
+```
+
+**A Copyright that was emptied.** This finds the TIFFs that still have it in their XMP or IPTC. One that had it only in the EXIF cannot
+be told from one that never had any. Type it again, or take it from a backup; 3.4.1 leaves it alone.
+
+```
+exiftool -r -m -ext tif -ext tiff -if '($XMP-dc:Rights or $IPTC:CopyrightNotice) and not length $IFD0:Copyright' -p '$Directory/$FileName' .
+```
+
+**The `_original` files**, once you have looked at the photos (it asks before it deletes):
+
+```
+exiftool -r -ext tif -ext tiff -delete_original .
+```
+
+The same lines for `cmd`, typed or in a `.cmd` file:
+
+```
+exiftool -r -m -ext tif -ext tiff -if "($ExifIFD:MaxApertureValue#>0 and abs(abs(200*log($ExifIFD:MaxApertureValue#)/log(2))-int(abs(200*log($ExifIFD:MaxApertureValue#)/log(2))+0.5))>0.02) or ($ExifIFD:ApertureValue#>0 and abs(abs(200*log($ExifIFD:ApertureValue#)/log(2))-int(abs(200*log($ExifIFD:ApertureValue#)/log(2))+0.5))>0.02) or ($ExifIFD:ShutterSpeedValue#>0 and abs(abs(100*log($ExifIFD:ShutterSpeedValue#)/log(2))-int(abs(100*log($ExifIFD:ShutterSpeedValue#)/log(2))+0.5))>0.02)" -p "$Directory/$FileName" .
+exiftool -r -m -ext tif -ext tiff -if "$IFD0:WhitePoint =~ /^0\.313 0\.329\b/ and $ICC_Profile:ProfileDescription" -p "$Directory/$FileName  $ICC_Profile:ProfileDescription" .
+exiftool -r -m -P -ext tif -ext tiff -if "$IFD0:WhitePoint =~ /^0\.313 0\.329\b/ and $ICC_Profile:ProfileDescription" -IFD0:WhitePoint= -IFD0:PrimaryChromaticities= -ExifIFD:ColorSpace= -ExifIFD:Gamma= -ExifIFD:ComponentsConfiguration= .
+exiftool -r -m -ext tif -ext tiff -if "$IFD0:Model =~ /S3Pro/ and $IFD0:XResolution == 72" -p "$Directory/$FileName" .
+exiftool -r -m -P -ext tif -ext tiff -if "$IFD0:Model =~ /S3Pro/ and $IFD0:XResolution == 72" -IFD0:XResolution=300 -IFD0:YResolution=300 .
+exiftool -r -m -ext tif -ext tiff -if "($XMP-dc:Rights or $IPTC:CopyrightNotice) and not length $IFD0:Copyright" -p "$Directory/$FileName" .
+```
+
+(Tested as printed in a Japanese folder, typed in `cmd`, in a `.cmd` file, in PowerShell 7 and in Windows PowerShell 5.1, on 25 real TIFFs: 8 that
+3.4.0 wrote, 7 of them after 3.4.1 ran again, 7 that only 3.4.1 wrote, and 3 copy-exif never saw. Rounded numbers: the 8 and no other.
+Colour tags: the 8 and the 7 run again. 72 dpi: the 4 of the S3 Pro among those. Copyright: the one that had it in its XMP.)
+
+A TIFF `compress` wrote can hold primaries and a white point it never had, for another reason: see
+[sRGB primaries](#srgb-primaries-white-point-and-colorspace-uncalibrated-in-a-file-with-another-profile----before-340-dev2) below.
+
+### Four rare ways to lose a photo or an edit -- before 3.4.1
+
+None is known to have happened to a real photo. Every version before 3.4.1 did them; the lines said `OK`.
+
+- **A damaged ZIP (Deflate) preview page behind an uncompressed or LZW photo** was rewritten as a sound one, by `compress` and by `copy-exif
+  --compress-zip`: only the first page's compression decided whether the strips were checked. The photo itself was right; the preview has wrong
+  pixels under a valid checksum. Nothing in the file says so; an original in `OLD_TIFFs\` still shows the damage. Now an ERROR, the file as it was.
+- **An edit saved during a run that kept the size and the date of the photo** (`exiftool -P` often does) was replaced by the compressed copy of
+  the photo as it was before (mode 8, `copy-exif --compress-zip`), or moved to `OLD_TIFFs\` (modes 0 and 9). Now the edit stays and the line is an ERROR. Still not seen: a
+  program that writes into the file itself and puts the date back. Do not edit photos in a folder while a run works on it.
+- **A folder whose name ends in a dot or a space, beside one without it** (`roll.` and `roll`; they come from macOS or a network share): mode 2
+  wrote the photo of `roll` a second time, under the name of the other folder's photo. The originals stayed. Look for `_v2` files that show the same
+  photo twice. Now such a folder is an ERROR and is not read.
+- **`tools/move_old_backups.py` replaced a photo on the backup drive** whose name it wanted, when Windows did not let it look at that photo. Now FAILED, both files as they were.
+
+**The History entry can be missing**, before 3.4.1, in a TIFF whose XMP holds one property twice or only zero bytes: ExifTool left the entry out
+without an error, so the commands of this page do not list such a file. The padded conversion replaced it all the same. Now the line says
+`[history not written]`, and the padded conversion leaves the photo as it is.
 
 ### copy-exif rewrote a TIFF's own IPTC with a camera's JPEG: long values cut, rare records written, two blocks merged -- before 3.4.0
 
@@ -1093,7 +1170,7 @@ it is the only copy of those tags. Without a backup, nothing can bring them back
 area lost its `crs:HealVersion`. It also copied the EXIF through the printed value:
 `MaxApertureValue` 2.8284 (f/1.4 x 2) became 2.8, `FocalLength` 6.62 became 6.6, an aperture's
 last digits changed, and a numbered value exiftool does not know was dropped. (This entry is about
-`compress`. `copy-exif` still rounds: the first entry of this list.)
+`compress`. `copy-exif` rounded until 3.4.1: the first entry of this list.)
 **Which files:** the same command as above.
 **What to do:** as above: the original in `OLD_TIFFs\` holds the exact values; keep it. Without a
 backup, nothing can bring them back.
