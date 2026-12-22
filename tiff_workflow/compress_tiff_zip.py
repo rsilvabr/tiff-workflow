@@ -517,14 +517,14 @@ class _DestinationChanged(OSError):
 
 
 def complete_keep_original(run, written, src, final_dst, keep_dir, src_length, src_mtime_ns,
-                           dst_seen=False, dst_seen_as=None):
+                           dst_seen=False, dst_seen_as=None, src_ident=None):
     """Modes 0/9: land a verified compressed copy and only THEN archive the original in
     OLD_TIFFs/. Returns None on success, else the error text (the original is left, or put
     back, in its place).
 
       1. the output is brought next to its destination as a temp sibling (a copy from
          another volume goes straight into it, `dst_is_temp`, and is size- and MD5-checked);
-      2. the original must be the one read (tw.source_state: size + write time) -- one that
+      2. the original must be the one read (tw.source_state: size, write time, file id) -- one that
          changed keeps its place and the copy goes; one that is gone, or cannot be read now,
          keeps the copy where it is (the temp sibling), never on the final name (owner's
          decision 42; the copy has passed the decode gate only): the error is a KeptCopy;
@@ -551,7 +551,7 @@ def complete_keep_original(run, written, src, final_dst, keep_dir, src_length, s
                                   verify=True)
     if err:
         return err
-    state = tw.source_state(src, src_length, src_mtime_ns)
+    state = tw.source_state(src, src_length, src_mtime_ns, src_ident)
     if state == "changed":
         tw.remove_quietly(tmp)
         return SOURCE_CHANGED
@@ -712,6 +712,7 @@ class Job:
     keep_dir: Optional[str] = None      # modes 0/9: where the original is archived
     src_length: int = 0                 # modes 0/9: the original as it was when planned
     src_mtime_ns: int = 0
+    src_ident: Optional[int] = None     # ... and its tw.file_id (audit round 63, R1)
     # modes 0/9: the plan SAW something at final_dst (not the source) and --overwrite lets it
     # be replaced; else the landing never replaces (audit round 42, owner's answer Q1(a))
     dst_seen: bool = False
@@ -744,6 +745,7 @@ class JobResult:
     # and every delete of it compares with these first (tw.source_state, audit round 35).
     src_length: Optional[int] = None
     src_mtime_ns: Optional[int] = None
+    src_ident: Optional[int] = None     # tw.file_id (audit round 63, R1)
     kept_copy: Optional[str] = None     # the source vanished before the in-place swap: the
                                         # compressed copy stays at this path (decision 42)
     # The worker SAW something at final_dst (not the source) and --overwrite lets it be
@@ -1030,7 +1032,7 @@ def _compress_job(run, t, load, own):
     name = os.path.basename(src)
     timeout = opt["magick_timeout"]
     generate_thumb = opt["generate_thumbnail"]
-    src_length = src_mtime_ns = None
+    src_length = src_mtime_ns = src_ident = None
 
     dst_seen = False
     dst_seen_as = None
@@ -1038,22 +1040,22 @@ def _compress_job(run, t, load, own):
     def res(line, fd=False, **extra):
         return JobResult(result=line, name=name, src=src,
                          final_dst=final_dst if fd else None, src_length=src_length,
-                         src_mtime_ns=src_mtime_ns, dst_seen=dst_seen, dst_seen_as=dst_seen_as,
-                         **extra)
+                         src_mtime_ns=src_mtime_ns, src_ident=src_ident, dst_seen=dst_seen,
+                         dst_seen_as=dst_seen_as, **extra)
 
     # The source as it is before the first read by a tool (audit round 35): every swap over
     # it and every delete of it compares with this first (tw.source_state). Modes 0/9 planned
     # with it already: a source that is not the one planned is not touched.
     if t.keep_dir:
-        if tw.source_state(src, t.src_length, t.src_mtime_ns) != "same":
+        if tw.source_state(src, t.src_length, t.src_mtime_ns, t.src_ident) != "same":
             return res(f"ERROR (the original changed after it was planned - left as it is) | {name}")
-        src_length, src_mtime_ns = t.src_length, t.src_mtime_ns
+        src_length, src_mtime_ns, src_ident = t.src_length, t.src_mtime_ns, t.src_ident
     else:
         try:
             st = os.stat(src)
         except OSError as e:
             return res(f"ERROR (cannot read the original) | {name} | {e}")
-        src_length, src_mtime_ns = st.st_size, st.st_mtime_ns
+        src_length, src_mtime_ns, src_ident = st.st_size, st.st_mtime_ns, tw.file_id(st)
 
     def refused(error_line, why):
         """A refusal before anything is written. For a file that has to be compressed it is
@@ -1460,7 +1462,7 @@ def _compress_job(run, t, load, own):
             # The source must still be the file this job read (audit round 35): an edit saved
             # meanwhile is kept, and the copy of a source that vanished is kept, not landed
             # on its empty name (owner's decision 42).
-            state = tw.source_state(src, src_length, src_mtime_ns)
+            state = tw.source_state(src, src_length, src_mtime_ns, src_ident)
             if state == "changed":
                 tw.remove_quietly(write_dst)
                 return res(f"ERROR ({SOURCE_CHANGED}) | {name}")
@@ -1507,7 +1509,7 @@ def _compress_job(run, t, load, own):
             # dropped as "the original is gone"). A source that is gone or cannot be read keeps
             # the copy where it is, named (owner's decision 42); one that changed keeps its
             # place and the copy goes.
-            state = tw.source_state(src, src_length, src_mtime_ns)
+            state = tw.source_state(src, src_length, src_mtime_ns, src_ident)
             if state == "changed":
                 integrity_reason = SOURCE_CHANGED
             elif state != "same":
@@ -1727,6 +1729,7 @@ def _keep_original_job(run, f, final_dst, write_dst, pre_comp, comp_map):
 
     keep_dir = None
     src_length = src_mtime_ns = 0
+    src_ident = None
     if not dry:
         # Nothing moves here: the original stays in place until its compressed copy
         # has been written, decoded and put next to it (complete_keep_original).
@@ -1743,9 +1746,10 @@ def _keep_original_job(run, f, final_dst, write_dst, pre_comp, comp_map):
         keep_dir = tw.join_path(f.dir, "OLD_TIFFs")
         src_length = st.st_size
         src_mtime_ns = st.st_mtime_ns
+        src_ident = tw.file_id(st)
     return Job(src=f.path, write_dst=write_dst, final_dst=final_dst, name=f.name,
                comp=comp, safe_checked=safe_checked, keep_dir=keep_dir,
-               src_length=src_length, src_mtime_ns=src_mtime_ns, dst_seen=dst_seen,
+               src_length=src_length, src_mtime_ns=src_mtime_ns, src_ident=src_ident, dst_seen=dst_seen,
                dst_seen_as=dst_seen_as, planned_free=planned_free)
 
 
@@ -2052,7 +2056,8 @@ def _move_staged(run, group_tasks, group_dir, outcome):
                     if not asks_source:
                         return None
                     seen["state"] = tw.source_state(t.src, r.src_length if r else None,
-                                                    r.src_mtime_ns if r else None)
+                                                    r.src_mtime_ns if r else None,
+                                                    r.src_ident if r else None)
                     return None if seen["state"] == "same" else "the source is not the file that was read"
             # Mode 8 and a run that deletes prove the bytes of a copy from another volume
             # (owner's decision 9); a read-only original keeps the attribute (decision 6) -- in
@@ -2157,7 +2162,7 @@ def _archive_originals(run, group_tasks, outcome):
             # the values the worker checked the source against (the plan's: modes 0/9)
             k_err = complete_keep_original(run, written, t.src, t.final_dst, t.keep_dir,
                                            t.src_length, t.src_mtime_ns, dst_seen=t.dst_seen,
-                                           dst_seen_as=t.dst_seen_as)
+                                           dst_seen_as=t.dst_seen_as, src_ident=t.src_ident)
             if k_err:
                 if not isinstance(k_err, KeptCopy):
                     tw.remove_quietly(written)
@@ -2211,7 +2216,7 @@ def _delete_sources(run, outcome):
                 continue
             # Right before the delete: the source must still be the file the worker read
             # (audit round 35). A file saved meanwhile is another photo: it stays.
-            state = tw.source_state(t.src, r.src_length, r.src_mtime_ns)
+            state = tw.source_state(t.src, r.src_length, r.src_mtime_ns, r.src_ident)
             if state == "gone":
                 continue
             if state != "same":

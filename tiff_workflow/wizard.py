@@ -5076,7 +5076,7 @@ class PaddedResult:
     exif_ok: bool = False
     error: Optional[str] = None
     tmp8: Optional[Path] = None
-    seen: Optional[Tuple[int, int]] = None
+    seen: Optional[Tuple[int, int, Optional[int]]] = None
     one_witness: str = ""
     left: bool = False
 
@@ -5262,8 +5262,8 @@ class _KeptCopy(str):
     or cannot be read, and that file may be the only copy of it (owner's decision 42)."""
 
 
-def _photo_changed(final_dst: Path, seen: Optional[Tuple[int, int]], tmp8: Path) -> Optional[str]:
-    """None while the photo is the one that was converted (tw.source_state: its size and write time),
+def _photo_changed(final_dst: Path, seen: Optional[Tuple[int, int, Optional[int]]], tmp8: Path) -> Optional[str]:
+    """None while the photo is the one that was converted (tw.source_state: its size, write time and file id),
     else why nothing lands (audit round 56; F8)."""
     state = tw.source_state(str(final_dst), *(seen or (None, None)))
     if state == "same":
@@ -5274,7 +5274,7 @@ def _photo_changed(final_dst: Path, seen: Optional[Tuple[int, int]], tmp8: Path)
     return _KeptCopy(f"{what} — its 8-bit copy is kept: {tmp8}")
 
 
-def _not_landed_why(why: str, final_dst: Path, seen: Optional[Tuple[int, int]], copy: Path) -> str:
+def _not_landed_why(why: str, final_dst: Path, seen: Optional[Tuple[int, int, Optional[int]]], copy: Path) -> str:
     """`why` a landing stopped before the swap, and what that leaves (audit round 57, round 56's m2):
     the photo is asked again, for the error that stopped it may be that the photo went away (a
     hard link, a rename or a stat of a file another program deleted). Still the one converted:
@@ -5286,7 +5286,7 @@ def _not_landed_why(why: str, final_dst: Path, seen: Optional[Tuple[int, int]], 
 
 
 def _land_padded_conversion(tmp8: Path, final_dst: Path, backup_path: Path,
-                            seen: Optional[Tuple[int, int]]):
+                            seen: Optional[Tuple[int, int, Optional[int]]]):
     """Put the verified 8-bit file at `final_dst` and keep the original as `backup_path`.
     Returns (error_or_None, note_or_None); on an error the original is in its place (a _KeptCopy:
     and `tmp8` too, or what became of it).
@@ -5708,13 +5708,13 @@ def _compress_padded_files(padded_files: list, temp_dir: Optional[Path], workers
 
 
 def _size_and_time(path: Path):
-    """(size, write time in ns) of a file, or None when it cannot be read: what Delete
-    OLD_TIFFs compares right before deleting (W-O16)."""
+    """(size, write time in ns, tw.file_id) of a file, or None when it cannot be read: what Delete
+    OLD_TIFFs compares right before deleting (W-O16; the id since audit round 63)."""
     try:
         st = os.stat(tw.long_path(str(path)))
     except OSError:
         return None
-    return st.st_size, st.st_mtime_ns
+    return st.st_size, st.st_mtime_ns, tw.file_id(st)
 
 
 _MISSING_PARENT = "parent file missing"

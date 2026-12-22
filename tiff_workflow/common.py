@@ -4406,15 +4406,23 @@ def write_problem(path):
             or replace_problem(path) or "")
 
 
+def file_id(st):
+    """The number the volume gives a file, from its os.stat answer; None where it gives none (0: a share, or a
+    file Python could only read from its folder's listing). It stays with a rename, a new date, a read or an
+    attribute, and is another one when a new file took the name -- what an `exiftool -P` edit leaves, often
+    with the same size and date to the nanosecond (audit round 63, R1)."""
+    return st.st_ino or None
+
+
 def file_identity(path):
-    """(size, write time in ns) of what is at `path` now, or None when it cannot be read: what a
+    """(size, write time in ns, file_id) of what is at `path` now, or None when it cannot be read: what a
     run SAW at a destination that --overwrite lets it replace (audit round 50, round 42's m1).
     is_as_seen compares it right before the replacing rename."""
     try:
         st = os.stat(path)
     except (OSError, ValueError):
         return None
-    return st.st_size, st.st_mtime_ns
+    return st.st_size, st.st_mtime_ns, file_id(st)
 
 
 def is_as_seen(path, seen):
@@ -4423,7 +4431,7 @@ def is_as_seen(path, seen):
     rename onto `path` does not run (DESTINATION_CHANGED). source_state's comparison."""
     if not seen:
         return False
-    return source_state(path, seen[0], seen[1]) == "same"
+    return source_state(path, *seen) == "same"
 
 
 def move_file_to_empty(src, dst):
@@ -4453,13 +4461,17 @@ def set_read_only(path):
         return False
 
 
-def source_state(path, length, mtime_ns):
-    """Is the file at `path` still the one that was read? "same" (size and write time as
-    given), "changed" (it is there with another size or time), "gone" (nothing there), or
+def source_state(path, length, mtime_ns, ident=None):
+    """Is the file at `path` still the one that was read? "same" (size, write time and `ident`, its
+    file_id, as given), "changed" (it is there with another one), "gone" (nothing there), or
     "unknown" (it cannot be read now, or nothing was recorded when it was read). The ONE
     comparison of this kind in the backends (audit round 35): it runs right before every swap
     over a source and every delete of one. "gone" and "unknown" are never "go on": the caller
-    keeps its copy (owner's decision 42)."""
+    keeps its copy (owner's decision 42).
+
+    An id missing on either side is not compared: neither "same" nor "changed" follows from it. Not seen:
+    an edit written into the file itself (its id stays) with its size and date put back (round 63; the
+    documents say so)."""
     if length is None or mtime_ns is None:
         return "unknown"
     try:
@@ -4469,6 +4481,8 @@ def source_state(path, length, mtime_ns):
     except OSError:
         return "unknown"
     if st.st_size != length or st.st_mtime_ns != mtime_ns:
+        return "changed"
+    if ident is not None and file_id(st) not in (None, ident):
         return "changed"
     return "same"
 

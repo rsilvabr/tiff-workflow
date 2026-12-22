@@ -189,6 +189,7 @@ class PairResult(NamedTuple):
     staged: Optional[str] = None
     src_length: Optional[int] = None
     src_mtime_ns: Optional[int] = None
+    src_ident: Optional[int] = None     # tw.file_id (audit round 63, R1)
     dst_seen: bool = False
     dst_seen_as: Optional[tuple] = None
 
@@ -836,7 +837,7 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
     except OSError as e:
         drop_copy()
         return PairResult(f"ERROR (cannot read the TIFF) | {name} | {e}")
-    read_length, read_mtime_ns = st.st_size, st.st_mtime_ns
+    read_length, read_mtime_ns, read_ident = st.st_size, st.st_mtime_ns, tw.file_id(st)
 
     # One exiftool read: the compression here, the layout and the page markers for the ZIP
     # step (v3.1 phase 4).
@@ -908,7 +909,8 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
     drop_copy()
     return PairResult(f"{head('OK+ZIP', ', ZIP ok')} | {name} <= {jpeg_name}{heur_suffix}{raw_suffix}{said()}",
                       staged=staging_name,
-                      src_length=read_length, src_mtime_ns=read_mtime_ns, dst_seen=dst_seen,
+                      src_length=read_length, src_mtime_ns=read_mtime_ns, src_ident=read_ident,
+                      dst_seen=dst_seen,
                       dst_seen_as=dst_seen_as)
 
 
@@ -977,7 +979,7 @@ def _move_staged(run, group_files, staging_map, dest_names, write_dir, final_dir
     registered: an unprefixed file of the same name in the staging folder belongs to
     somebody else. `counted`: {TIFF path, lower case: the result line counted for it}; a
     staged ZIP that does not land takes its OK/WARN back (audit round 34). `read_state`:
-    {TIFF path, lower case: (size, write time) of the TIFF as the ZIP step read it}
+    {TIFF path, lower case: (size, write time, file id) of the TIFF as the ZIP step read it}
     (PairResult): in place the ZIP lands only while the TIFF is still that file, and the
     landed ZIP gets that write time (audit round 35). `seen_dst`: {TIFF path, lower case:
     (True when its worker saw a file at the destination in another folder, that file's (size,
@@ -1006,7 +1008,7 @@ def _move_staged(run, group_files, staging_map, dest_names, write_dir, final_dir
             run.error(f"ERROR (not landed) | {tif.name} | the compressed file is gone before it "
                       f"could land: {staged}")
             continue
-        length, mtime_ns = read_state.get(tif.path.lower(), (None, None))
+        length, mtime_ns, ident = (*read_state.get(tif.path.lower(), (None, None)), None)[:3]
         in_place = tw.same_path(dest_path, tif.path)
         # The TIFF must still be the file the ZIP was made from (audit round 35, F1-3-06): a
         # TIFF saved again meanwhile is kept and the staged ZIP of the old one goes; the ZIP of
@@ -1023,8 +1025,8 @@ def _move_staged(run, group_files, staging_map, dest_names, write_dir, final_dir
         seen = {}
         recheck = None
         if in_place:
-            def recheck(path=tif.path, length=length, mtime_ns=mtime_ns, seen=seen):
-                seen["state"] = tw.source_state(path, length, mtime_ns)
+            def recheck(path=tif.path, length=length, mtime_ns=mtime_ns, ident=ident, seen=seen):
+                seen["state"] = tw.source_state(path, length, mtime_ns, ident)
                 return None if seen["state"] == "same" else "the TIFF is not the file that was read"
         elif over_seen:
             def recheck(dest_path=dest_path, seen_as=seen_as):
@@ -1207,7 +1209,7 @@ def process_folder(run, root):
             if result.staged:
                 staging_map[p.tiff.lower()] = result.staged
                 counted[p.tiff.lower()] = result.line
-                read_state[p.tiff.lower()] = (result.src_length, result.src_mtime_ns)
+                read_state[p.tiff.lower()] = (result.src_length, result.src_mtime_ns, result.src_ident)
                 seen_dst[p.tiff.lower()] = (result.dst_seen, result.dst_seen_as)
             line = result.line
             if tw.result_kind(line) is tw.Kind.ERROR:

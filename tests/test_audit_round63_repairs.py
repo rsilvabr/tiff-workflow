@@ -497,3 +497,155 @@ def test_which_of_the_two_counts(monkeypatch):
             monkeypatch.delenv(key, raising=False) if v is None else monkeypatch.setenv(key, v)
         said = tw.temp_path_problem()
         assert (f"({bad})" in said) if bad else said == "", (tmp, temp, said)
+
+
+# --- R1: an edit that keeps the size and the date ------------------------------------------------------------
+
+def edited(path, old=b"AAAAAAAA", new=b"BBBBBBBB"):
+    """Another program's edit of the same length that puts the date back, as `exiftool -P` writes it: a new
+    file takes the name. Size and date are the same to the nanosecond, the file id is not."""
+    path = Path(path)
+    st = os.stat(path)
+    data = path.read_bytes()
+    assert data.count(old) == 1
+    side = path.with_name("edit.tmp")
+    side.write_bytes(data.replace(old, new))
+    os.utime(side, ns=(st.st_atime_ns, st.st_mtime_ns))
+    os.replace(side, path)
+    now = os.stat(path)
+    assert (now.st_size, now.st_mtime_ns) == (st.st_size, st.st_mtime_ns)
+    return data
+
+
+def test_r1_what_counts_as_the_same_file(tmp_path):
+    """Section 4 of the plan: what a run, a viewer, a backup or a sync program does to a photo that stays the
+    same leaves its id; an id missing on either side decides nothing."""
+    p = tmp_path / "伊豆沼 [x].tif"
+    p.write_bytes(b"AAAAAAAA photo")
+    seen = tw.file_identity(p)
+    assert len(seen) == 3 and seen[2]
+    st = os.stat(p)
+
+    def state(*more):
+        return tw.source_state(str(p), *(more or seen))
+    p.read_bytes()
+    shutil.copy2(p, tmp_path / "copy.tif")
+    os.chmod(p, 0o444)
+    os.chmod(p, 0o666)
+    os.link(p, tmp_path / "link.tif")
+    os.unlink(tmp_path / "link.tif")
+    os.rename(p, tmp_path / "away.tif")
+    os.rename(tmp_path / "away.tif", p)
+    os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns))
+    if os.name == "nt":
+        import ctypes
+        assert ctypes.windll.kernel32.SetFileAttributesW(str(p), 0x80)       # the archive mark cleared
+    assert state() == "same" and tw.is_as_seen(str(p), seen)
+    edited(p)
+    assert state() == "changed" and not tw.is_as_seen(str(p), seen)
+    assert state(*seen[:2]) == "same" and state(*seen[:2], None) == "same", "no id: size and date decide"
+    assert tw.is_as_seen(str(p), seen[:2]), "what an older caller recorded"
+
+
+def test_r1_a_volume_that_gives_no_id(tmp_path, monkeypatch):
+    p = tmp_path / "a.tif"
+    p.write_bytes(b"photo")
+    seen = tw.file_identity(p)
+    monkeypatch.setattr(tw, "file_id", lambda st: None)
+    assert tw.source_state(str(p), *seen) == "same"
+    assert tw.file_identity(p)[2] is None
+    p.write_bytes(b"another")
+    assert tw.source_state(str(p), *seen) == "changed"
+
+
+@need_tools
+@pytest.mark.parametrize("mode,extra", [(0, []), (9, []), (8, []), (2, "in place"), (1, [])])
+def test_r1_compress_keeps_an_edit_saved_during_the_run(tmp_path, monkeypatch, capsys, mode, extra):
+    """v3.4.0: mode 8 put the old photo over the edit, `OK`; modes 0/9 had it only in OLD_TIFFs."""
+    from tiff_workflow import compress_tiff_zip as cz
+    folder = tmp_path / FOLDER
+    folder.mkdir()
+    img = np.arange(3 * 40 * 60).reshape(3, 40, 60) % 256
+    tiffgen.write(str(tmp_path / "x.tif"), tiffgen.page(img, 2, tags=[(315, 2, [b"AAAAAAAA\0"])]))
+    f = (tmp_path / "x.tif").replace(folder / "a.tif")
+    real = tw.tiff_metadata_diff
+
+    def then_somebody_edits(src, dst, *a, **k):
+        out = real(src, dst, *a, **k)
+        edited(src)
+        return out
+    monkeypatch.setattr(tw, "tiff_metadata_diff", then_somebody_edits)
+    monkeypatch.chdir(tmp_path)
+    args = ["--mode", str(mode), "--input-dir", str(folder), "--force-sequential"]
+    if extra == "in place":
+        args += ["--output-dir", str(folder), "--overwrite"]
+    rc = cz.main(args)
+    out = capsys.readouterr().out
+    assert b"BBBBBBBB" in f.read_bytes() and tiffraw.read_structure(str(f)).pages[0].tags[259].value[:1] == b"\1"
+    if mode == 1:           # the photo is not touched there: nothing to refuse
+        assert rc == 0, out
+        return
+    assert rc == 1 and "ERROR (" in out and "changed" in out, out
+    assert [p.name for p in folder.rglob("*") if p.is_file()] == ["a.tif"], "the copy of the old photo went"
+
+
+@need_tools
+def test_r1_copy_exif_keeps_an_edit_saved_before_the_zip_lands(tmp_path, monkeypatch, capsys):
+    """Its own EXIF write gives the photo a new id: what is compared is recorded after it."""
+    from tiff_workflow import copy_exif_to_tiff as cx
+    folder = tmp_path / FOLDER
+    folder.mkdir()
+    img = np.arange(3 * 40 * 60).reshape(3, 40, 60) % 256
+    for name in ("a.tif", "b.tif"):
+        tiffgen.write(str(tmp_path / "x.tif"), tiffgen.page(img, 2, tags=[(315, 2, [b"AAAAAAAA\0"])]))
+        (tmp_path / "x.tif").replace(folder / name)
+        exifgen.jpeg((folder / name).with_suffix(".jpg"), exif=[(34855, "S", 200)])
+    real = tw.tiff_metadata_diff
+
+    def then_somebody_edits(src, dst, *a, **k):
+        out = real(src, dst, *a, **k)
+        if Path(src).name == "a.tif":
+            edited(src)
+        return out
+    monkeypatch.setattr(tw, "tiff_metadata_diff", then_somebody_edits)
+    monkeypatch.chdir(tmp_path)
+    rc = cx.main(["--input-dir", str(folder), "--compress-zip", "--workers", "1"])
+    out = capsys.readouterr().out
+    assert rc == 1 and "ERROR (the TIFF changed while it was being compressed - left as it is) | a.tif" in out, out
+    assert "OK+ZIP | b.tif" in out, out
+    assert b"BBBBBBBB" in (folder / "a.tif").read_bytes()
+    assert tiffraw.exif_directories(folder / "a.tif").entries["ExifIFD", 34855].count == 1
+    assert sorted(p.name for p in folder.iterdir()) == ["a.jpg", "a.tif", "b.jpg", "b.tif"]
+
+
+def test_r1_a_destination_seen_before_is_another_file_now(tmp_path):
+    """--overwrite replaces what the run saw there: not a file of the same size and date that took its name."""
+    p = tmp_path / "out.tif"
+    p.write_bytes(b"AAAAAAAA earlier output")
+    seen = tw.file_identity(p)
+    edited(p)
+    from tiff_workflow import compress_tiff_zip as cz
+    written = tmp_path / "new.tif"
+    written.write_bytes(b"new")
+    route = cz._Route(str(written), str(p), cz.ROUTE_OVER)
+    assert tw.DESTINATION_CHANGED in cz._land_own_output(route, seen, "out.tif")
+    assert b"BBBBBBBB" in p.read_bytes()
+
+
+@need_tools
+def test_r1_the_wizards_conversion_moves_no_id(tmp_path, monkeypatch, capsys):
+    """Its own chmod and hard link change the change time, never the id: an untouched photo is converted."""
+    from tiff_workflow import wizard as ct
+    f = with_xmp(tmp_path / "a.tif", None, stretched=True)
+    os.chmod(f, 0o444)
+    seen = tw.file_identity(f)
+    os.chmod(f, 0o666)
+    os.link(f, tmp_path / "backup.tif")
+    assert ct._photo_changed(f, seen, tmp_path / "x") is None
+    os.unlink(tmp_path / "backup.tif")
+    data = f.read_bytes()
+    side = tmp_path / "side"
+    side.write_bytes(data)
+    os.utime(side, ns=(seen[1], seen[1]))
+    os.replace(side, f)
+    assert "changed" in ct._photo_changed(f, seen, tmp_path / "x")
