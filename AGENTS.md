@@ -96,7 +96,12 @@ starts it.
   write (`tw.exif_copy_result`) are made from it: never name a tag of that copy anywhere else, and a new row is the owner's decision. Its
   rules: what describes the JPEG's own picture or file never enters the TIFF (resolution, colour, IFD1); an empty value never replaces a
   filled one, whatever the tag, nor does a number that says "unknown"; a date goes with its fraction and zone or not at all (`EXIF_DATES`); by
-  value, `-EXIF:All#`. What does not arrive, a replaced date and a text kept against the JPEG's are WARNs, in every run where they are true. A TIFF or a source
+  value, `-EXIF:All#`; what belongs together comes together (`GPS_POSITIONS`, `GPS_REFERENCES`, `EXIF_STARS`). **Its XMP and IPTC are ONE closed list too**
+  (`tw.XMP_COPY`, `block_copy_plan`, `block_copy_args`, `block_copy_diff`; the owner's decision 2: captions, keywords, rating, place, rights): by name, the TIFF's own always stays,
+  keywords are joined (`-+TAG` adds only to a list queued in the same command: `-tagsfromfile @ -TAG` first, or the TIFF's go), `COPY_STATEMENTS` are decided once for EXIF, XMP and IPTC; a block that is not sound is never written into.
+  **exiftool never writes to the photo** (round 63b; ET-01): `-o` to a temp sibling, `tw.exif_copy_diff` (tiffraw, never exiftool or ImageMagick) says that nothing of the TIFF's own changed -- else ERROR, nothing lands --, the
+  photo's date, `tw.land_over_photo` (one rename, only while the photo is the file read: `tw.file_identity`). `-overwrite_original` stands in `_restore_metadata_args` alone, on files of ours. The gate cannot see a
+  wrong maker note. A new claim of a gate needs a planted change in `test_audit_round63_gate.py` or `_blocks.py`. What does not arrive, a replaced date and a text kept against the JPEG's are WARNs, in every run where they are true. A TIFF or a source
   whose tags cannot be read is an ERROR, nothing written. Rule A is asked
   of the source right after the plan's refusal, before the dry run and Safe Mode: `SKIP (EXIF not
   copied - ...)`, nothing written, nothing copied to `--output-dir` (round 62).
@@ -566,9 +571,10 @@ starts it.
   tree. Never start a backend in a new process group or console.
 - **`shutil.which` returns `magick.EXE`**, and ImageMagick prints the name it
   was started under in every message (`find_tool` lower-cases the extension).
-- **A folder name that ends in a dot or a space is another folder's by its plain path** (round 63, R4): `list_files`, `list_dirs` and the wizard's
+- **A folder name that ends in a dot is another folder's by its plain path** (round 63, R4): `list_files`, `list_dirs` and the wizard's
   walks do not enter one (`tw.is_odd_name`, `tw.OddFolder`), `resolve_input_dirs` looks at the text before `full_path`, and
-  `tw.report_unread_folders` makes it an ERROR, as an input folder that cannot be listed; below one it stays a WARN.
+  `tw.report_unread_folders` makes it an ERROR when it keeps a TIFF out of the run, as an input folder that cannot be listed; below one it stays a WARN. A name that ends in a SPACE is right inside a path and wrong at its
+  end (measured beside a twin): such a folder is entered, refused only as the input folder itself or what `--auto-find` would take, and `full_path` of the folder alone must never be used to open it.
 - **A TMP over 260 characters stops every program start** (`GetTempPathW` never returns): `tw.temp_path_problem`, asked first by `cli.main` and each backend.
 - Windows' 260-character path limit: staged names in mode 8 blew past it
   (round 13). Keep generated names short: by its plain name `magick.exe` opens 259 characters;

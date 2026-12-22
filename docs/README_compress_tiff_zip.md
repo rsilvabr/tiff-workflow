@@ -871,9 +871,11 @@ Sample output:
 - a folder below it: a `WARN`, `cannot read folder (skipped): <folder>`, and the exit code stays 0, for the root of a drive always holds
   some. Look for that line in the log of a scheduled run.
 
-**A folder whose name ends in a dot or a space** (they come from macOS or a network share) is not read: Windows would open another
-folder, `roll` for `roll.`. It is `ERROR (folder not read: ... - rename it) | <folder>`, exit code 1, and so is `--input-dir` with such a name
-(since 3.4.1). A folder the run leaves out anyway (`OLD_TIFFs`, `--exclude-folders`) is not reported.
+**A folder whose name ends in a dot** (they come from macOS or a network share) is not read: Windows would open another
+folder, `roll` for `roll.`. It is `ERROR (folder not read: ... - rename it) | <folder>`, exit code 1 (since 3.4.1), when it or a folder below it holds a TIFF the run
+would have taken; a folder without one, or one the run leaves out anyway (`OLD_TIFFs`, `--exclude-folders`), is not reported.
+**One that ends in a space** is worked in: Windows takes the space off only at the end of a whole path. So only `--input-dir` that ends with such a folder
+is refused, as is one with a name that ends in a dot: `ERROR: input directory not read: ...`, exit code 1.
 
 ---
 

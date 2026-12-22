@@ -80,7 +80,7 @@ The defaults below are the `PARAMS` table at the top of `tiff_workflow/copy_exif
 |-----------|------|---------|-------------|
 | `--input-dir` | string | `""` | Folder containing JPEG and TIFF pairs. Empty = the current folder |
 | `--input-dir-file` | string | `""` | UTF-8 text file with one input folder per line, used instead of `--input-dir` (not together). The wizard switches to it automatically when the folder list would exceed the Windows command-line limit. |
-| `--output-dir` | string | `""` | Output folder for processed TIFFs. **If set and different from source folder, the original TIFF is preserved** — a copy is created in the output folder and EXIF is applied to the copy |
+| `--output-dir` | string | `""` | Output folder for processed TIFFs. **If set and different from source folder, the original TIFF is preserved**: the TIFF with its EXIF is written there |
 | `--workers` | int | `16` | TIFFs processed at once (1-64). `1` = one at a time |
 | `--zip-level` | int | `7` | With `--compress-zip`: the Deflate level 1-9 (lower = faster, a little larger; the pixels are the same). Settings file: `zip_level` |
 | `--worker-memory-fraction` | double | `0.8` | Cap parallel workers so their ImageMagick compares fit in this share of the memory still free (0 = no cap; with `--workers 1` there is nothing to cap) |
@@ -120,7 +120,13 @@ alone. `--dry-run` skips the cap entirely (nothing runs).
 4. Read the EXIF of both files and decide, tag by tag, what is copied and what stays the TIFF's
    ([below](#what-is-copied-and-what-stays-the-tiffs)); exiftool then writes it. Decided before anything is written, so `--dry-run`
    says it too
-5. **If `--output-dir` is specified and different from source folder:** copy TIFF to the output folder first, then write EXIF to the copy (original is preserved). Since 3.4.0-dev1 the copy is made under a temporary name beside its destination (`<name>.<8 hex>_<12 hex>.tif`) and renamed when its EXIF is written: a run killed in between no longer leaves a TIFF without EXIF under the final name, which every later run skipped as `SKIP (exists in OutputDir)`.
+5. **ExifTool writes a new file, never the photo** (since 3.4.1): the TIFF with the EXIF, under a temporary name beside the photo
+   (`<name>.<8 hex>_<12 hex>.tif`), or beside its destination with `--output-dir`. That file is then **compared with the photo and the JPEG**, by a
+   reader of this program's own: the stored picture of every page, byte for byte; every tag of every page that is not copied here,
+   byte for byte; and every value that was copied. The picture is not decoded: a damaged strip stays what it was. Something of the TIFF's own
+   differs: `ERROR (exiftool changed what is the TIFF's own: ... - the photo is as it was)`. Something of the JPEG did not arrive: it is named in a `WARN`.
+   A TIFF with SubIFDs is not checked, so it is left alone: `ERROR (page 0 holds SubIFDs: not checked, so nothing is written)`
+6. **If `--output-dir` is another folder than the photo's**, the new file takes its name there and the photo is only read (a read-only one too).
    Since 3.4.0-dev9 the copy (and its ZIP with `--compress-zip`) takes its name only where the
    run saw nothing: a file another program -- or another copy-exif run into the same
    `--output-dir` -- saved under that name while the run worked stays as it is, and the TIFF is
@@ -148,25 +154,26 @@ alone. `--dry-run` skips the cap entirely (nothing runs).
    photo was replaced and lost ([known_issues.md](known_issues.md)). Without `--overwrite` it is
    `SKIP (exists in OutputDir)`, as always. `--dry-run` prints these refusals too, with the same
    exit code
-6. **Otherwise:** write EXIF directly to the original TIFF, without a backup. The EXIF is read back afterwards (since
-   3.4.1) and what did not arrive is named; the picture is not compared. exiftool writes it in place
-   (`-overwrite_original`: a temporary `<photo>_exiftool_tmp`, then renamed over the photo). On a
-   network share, with the photo open in another program that allows deleting it, a rename that
-   fails can leave only `<photo>_exiftool_tmp`: close the other programs first, or use `--output-dir`
-7. If `--compress-zip` is set, compress the TIFF (with EXIF) to ZIP format; the ZIP replaces the
+7. **Otherwise the new file replaces the photo**, in one step (a rename) and without a backup: at every moment the photo's name holds the
+   whole old file or the whole new one, with the photo's date. Only while the photo is still the file that was read (size, date and the number
+   Windows gives a file):
+   - saved again meanwhile: `ERROR (the TIFF changed while its EXIF was being written - left as it is)`, the edit stays. A program that writes into
+     the file itself and puts the date back is not seen: do not edit the TIFFs while a run works on them;
+   - deleted or moved away meanwhile: `ERROR (the TIFF is gone - the copy with its EXIF was kept) | <name> | <path>`: that copy may be the only one;
+   - **open in another program** (an image viewer too, also one that would allow deleting it): the run waits 1.5 seconds, then
+     `ERROR (the photo could not be replaced - it is as it was) | <name> | it is open in another program`. Close it and run again. `--dry-run` says it too.
+     (Before 3.4.1 it went through on a local disk; on a network share it could leave only `<photo>_exiftool_tmp`: [known_issues.md](known_issues.md));
+   - read-only: `ERROR (exiftool EXIF) | <name> | it is read-only`, nothing is written
+8. If `--compress-zip` is set, compress the TIFF (with EXIF) to ZIP format; the ZIP replaces the
    TIFF only after it is proven pixel-identical to it. Since 3.4.0-dev1, also only while the TIFF
-   is still the file the ZIP was made from (size, date and, since 3.4.1, the number Windows gives the file: an
-   `exiftool -P` edit is seen. A program that writes into the file itself and puts the date back is not, and that edit is
-   lost: do not edit the TIFFs while a run works on them): a TIFF saved again meanwhile stays
+   is still the file the ZIP was made from (asked as in step 7): a TIFF saved again meanwhile stays
    (`ERROR (the TIFF changed while it was being compressed - left as it is)`), and the ZIP of a
    TIFF that vanished is kept in the staging folder, named in `ERROR (the TIFF is gone - the
    compressed copy was kept) | <name> | <path>`. The landed ZIP gets the date of the TIFF it was
    made from; a ZIP staged on another drive is compared with its copy beside the TIFF (MD5), and
-   the TIFF once more with the file that was read, before it takes the TIFF's place. (A
-   read-only TIFF is an error at step 6, exiftool does not write into it: `ERROR (exiftool EXIF) |
-   <name> | it is read-only`; one another program holds open: `| it is open in another program`)
-8. A file whose EXIF copy failed is reported as `ERROR`, and the run ends with exit code 1
-9. With `--compress-zip`, a TIFF with associated alpha that is not opaque keeps its EXIF and is
+   the TIFF once more with the file that was read, before it takes the TIFF's place
+9. A file whose EXIF copy failed is reported as `ERROR`, and the run ends with exit code 1
+10. With `--compress-zip`, a TIFF with associated alpha that is not opaque keeps its EXIF and is
    not compressed: `OK+SKIP-ZIP (associated alpha that is not opaque)` (ImageMagick would change
    the alpha; an ERROR until v3.2). The same for a TIFF that ImageMagick writes wrong
    (`OK+SKIP-ZIP (page 0 is gray ...)`, since 3.4.0-dev21, and a page whose header does not fit what it
@@ -179,12 +186,11 @@ alone. `--dry-run` skips the cap entirely (nothing runs).
    and its staged file is removed. A TIFF with a private tag over 64 MB (Photoshop's layers, an Affinity
    Photo document) gets its EXIF but no ZIP: `ERROR (private tags 37724 would be lost - original
    untouched)`, exit 1, in every run (with `--output-dir`: no copy either)
-10. What a killed run left next to the TIFFs (a staged file, exiftool's temp file of one) is
-   removed by the next run under the rules of compress (`docs/README_compress_tiff_zip.md`).
-   exiftool's `<photo>_exiftool_tmp` right next to the TIFF is never deleted (since
+11. What a killed run left next to the TIFFs (the new file of step 5, a staged ZIP) is
+   removed by the next run once it is an hour old, under the rules of compress (`docs/README_compress_tiff_zip.md`).
+   A `<photo>_exiftool_tmp` right next to the TIFF is never deleted (since
    3.4.0-dev15): it may be another program's only whole copy of that photo. It is renamed
-   `<photo>_exiftool_tmp.<run id>.leftover` -- which frees the name, so the EXIF copy works --
-   and reported; delete it yourself once you have compared it
+   `<photo>_exiftool_tmp.<run id>.leftover` and reported; delete it yourself once you have compared it
 
 Each run writes its log to `Logs\Copy-S5Pro-Exif\<timestamp>.log` under the **current
 folder** (the one you start it from), like the other backends -- through the wizard, that is
@@ -199,30 +205,36 @@ Since 3.4.1. Until then everything came, as printed, and the line said `OK`: see
 | In the JPEG or RAF | What happens |
 |---|---|
 | Exposure, aperture, ISO, lens, flash, Make, Model, GPS and the other camera values | copied exactly; they replace the TIFF's |
+| A position (GPS) | copied with its N or S, E or W, or not at all; so are the height and the other GPS numbers with their references. A position of exactly 0, 0 is none |
 | The maker note | copied. A Fuji note arrives byte for byte; ExifTool rebuilds the notes of most other cameras, and the line then says `[maker note rewritten by exiftool]` |
 | The date of the shot (`DateTimeOriginal`, `CreateDate`) | copied, always together with its fraction of a second and its time zone. A blank one is never copied. When it replaces another date, the line says so |
-| `Copyright`, `Artist`, `ImageDescription`, `UserComment` | the TIFF's stays when it has text; else the JPEG's |
+| `Copyright`, `Artist`, `ImageDescription`, `UserComment`, and Explorer's title, comment, author, keywords and subject | the TIFF's stays when it has text; else the JPEG's. The first three are one statement in EXIF, XMP and IPTC: a TIFF that has a Copyright in one of them gets no other one in the rest |
+| The rating Explorer writes | the TIFF's stays when it is above 0; else the JPEG's |
 | `Software`, `ModifyDate` (and the like: `HostComputer`, `DocumentName`) | the TIFF's stays when it has one: they say which program wrote the file, and when |
 | Resolution, size, orientation, page name and position | never copied |
 | Colour: `WhitePoint`, `PrimaryChromaticities`, `YCbCrCoefficients`, `ReferenceBlackWhite`, `ColorSpace`, `Gamma` | never copied: they describe the JPEG. The ICC profile only with `--icc-policy` |
 | The JPEG's thumbnail and its own tags | never copied |
-| An empty text (nothing but spaces), or a number stored as 0/0 | never copied, whatever the tag |
+| An empty text (nothing but spaces; a lens named `----` or `-- mm f/--`; a serial number of zeros), or a number stored as 0/0 | never copied, whatever the tag |
 | A number that means "unknown" (focal length 0, f-number 0, lens 0 0 0 0, a rating of 0) | does not replace a value the TIFF has: a lens without contacts leaves a lens written by hand alone |
-| IPTC, XMP | see below. XMP from an edited JPEG is copied field by field: Lightroom settings and unknown fields can be renamed or lost, and lists stop at 1,000 items. A JPEG straight from a Fuji has none |
+| IPTC, XMP | captions, keywords, rating, place, credit and rights, only where the TIFF has none: [below](#iptc-and-xmp). A JPEG straight from a Fuji has neither; a Nikon's XMP says only "rating 0" and brings nothing |
 
 **What the line can say.** An ordinary Fuji pair ends in a plain `OK`. These make it a `WARN` (counted in `Done:`, exit code 0, or 1 with
-`--fail-on-warn`); a dry run prints the first four too:
+`--fail-on-warn`); a dry run prints all but the last line too:
 
 - `[date replaced: 2025:03:09 11:12:07 -> 2025:03:09 10:12:07]`: the TIFF had another date. **If you had corrected it in the TIFF, the correction
   is gone after the real run**: do a dry run first and look for this. When the TIFF's XMP or IPTC still holds the old date, it is named
   (`[XMP-photoshop:DateCreated is still ...]`) and not changed.
-- `[kept the TIFF's own Copyright]`: both have one, and they differ. It is said in every run, for the JPEG's may be the newer one. To take the
-  JPEG's, empty the TIFF's first (`exiftool -IFD0:Copyright= photo.tif`).
+- `[kept the TIFF's own Copyright]` (also `Rating`, `XMP-photoshop:City`, `IPTC:Headline`, ...): both have one, and they differ. It is said in every run,
+  for the JPEG's may be the newer one. To take the JPEG's, empty the TIFF's first (`exiftool -IFD0:Copyright= photo.tif`; for the Copyright also
+  `-XMP-dc:Rights= -IPTC:CopyrightNotice=`).
 - `[may be another photo: ...]`: the two name another camera, another serial number or another moment, or the TIFF was saved before the photo
   was taken. The EXIF is copied all the same: look at the pair.
 - `[twice in the JPEG, not copied: ...]`: the JPEG gives a tag twice, with two values.
-- `[not copied as it is in the JPEG: ...]`: read back after the write, these tags are missing or have another value (some
-  phones' private tags, a GPS position without its side). A tag nobody can carry is named in every run.
+- `[not read in the JPEG, not copied: ...]`: a second EXIF block that differs from the first (the first is copied), or a GPS directory that is not
+  where the file says.
+- `[not copied as it is in the JPEG: ...]`: these tags did not come, or with another value (some phones' private tags, a GPS position without its
+  side, an IPTC time without a zone: ExifTool would write this computer's zone into it). Named in every run.
+- `[XMP not copied, the TIFF's is not sound: ...]` (or `IPTC`, or `the source's`): the block is damaged or holds a property twice. Nothing is written into it.
 - `[added by exiftool: ...]` and `[maker note rewritten by exiftool]`.
 
 `WARN (nothing to copy: <JPEG> has no EXIF)`: nothing is written; with `--compress-zip` the TIFF is still compressed.
@@ -230,30 +242,31 @@ Since 3.4.1. Until then everything came, as printed, and the line said `OK`: see
 written)`: a tag given twice, or of the Exif 3 text type; nobody could check what was written into it. With `ERROR (exiftool EXIF)` the line gives
 ExifTool's own reason.
 
-`[no value in the JPEG, kept the TIFF's own: FocalLength, ...]` on an `OK` line is only a remark: the JPEG says "unknown" there.
+Two remarks do not make an `OK` line a `WARN`, and an equal second run leaves them out: `[no value in the JPEG, kept the TIFF's own: FocalLength, ...]`
+(the JPEG says "unknown" there), and `[XMP left out: crs, tiff]` (groups that are never copied).
 
-### The TIFF's own IPTC and XMP
+### IPTC and XMP
 
-The JPEG's IPTC is written in its own character set. Since round 28 a TIFF with an IPTC tag of its
-own has that IPTC copied onto itself first (`-tagsfromfile @ -IPTC:All`), so exiftool rewrites it
-in the JPEG's set: a Latin caption is not left labelled as UTF-8. **Since 3.4.0 that happens
-only when the JPEG (or RAF) brings IPTC** -- a character set alone counts. A camera's JPEG has
-none: the TIFF's IPTC tag and Photoshop block now stay byte for byte. Before 3.4.0 the self-copy
-ran with a camera's JPEG too, and exiftool cut the TIFF's own values longer than the IPTC limits
-(a keyword over 64 bytes, a city over 32; Japanese inside a character), wrote them into a rare
-Photoshop record, traded them between two IPTC records and overwrote a Photoshop block whose IPTC
-differed from the tag's ([known_issues.md](known_issues.md)). Such a TIFF with `--compress-zip` is
-now `ERROR (metadata not carried ...)`, the EXIF in and the TIFF not compressed, as compress
-refuses it. A TIFF without an IPTC tag (a Hyper Utility export) costs no extra exiftool call.
+Since 3.4.1. From a JPEG that went through Lightroom, Bridge or the like come, by name:
 
-With a JPEG that brings IPTC (one someone tagged after the shot: not the camera's), the self-copy
-still runs, and so do those three: a value of the TIFF's own over the limit is cut (exiftool says
-only a `[Minor] ... truncated` warning), a rare record gets the datasets, two IPTC blocks are
-merged. This is documented, not refused; the JPEG's lists (keywords) replace the TIFF's, by design.
+- from the XMP: title, caption, creator, keywords, rights and the rest of Dublin Core that is no mark of the file itself; rating and label; the place, headline, credit
+  and instructions fields of Photoshop; the IPTC Core and Extension fields; Lightroom's keyword tree; the usage-rights groups (`xmpRights`, `cc`, `plus`) and
+  the fields of digiKam, Windows, ACDSee and Media Pro;
+- from the IPTC: every field that is filled.
 
-A TIFF whose XMP lives only in its Photoshop block (no XMP tag, 700) gains, with `--compress-zip`,
-an XMP tag with the same XMP and the History entry -- a copy, nothing lost (compress does the
-same). With a JPEG that brings XMP, both hold the JPEG's XMP, by the same design.
+**Not copied, because they belong to the JPEG:** develop and crop settings (Lightroom might apply them to the TIFF), dates, history, camera data in the XMP, and any group
+that is not on the list. Before 3.4.1 all of it came, some of it under another name.
+
+**The TIFF's own always stays.** What it has filled in is not replaced, and the line names it where the two differ. Keyword lists are joined: the TIFF's keywords,
+then those of the JPEG it lacks. When nothing comes, the TIFF's XMP, IPTC and Photoshop block stay byte for byte. When something comes,
+every other field of the TIFF is read back and must be what it was; else nothing is written.
+
+One case ends in that `ERROR`: ExifTool writes the whole IPTC anew when a field of it comes, and cuts values that are longer than the IPTC limits
+(a keyword of more than 64 bytes, a city of more than 32). Before 3.4.1 the cut value stayed in the TIFF. Shorten the value, or move the JPEG's IPTC out of the way
+(`exiftool -IPTC:all= photo.jpg`).
+
+With `--compress-zip`, a TIFF whose XMP lives only in its Photoshop block (no XMP tag, 700) gains
+an XMP tag with the same XMP and the History entry -- a copy, nothing lost (compress does the same).
 
 ### Pairing
 
@@ -304,7 +317,7 @@ nothing in this backend. The tool's own folders (`Logs`, `OLD_TIFFs`, `ZIP`, `_E
 Each session folder is processed independently.
 
 A folder that cannot be opened, or whose name ends in a dot or a space, is handled as in `compress`
-([README_compress_tiff_zip.md](README_compress_tiff_zip.md#logging)).
+([README_compress_tiff_zip.md](README_compress_tiff_zip.md#logging)); with `--auto-find` only a folder it would have worked on is reported.
 
 ---
 

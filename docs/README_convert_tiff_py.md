@@ -150,9 +150,9 @@ For Fuji S3/S5 Pro users who export TIFFs via Hyper Utility (which strips EXIF m
 3. Run Fuji: Copy EXIF wizard
 4. TIFFs now have camera model, lens, date, GPS
 
-**The TIFFs are changed in place, without a backup** (also by option 4). On a network drive close other
-programs that show them first, or use the command line with `--output-dir`, which the wizard does not
-offer: [README_copy_exif.md](README_copy_exif.md#how-it-works), step 6.
+**Each TIFF is replaced by a checked copy with its EXIF, without a backup** (also by option 4). A TIFF that is open in another
+program, an image viewer too, is an error and stays as it was: close it and run again. The command line has `--output-dir`, which the
+wizard does not offer: [README_copy_exif.md](README_copy_exif.md#how-it-works), steps 5 to 7.
 
 ### Fuji: Compress (option 3)
 

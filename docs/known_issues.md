@@ -75,7 +75,8 @@ ICC profile never changed. In the TIFF:
    run first (`--dry-run`) and look for `date replaced` in its lines.
 3. What was replaced does not come back that way. The commands below find it and say what can be done.
 
-The commands only list files, but for those that say so. Go into the folder first (`cd`). In PowerShell:
+The commands only list files, but for those that say so. Go into the folder first (`cd`). In PowerShell a folder with `[ ]` in its name needs
+`Set-Location -LiteralPath '...'`: `cd` says that it does not exist, and the command then runs in the folder you were in. In PowerShell:
 
 **Rounded numbers.** A Fuji camera stores these three values in hundredths; a rounded one is no longer a hundredth. Made for the S3 Pro and S5
 Pro: files of other cameras can be listed although nothing is wrong with them. Running 3.4.1 again mends them.
@@ -132,10 +133,35 @@ exiftool -r -m -ext tif -ext tiff -if "($XMP-dc:Rights or $IPTC:CopyrightNotice)
 
 (Tested as printed in a Japanese folder, typed in `cmd`, in a `.cmd` file, in PowerShell 7 and in Windows PowerShell 5.1, on 25 real TIFFs: 8 that
 3.4.0 wrote, 7 of them after 3.4.1 ran again, 7 that only 3.4.1 wrote, and 3 copy-exif never saw. Rounded numbers: the 8 and no other.
-Colour tags: the 8 and the 7 run again. 72 dpi: the 4 of the S3 Pro among those. Copyright: the one that had it in its XMP.)
+Colour tags: the 8 and the 7 run again. 72 dpi: the 4 of the S3 Pro among those. Copyright: the one that had it in its XMP; and, on made files in the same
+four places, the 3 of 6 that still had it in their XMP, their IPTC or both.)
 
 A TIFF `compress` wrote can hold primaries and a white point it never had, for another reason: see
 [sRGB primaries](#srgb-primaries-white-point-and-colorspace-uncalibrated-in-a-file-with-another-profile----before-340-dev2) below.
+
+### copy-exif on a network share could leave only `<photo>_exiftool_tmp` -- before 3.4.1
+
+**What:** ExifTool wrote the EXIF into the TIFF in place. On a network share, with the photo open in another program that allows deleting it (many viewers and
+indexers do), its last step failed after the old file was gone: the photo's name was empty, and the whole new file was left as `<photo>_exiftool_tmp`. The line said
+`ERROR (exiftool EXIF)`. On a local disk it does not happen. Repeated here on this computer's own share; no real case is known.
+
+**What to do:** look for such files (`dir /s /b *_exiftool_tmp`, or `*.leftover`: a later run renames them and never deletes them). When no TIFF of that name is beside one, rename it
+back. Since 3.4.1 ExifTool never writes to the photo: the photo stays until the checked file takes its place in one step.
+
+### copy-exif took the develop settings of an edited JPEG along, and its keywords replaced the TIFF's -- before 3.4.1
+
+**What:** from a JPEG with XMP (one that went through Lightroom or the like; a camera's has none, or only "rating 0") every property was copied: crop and develop settings, which Lightroom
+may then apply to the TIFF, some under another name; the JPEG's keywords, rating and captions replaced the TIFF's own, also a Nikon's "rating 0" the TIFF's stars. The line said `OK`. From a JPEG
+with IPTC the TIFF's own values longer than the IPTC limits were cut.
+
+**Which files**, in PowerShell, from inside the folder (TIFFs that hold crop or develop settings; one exported by Lightroom or Camera Raw holds its own, so look before you change anything):
+
+```
+exiftool -r -m -ext tif -ext tiff -if '$XMP-crs:HasSettings or $XMP-crs:HasCrop' -p '$Directory/$FileName' .
+```
+
+**What to do:** what was replaced does not come back; take it from a backup or type it again. `exiftool -XMP-crs:all= photo.tif` takes the settings out. Since 3.4.1 only captions, keywords, rating,
+place and rights come, and only where the TIFF has none.
 
 ### Four rare ways to lose a photo or an edit -- before 3.4.1
 
@@ -147,9 +173,9 @@ None is known to have happened to a real photo. Every version before 3.4.1 did t
 - **An edit saved during a run that kept the size and the date of the photo** (`exiftool -P` often does) was replaced by the compressed copy of
   the photo as it was before (mode 8, `copy-exif --compress-zip`), or moved to `OLD_TIFFs\` (modes 0 and 9). Now the edit stays and the line is an ERROR. Still not seen: a
   program that writes into the file itself and puts the date back. Do not edit photos in a folder while a run works on it.
-- **A folder whose name ends in a dot or a space, beside one without it** (`roll.` and `roll`; they come from macOS or a network share): mode 2
+- **A folder whose name ends in a dot, beside one without it** (`roll.` and `roll`; they come from macOS or a network share): mode 2
   wrote the photo of `roll` a second time, under the name of the other folder's photo. The originals stayed. Look for `_v2` files that show the same
-  photo twice. Now such a folder is an ERROR and is not read.
+  photo twice. Now such a folder is an ERROR and is not read. (One that ends in a space was only mistaken when it was the input folder itself.)
 - **`tools/move_old_backups.py` replaced a photo on the backup drive** whose name it wanted, when Windows did not let it look at that photo. Now FAILED, both files as they were.
 
 **The History entry can be missing**, before 3.4.1, in a TIFF whose XMP holds one property twice or only zero bytes: ExifTool left the entry out
@@ -169,7 +195,7 @@ from the tag's was overwritten with the tag's. The EXIF was right.
 **Which versions:** every version before 3.4.0, on TIFFs with an IPTC tag of their own (a Capture One or Lightroom
 export, a scan tagged later; not a Hyper Utility export, which has none). Since 3.4.0 the self-copy runs only
 when the JPEG brings IPTC: with a camera's JPEG the TIFF's IPTC stays byte for byte. With a JPEG that brings IPTC it
-still does what it did (documented in [README_copy_exif.md](README_copy_exif.md)). No such file is known among real
+still did what it did until 3.4.1, which writes nothing when a value would be cut. No such file is known among real
 photos: copy-exif's targets carry no IPTC tag.
 
 **Which files**, in `cmd` (the TIFFs whose IPTC tag exiftool rewrote; from inside the folder, as above):
