@@ -723,7 +723,8 @@ def resolve_input_dirs(entries, allow_files=False):
                 seen.add(entry.lower())
                 missing.append(OddFolder(entry))
             continue
-        entry = full_path(entry.strip())
+        # a space before the last separator goes too: up to Python 3.10 abspath leaves it there
+        entry = full_path(re.sub(r"\s+[\\/]+$", "", entry.strip()))
         if entry.lower() in seen:
             continue
         seen.add(entry.lower())
