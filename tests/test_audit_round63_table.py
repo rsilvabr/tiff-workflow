@@ -738,9 +738,9 @@ def test_stale_dates_that_cannot_be_read_are_said(monkeypatch):
         raise tw.ToolError("fake", "boom", 1)
     monkeypatch.setattr(tw, "exiftool", fails)
     with_xmp = tr.ExifDirectories("<", {("IFD0", 700): tr.ExifEntry(1, 9, None, "not loaded")}, frozenset())
-    assert cx._stale_dates("a.tif", "a.jpg", with_xmp, {"CreateDate": SHOT}) == [
+    assert cx._stale_dates("a.tif", with_xmp, {"CreateDate": SHOT}) == [
         "the TIFF's XMP and IPTC dates could not be read"]
-    assert cx._stale_dates("a.tif", "a.jpg", tr.NO_EXIF, {"CreateDate": SHOT}) == []
+    assert cx._stale_dates("a.tif", tr.NO_EXIF, {"CreateDate": SHOT}) == []
 
 
 @pytest.mark.skipif(not os.environ.get("TW_FUJI_FIXTURES"), reason="TW_FUJI_FIXTURES is not set")
@@ -767,7 +767,7 @@ def test_a_change_of_the_tiffs_own_tags_is_an_error(tmp_path, monkeypatch, capsy
     def meddling(args, *a, **k):
         out = real(args, *a, **k)
         if "-EXIF:All#" in args:
-            real(["-q", "-overwrite_original", "-ExifIFD:LensModel=other", args[-1]])
+            real(["-q", "-overwrite_original", "-ExifIFD:LensModel=other", args[args.index("-o") + 1]])
         return out
     monkeypatch.setattr(tw, "exiftool", meddling)
     monkeypatch.chdir(tmp_path)
@@ -775,7 +775,9 @@ def test_a_change_of_the_tiffs_own_tags_is_an_error(tmp_path, monkeypatch, capsy
     args = ["--output-dir", str(out_dir)] if to_folder else []
     assert cx.main(["--input-dir", str(p.dir), "--no-safe-mode", *args]) == 1
     out = capsys.readouterr().out
-    assert "ERROR (exiftool changed tags of the TIFF's own: LensModel) | _DSF1.tif" in out, out
-    assert ("written in place" in out) is not to_folder
+    assert ("ERROR (exiftool changed what is the TIFF's own: LensModel - the photo is as it was) | _DSF1.tif"
+            in out), out
+    assert p.tiff.read_bytes() == p.bytes_before, "until 3.4.1-dev1 it was in the photo by then"
+    assert sorted(x.name for x in p.dir.iterdir()) == ["_DSF1.jpg", "_DSF1.tif"]
     if to_folder:
-        assert p.tiff.read_bytes() == p.bytes_before and list(out_dir.iterdir()) == []
+        assert list(out_dir.iterdir()) == []

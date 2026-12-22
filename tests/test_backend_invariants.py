@@ -60,6 +60,15 @@ def tool_fails(*args, **kwargs):
     raise tw.ToolError("fake tool failure", "boom", 1)
 
 
+def write_side_file(args):
+    """What exiftool does with `-o <side>`: the last argument, the photo, as a new file (round 63b: the EXIF is
+    written beside the photo). Here with the photo's own bytes."""
+    args = [str(a) for a in args]
+    if "-o" in args:
+        with open(args[-1], "rb") as src, open(args[args.index("-o") + 1].replace("%%c", "%"), "xb") as dst:
+            dst.write(src.read())
+
+
 class FakeTools:
     """Replaces every tool call of tiff_workflow.common and records the order of the steps.
     Defaults describe a healthy single-page uncompressed RGB TIFF; a test overrides what it
@@ -129,6 +138,12 @@ class FakeTools:
         self.source_exif = {("ExifIFD", 34855): tw.tiffraw.ExifEntry(3, 1, b"\x64\x00")}
         self.photo_exif = {}
         m.setattr(tw.tiffraw, "exif_directories", self._directories)
+        # no XMP, IPTC or profile in the JPEG, and what copy-exif's gate finds in the file exiftool wrote
+        # beside the photo (audit round 63b): nothing
+        m.setattr(tw.tiffraw, "jpeg_blocks", lambda p: (False, False, b""))
+        self.exif_diff = tw.CopyDiff([], [], [], False)
+        self.exif_writes = True         # False: exit 0 and no file
+        m.setattr(tw, "exif_copy_diff", self._exif_diff)
         m.setattr(tw, "zip_integrity", self._integrity)
         m.setattr(tw, "pixel_identical", self._pixels)
         m.setattr(tw, "thumb_output_matches_source", self._thumb_match)
@@ -223,8 +238,15 @@ class FakeTools:
 
     def _exiftool(self, args):
         self.events.append("exif")
-        self.exif_calls.append([str(a) for a in args])
+        args = [str(a) for a in args]
+        self.exif_calls.append(args)
+        if self.exif_result[0] == 0 and self.exif_writes:
+            write_side_file(args)
         return self.exif_result
+
+    def _exif_diff(self, tiff, side, plan, source, before, blocks=()):
+        self.events.append("exifdiff")
+        return self.exif_diff
 
     def _metadata_diff(self, src, dst, lost_ok=(), thumb_page=False):
         self.events.append("metadiff")
@@ -2126,22 +2148,22 @@ def pair(tiff, jpeg, **extra):
 
 class TestCopyExif:
     def test_the_jpeg_copy_excludes_the_geometry_and_never_passes_unsafe(self, tools, photo):
-        """Round 16: -unsafe stamped the JPEG's size and orientation onto a cropped TIFF.
-        Round 28: the TIFF's own IPTC is rewritten first, the charset copied by name -- when the
-        JPEG brings IPTC (round 62: the double answers its read with a charset; this TIFF cannot be
-        read, so it may hold an IPTC tag)."""
+        """Round 16: -unsafe stamped the JPEG's size and orientation onto a cropped TIFF. Round 63b: the photo is
+        the file exiftool reads, the one it writes is a temp sibling; a camera's JPEG has no XMP and no IPTC, and
+        nothing is asked or written for them."""
         jpg = photo.with_suffix(".jpg")
-        tools.exif_result = (0, "\x1b%G")
         r = cx.process_pair(exif_run(), pair(photo, jpg), str(photo.parent), str(photo.parent), 1.0)
         assert r.line == f"OK | {photo.name} <= {jpg.name}"
-        assert tools.exif_calls[0] == ["-s", "-s", "-s", "-IPTC:All", str(jpg)]
-        call = tools.exif_calls[1]
-        assert "-unsafe" not in call
-        for tag in ("--ImageWidth", "--ImageHeight", "--Orientation", "--ThumbnailImage"):
+        [call] = tools.exif_calls
+        assert "-unsafe" not in call and "-overwrite_original" not in call
+        for tag in ("--EXIF:ImageWidth", "--EXIF:ImageHeight", "--EXIF:Orientation", "--ThumbnailImage"):
             assert tag in call
-        assert call[call.index("-tagsfromfile"):call.index("-tagsfromfile") + 3] == ["-tagsfromfile", "@", "-IPTC:All"]
-        assert "-IPTC:CodedCharacterSet<IPTC:CodedCharacterSet" in call
-        assert call.count("-q") == 1 and "-P" in call
+        assert not [a for a in call if "XMP" in a or "IPTC" in a]
+        assert call.count("-q") == 1 and call[-1] == str(photo)
+        side = Path(call[call.index("-o") + 1].replace("%%c", "%"))
+        assert side.parent == photo.parent and tw.LEFTOVER_NAME_RE.search(side.name) and side.name.startswith(photo.name)
+        assert tools.events == ["exif", "exifdiff", "replace"], "checked, then landed with the one rename"
+        assert sorted(os.listdir(photo.parent)) == [photo.name]
 
     def test_a_raf_never_gives_its_focal_plane_resolution_or_icc(self, tools, photo):
         raf = photo.with_suffix(".RAF")
@@ -2152,33 +2174,36 @@ class TestCopyExif:
         assert "--FocalPlaneXResolution" in call and "-ICC_Profile" not in call
 
     def test_the_tag_list_of_the_jpeg_copy(self):
-        """The same rules, on the list itself: the TIFF's own IPTC first, then the camera's
-        tags, the charset by name after -IPTC:All, the geometry and the embedded images
-        excluded by name, the file last."""
-        args = cx._jpeg_copy_args("JPEG", "C:\\t\\tw_0123.mie", "-ICC_Profile", "E:\\伊豆沼 [x]\\a 50%.tif")
-        times = [f"--IPTC:{t}" for t in tw.IPTC_TIME_TAGS]
-        assert args[:3] == ["-tagsfromfile", "@", "-IPTC:All"]
-        assert args[3:8] == times, "the self-copy leaves the IPTC times alone (audit round 32)"
-        assert args[8:10] == ["-tagsfromfile", "C:\\t\\tw_0123.mie"]
-        # the EXIF by value and by the one table (audit round 63), then XMP and IPTC as before
+        """The same rules, on the list itself: the camera's tags by value and by the one table, the embedded images
+        excluded by name, the profile, then what the XMP and IPTC bring (tw.block_copy_args), the file last."""
+        blocks = ["-tagsfromfile", "x", "-XMP-dc:Title#"]
+        args = cx._jpeg_copy_args("JPEG", "C:\\t\\tw_0123.mie", "-ICC_Profile", "E:\\伊豆沼 [x]\\a 50%.tif", blocks=blocks)
         table = tw.exif_copy_args("JPEG")
         assert table[:2] == ["-EXIF:All#", "--IFD1:all"] and {a[:7] for a in table[2:]} == {"--EXIF:"}
-        assert args[10:10 + len(table)] == table
-        args = args[:10] + args[10 + len(table):]
-        assert args[10:12] == ["-XMP:All", "-IPTC:All"]
-        assert args[12] == "-IPTC:CodedCharacterSet<IPTC:CodedCharacterSet"
-        assert args[-2:] == ["-ICC_Profile", "E:\\伊豆沼 [x]\\a 50%.tif"]
+        images = ["--ThumbnailImage", "--PreviewImage", "--JpgFromRaw"]
+        assert args == ["-tagsfromfile", "C:\\t\\tw_0123.mie", *table, *images, "-tagsfromfile", "C:\\t\\tw_0123.mie",
+                        "-ICC_Profile", *blocks, "E:\\伊豆沼 [x]\\a 50%.tif"]
         assert "-unsafe" not in args and not [a for a in args if a.startswith("--FocalPlane")]
-        geometry = {"--ImageWidth", "--ImageHeight", "--ImageLength", "--ExifImageWidth",
-                    "--ExifImageHeight", "--PixelXDimension", "--PixelYDimension", "--Orientation",
-                    "--ThumbnailImage", "--PreviewImage", "--JpgFromRaw"}
-        assert {a for a in args if a.startswith("--")} == geometry | set(times)
         raf = cx._jpeg_copy_args("RAF", "x.RAF", "", "a.tif")
         assert {a for a in tw.exif_copy_args("RAF")} - set(table) == {
             "--EXIF:FocalPlaneXResolution", "--EXIF:FocalPlaneYResolution", "--EXIF:FocalPlaneResolutionUnit"}
         assert raf[-4:] == ["--FocalPlaneXResolution", "--FocalPlaneYResolution",
                             "--FocalPlaneResolutionUnit", "a.tif"]
-        assert "-ICC_Profile" not in raf and geometry < {a for a in raf if a.startswith("--")}
+        assert "-ICC_Profile" not in raf
+
+    def test_the_arguments_for_xmp_and_iptc(self):
+        """Rounds 28, 32, 48, 62: the TIFF's own IPTC first (only where it has one and some comes), without its times;
+        the charset by name. Round 63b: names, never `:All` of the source; keywords are queued with the TIFF's own."""
+        times = [f"--IPTC:{t}" for t in tw.IPTC_TIME_TAGS]
+        charset = "-IPTC:CodedCharacterSet<IPTC:CodedCharacterSet"
+        assert tw.block_copy_args(tw.BlockCopy(), "j", True) == []
+        assert tw.block_copy_args(tw.BlockCopy(copy=("XMP-dc:Title",)), "j", True) == ["-tagsfromfile", "j", "-XMP-dc:Title#"]
+        assert tw.block_copy_args(tw.BlockCopy(copy=("IPTC:City",)), "j", False) == [
+            "-tagsfromfile", "j", "-IPTC:City#", charset]
+        plan = tw.BlockCopy(copy=("IPTC:City",), merge=("XMP-dc:Subject", "IPTC:Keywords"))
+        assert tw.block_copy_args(plan, "j", True) == [
+            "-tagsfromfile", "@", "-XMP-dc:Subject#", "-IPTC:All#", *times, "-tagsfromfile", "j", "-IPTC:City#",
+            "-+XMP-dc:Subject#", "-+IPTC:Keywords#", charset, "-api", "NoDups=1"]
 
     def test_an_unreadable_tiff_is_never_overwritten(self, tools, photo):
         """-SkipIfTiffHasExif: the probe's exit code decides, fail closed."""
@@ -2196,6 +2221,7 @@ class TestCopyExif:
             tools.exif_calls.append([str(a) for a in args])
             if "-ICC_Profile:all" in args:
                 raise tw.ToolError("exiftool could not be started", "", -1)
+            write_side_file(args)
             return ""
         monkeypatch.setattr(tw, "exiftool", exiftool)
         r = cx.process_pair(exif_run("--icc-policy", "preserve_tiff"), pair(photo, photo.with_suffix(".jpg")),
@@ -2250,6 +2276,7 @@ class TestCopyExif:
             calls.append(list(args))
             if "-all:all#" in args:
                 return 0, "Warning: Error opening file"
+            write_side_file(args)
             return 0, ""
         monkeypatch.setattr(tw, "exiftool", fake_exiftool(exiftool))
         r = cx.process_pair(exif_run("--compress-zip"), pair(photo, photo.with_suffix(".jpg")),
@@ -2347,7 +2374,7 @@ class TestCopyExif:
                                 lambda s, d: tool_fails() if answers.pop(0) == "fail" else None)
         elif failing == "restore":
             monkeypatch.setattr(tw, "exiftool", fake_exiftool(lambda args: (
-                (0, "Warning: Error opening file") if "-all:all#" in args else (0, ""))))
+                (0, "Warning: Error opening file") if "-all:all#" in args else (write_side_file(args) or 0, ""))))
         else:
             setattr(tools, failing, False)
         out, r = self._to_outputdir(photo, tmp_path, "--compress-zip")
@@ -2413,7 +2440,9 @@ class TestCopyExif:
         assert os.listdir(out) == [photo.name]
         # Audit round 35 (F1-3-05): the EXIF goes into a temp sibling of the destination, which
         # takes the final name only when complete -- never the original, never the final name.
-        target = Path(next(c for c in tools.exif_calls if "-EXIF:All#" in c)[-1])    # the write (round 62)
+        call = next(c for c in tools.exif_calls if "-EXIF:All#" in c)
+        assert call[-1] == str(photo), "written from the photo itself, no copy first (round 63b)"
+        target = Path(call[call.index("-o") + 1].replace("%%c", "%"))
         assert target.parent == out and tw.LEFTOVER_NAME_RE.search(target.name), target
         assert target.name.startswith(photo.name + "."), target
 
@@ -2424,10 +2453,40 @@ class TestCopyExif:
             Path(dst).write_bytes(b"PART")
             raise OSError("disk full")
         monkeypatch.setattr(cx.shutil, "copy2", broken_copy)
-        r = cx.process_pair(exif_run("--output-dir", str(out)), pair(photo, photo.with_suffix(".jpg")),
-                            str(out), str(out), 1.0)
+        # a JPEG without EXIF: the TIFF itself is copied there, for the ZIP step (round 63b: only then)
+        tools.source_exif = {}
+        r = cx.process_pair(exif_run("--output-dir", str(out), "--compress-zip"),
+                            pair(photo, photo.with_suffix(".jpg")), str(out), str(out), 1.0)
         assert r.line.startswith("ERROR (copy to OutputDir failed)")
-        assert not (out / photo.name).exists()
+        assert os.listdir(out) == []
+
+    @pytest.mark.parametrize("to_folder", [False, True])
+    @pytest.mark.parametrize("state,said", [
+        ("no file", "ERROR (exiftool EXIF) | {} | exiftool reported success and wrote no file"),
+        ("changed", "ERROR (exiftool changed what is the TIFF's own: Software, XMP - the photo is as it was) | {}"),
+        ("unreadable", "ERROR (the written file cannot be checked - the photo is as it was) | {} | cut")])
+    def test_a_side_file_that_does_not_pass_never_lands(self, tools, photo, tmp_path, monkeypatch, to_folder, state, said):
+        """Round 63b, L13 and the gate: `exit 0` is no proof, and nothing is left behind."""
+        if state == "no file":
+            tools.exif_writes = False
+        elif state == "changed":
+            tools.exif_diff = tw.CopyDiff([], ["Software", "XMP"], [], False)
+        else:
+            def cut(*a, **k):
+                raise tw.tiffraw.TiffRawError("cut")
+            monkeypatch.setattr(tw, "exif_copy_diff", cut)
+        date = os.stat(photo).st_mtime_ns
+        for argv in ([], ["--compress-zip"]):
+            if to_folder:
+                out, r = self._to_outputdir(photo, tmp_path, *argv)
+                assert os.listdir(out) == []
+            else:
+                r = cx.process_pair(exif_run(*argv), pair(photo, photo.with_suffix(".jpg")),
+                                    str(photo.parent), str(photo.parent), 1.0)
+            assert r.line == said.format(photo.name) and r.staged is None
+            assert "replace" not in tools.events and tools.magick_calls == []
+            assert photo.read_bytes() == b"ORIGINAL" and os.stat(photo).st_mtime_ns == date
+            assert sorted(os.listdir(photo.parent)) == [photo.name]
 
     def test_heuristic_match_is_a_warning(self, tools, photo):
         r = cx.process_pair(exif_run(), pair(photo, photo.parent / "photo.jpg", used_base="photo",

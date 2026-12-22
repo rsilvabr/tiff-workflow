@@ -388,6 +388,10 @@ def _read_exif(p, icc_policy):
     if not plan.brings and not _brings_blocks(p.jpeg, icc_policy != "never" and p.source != "RAF"):
         nothing = "nothing to copy: {} has no EXIF{}".format(
             os.path.basename(p.jpeg), " of a camera" if source.entries else "")
+    if not nothing:
+        why = tw.unfollowed_pointer(p.tiff)
+        if why:
+            return None, f"ERROR ({why}: not checked, so nothing is written) | {p.tif_name}"
     stale = [] if nothing else _stale_dates(p.tiff, p.jpeg, before, plan.dates)
     if stale:
         plan = plan._replace(warns=(*plan.warns, *stale))
@@ -549,14 +553,15 @@ def process_pair(run, p, write_dir, final_dir, load_factor):
         return _copy_pair(run, p, write_dir, final_dir, load_factor, own)
     except BaseException:
         for path in own:
-            tw.remove_temp_file(path)       # with its _exiftool_tmp (E-5)
+            tw.remove_temp_file(tw.any_path(path))      # with its _exiftool_tmp (E-5)
         raise
 
 
-def _dry_refusal(run, p, final_dir):
+def _dry_refusal(run, p, final_dir, writes):
     """The ERROR line of a dry run for what the real run would find only when it writes or lands
     (audit round 52, round 51's n5), or None: an output or staging folder that cannot be made;
-    with --overwrite, a folder at the destination or a file another program holds open."""
+    with --overwrite, a folder at the destination or a file another program holds open; in place, the
+    photo another program has open (`writes`: the EXIF is written; audit round 63)."""
     opt = run.opt
     folders = [opt["output_dir"]]
     if opt["compress_zip"]:
@@ -571,22 +576,27 @@ def _dry_refusal(run, p, final_dir):
         problem = tw.replace_problem(dest)
         if problem:
             return f"ERROR ({tw.CANNOT_REPLACE}: {problem}) | {p.tif_name} | {dest}"
+    if writes and tw.is_held(p.tiff):
+        return f"ERROR ({NOT_REPLACED}) | {p.tif_name} | it is open in another program"
     return None
 
 
-def _write_exif(p, exif, target, icc_tag, own, warns, missing):
-    """The one exiftool command that writes the EXIF (and XMP, IPTC) of the pair onto `target`, and its
-    result read back with tiffraw (audit round 63): None, or the ERROR line. The names of what did not arrive as
-    it is in the source go into `missing`, the rest there is to say into `warns`. `own`: see process_pair."""
+def _write_exif(p, exif, side, seen, icc_tag, own, warns, missing):
+    """The one exiftool command that writes the photo with the EXIF (and XMP, IPTC) of the pair to `side`, a file
+    that was not there -- never onto the photo: in place exiftool can lose it (on a share, with a viewer holding
+    it, only its `_exiftool_tmp` was left) -- and the proof that it did that and nothing else (tw.exif_copy_diff,
+    audit round 63). None, or the ERROR line; `side` is the caller's to remove. It gets the photo's date. The
+    names of what did not arrive as it is in the source go into `missing`, the rest there is to say into `warns`.
+    `seen`: the photo before its first read (tw.file_identity); `own`: see process_pair."""
     name = p.tif_name
     # exiftool expands printf codes in the -tagsfromfile ARGUMENT: a JPEG named `50%off.jpg`
     # is read as `50ff.jpg`, exiftool warns and STILL EXITS 0. Park the tags in a container
     # with a safe name first; a name without '%' is passed through untouched.
     try:
         if exif.source.first:
-            jpeg_meta = tw.exif_container(exif.source.first, target, p.jpeg)
+            jpeg_meta = tw.exif_container(exif.source.first, side, p.jpeg)
         else:
-            jpeg_meta = tw.backup_tiff_metadata(p.jpeg, target)
+            jpeg_meta = tw.backup_tiff_metadata(p.jpeg, side)
     except tw.ToolError as e:
         why = _exiftool_sentence(e.output, [p.jpeg])
         return f"ERROR (metadata container failed - EXIF copy refused) | {name}{f' | {why}' if why else ''}"
@@ -597,13 +607,14 @@ def _write_exif(p, exif, target, icc_tag, own, warns, missing):
     # The TIFF's own IPTC is copied onto itself only when the JPEG brings IPTC (audit round 62): with
     # a camera's JPEG the self-copy cut long values, wrote into rare Photoshop records and merged two
     # IPTC blocks. The `and` stops first for a TIFF without an IPTC tag: no extra exiftool call.
-    self_copy = _tiff_has_iptc_tag(target) is not False and _brings_iptc(p.jpeg)
-    tags = _jpeg_copy_args(p.source, jpeg_tag_source, icc_tag, target, self_copy=self_copy, plan=exif.plan)
+    self_copy = _tiff_has_iptc_tag(p.tiff) is not False and _brings_iptc(p.jpeg)
+    tags = _jpeg_copy_args(p.source, jpeg_tag_source, icc_tag, p.tiff, self_copy=self_copy, plan=exif.plan)
 
     # ONE -q, not two: the second suppresses WARNINGS, and a warning is the only signal
     # exiftool gives when the tagsfromfile source could not be opened -- it still exits 0.
+    # exiftool expands a '%' in the name after -o as well; there `%%c` is one.
     try:
-        out = tw.exiftool(["-q", "-overwrite_original", "-P"] + tags, merge_stderr=True)
+        out = tw.exiftool(["-q", "-o", side.replace("%", "%%c")] + tags, merge_stderr=True)
         copied = True
     except tw.ToolError as e:
         out, copied = e.output or "", False
@@ -612,26 +623,49 @@ def _write_exif(p, exif, target, icc_tag, own, warns, missing):
     # nothing writable reports differently and stays non-fatal.
     # The phrase is looked for in what exiftool SAID, without the command's paths: a folder
     # named "Error opening file [x]" made every TIFF an ERROR (audit round 36, F2-2-07).
-    paths = [p.jpeg, jpeg_tag_source, target]
+    paths = [p.jpeg, jpeg_tag_source, side, p.tiff]
     if not copied or re.search("Error opening file", tw.without_paths(out, paths), re.I):
-        # asked before a copy in --output-dir goes: then it would be "not there"
-        why = tw.write_problem(target) or _exiftool_sentence(out, paths)
+        why = tw.open_problem(p.tiff) or _exiftool_sentence(out, paths)
         return f"ERROR (exiftool EXIF) | {name}{f' | {why}' if why else ''}"
+    if tw.presence(tw.any_path(side)) != "file":
+        return f"ERROR (exiftool EXIF) | {name} | exiftool reported success and wrote no file"
 
+    profile = tw.tiffraw.jpeg_blocks(p.jpeg)[2] if icc_tag else b""
+    blocks = [700, 33723, 34377] + ([34675] if profile else [])
     try:
-        after = tw.tiffraw.exif_directories(target)
+        diff = tw.exif_copy_diff(p.tiff, side, exif.plan, exif.source, exif.before, blocks)
+        icc = tw.tiffraw.read_structure(tw.any_path(side)).pages[0].tags.get(34675) if profile else None
     except tw.tiffraw.TiffRawError as e:
-        return (f"ERROR (the EXIF cannot be read back) | {name} | "
-                f"{tw.open_problem(target) or tw.one_line(tw.without_paths(e, [target]))}")
-    gone, changed, added, note_rewritten = tw.exif_copy_result(exif.plan, exif.source, exif.before, after)
-    if changed:
-        where = " | it was written in place: compare it with your backup" if tw.same_path(target, p.tiff) else ""
-        return f"ERROR (exiftool changed tags of the TIFF's own: {', '.join(changed)}) | {name}{where}"
-    missing += [name for name in gone if name not in missing]
-    if added:
-        warns.append(f"added by exiftool: {', '.join(added)}")
-    if note_rewritten:
+        return (_not_the_same(p, seen)
+                or f"ERROR (the written file cannot be checked - the photo is as it was) | {name} | "
+                   f"{tw.open_problem(p.tiff) or tw.one_line(tw.without_paths(e, [side, tw.any_path(side), p.tiff]))}")
+    if diff.changed:
+        return (_not_the_same(p, seen)
+                or f"ERROR (exiftool changed what is the TIFF's own: {', '.join(diff.changed)} - the photo is as it was)"
+                   f" | {name}")
+    missing += [tag for tag in diff.missing if tag not in missing]
+    if profile and (icc is None or icc.value != profile):
+        missing.append("ICC profile")
+    if diff.added:
+        warns.append(f"added by exiftool: {', '.join(diff.added)}")
+    if diff.note_rewritten:
         warns.append("maker note rewritten by exiftool")
+    try:
+        os.utime(tw.any_path(side), ns=(os.stat(tw.any_path(side)).st_atime_ns, seen[1]))
+    except OSError as e:
+        return f"ERROR (the photo's date could not be set - the photo is as it was) | {name} | {tw.one_line(e)}"
+    return None
+
+
+NOT_REPLACED = "the photo could not be replaced - it is as it was"
+CHANGED_MEANWHILE = "the TIFF changed while its EXIF was being written - left as it is"
+
+
+def _not_the_same(p, seen):
+    """The ERROR line when the photo is no longer the file it was before its first read, or None: what the gate
+    then finds is another program's work, not exiftool's."""
+    if seen and tw.source_state(p.tiff, *seen) == "changed":
+        return f"ERROR ({CHANGED_MEANWHILE}) | {p.tif_name}"
     return None
 
 
@@ -641,6 +675,8 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
     opt = run.opt
     name = p.tif_name
     tiff = p.tiff
+    # the photo before its first read: it is replaced only while it is this file (audit round 63)
+    seen = tw.file_identity(tiff)
 
     if not p.jpeg:
         return PairResult(f"MISS | {name} | no matching JPEG or RAF (base: {p.tif_base})")
@@ -686,12 +722,21 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
         return PairResult(failed)
     warns, notes, missing = list(exif.plan.warns), list(exif.plan.notes), list(exif.plan.cannot)
 
+    if seen is None:        # not there, or not readable, when this began
+        return PairResult(f"ERROR (cannot read the TIFF) | {name}{tw.because(tiff)}")
+    # another folder than the photo's, by its text: the photo is only read
+    src_dir = tw.full_path(os.path.dirname(tiff)).rstrip("\\/")
+    to_folder = bool(final_dir) and final_dir.lower() != src_dir.lower()
+    # The rename that replaces the photo would take a read-only one too; nobody asked copy-exif to
+    if not exif.nothing and not to_folder and tw.is_read_only(tiff):
+        return PairResult(f"ERROR (exiftool EXIF) | {name} | it is read-only")
+
     def said():
         lost = [f"not copied as it is in the {p.source}: {', '.join(missing)}"] if missing else []
         return "".join(f" [{t}]" for t in warns + lost + notes)
 
     if opt["dry_run"]:
-        refusal = _dry_refusal(run, p, final_dir)
+        refusal = _dry_refusal(run, p, final_dir, not exif.nothing and not to_folder)
         if refusal:
             return PairResult(refusal)
         if exif.nothing:
@@ -727,12 +772,11 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
     # A RAF does not describe the colour space of the exported TIFF.
     icc_tag = "-ICC_Profile" if (copy_icc and p.source != "RAF") else ""
 
-    # With --output-dir (another folder than the source's) the TIFF is copied there first:
-    # the original is never written to. The copy and its EXIF are made under a temp sibling
-    # of the destination, renamed onto it only when complete (land_copy): a run killed between
+    # With --output-dir (another folder than the source's) the photo with its EXIF is written there, under a
+    # temp sibling of the destination, renamed onto it only when complete (land_copy): a run killed between
     # the copy and the EXIF write left a TIFF without EXIF under the final name, and every
-    # later run skipped it as "exists in OutputDir" (audit round 35, F1-3-05). A partial copy
-    # never has the final name either.
+    # later run skipped it as "exists in OutputDir" (audit round 35, F1-3-05). In place it is a temp sibling
+    # of the photo.
     tiff_target = tiff
     tiff_copied = False
     dest_tiff = None
@@ -742,8 +786,7 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
     # lands with the rename that never replaces (tw.move_file_to_empty).
     dst_seen = False
     dst_seen_as = None      # what was seen there: (size, write time) (audit round 50, 42's m1)
-    src_dir = tw.full_path(os.path.dirname(tiff)).rstrip("\\/")
-    if final_dir and final_dir.lower() != src_dir.lower():
+    if to_folder:
         dest_tiff = tw.join_path(final_dir, p.dest_name)
         # A destination that cannot be read is not "nothing there" (audit round 43, A-2; compress
         # since round 38): os.path.exists said False and the file there was replaced.
@@ -771,18 +814,27 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
         if failed:
             return PairResult(f"ERROR ({tw.CANNOT_CREATE_FOLDER}) | {name} | {failed}")
         copy_tmp = tw.new_temp_sibling_path(dest_tiff, run.run_id)
-        try:
-            own.append(copy_tmp)
-            shutil.copy2(tiff, copy_tmp)
-            tiff_target = copy_tmp
-            tiff_copied = True
-        except OSError as e:
-            tw.remove_quietly(copy_tmp)
-            return PairResult(f"ERROR (copy to OutputDir failed) | {name}: {e}")
+        own.append(copy_tmp)
+        tiff_target = copy_tmp
+        tiff_copied = True
+        if exif.nothing:            # only the ZIP step has something to do
+            try:
+                shutil.copy2(tiff, tw.any_path(copy_tmp))
+            except OSError as e:
+                tw.remove_quietly(tw.any_path(copy_tmp))
+                return PairResult(f"ERROR (copy to OutputDir failed) | {name}: {e}")
 
     def drop_copy():
         if tiff_copied:
-            tw.remove_temp_file(copy_tmp)   # with its _exiftool_tmp (E-5)
+            tw.remove_temp_file(tw.any_path(copy_tmp))      # with its _exiftool_tmp (E-5)
+
+    def kept(side, state):
+        """The ERROR line of a photo that is not there any more, or cannot be read: the finished file may be its
+        only copy, so it stays where it is (owner's decision 42)."""
+        run.kept_copies.add(side)
+        own[:] = [f for f in own if f != side]
+        why = "is gone" if state == "gone" else "cannot be read now"
+        return f"ERROR (the TIFF {why} - the copy with its EXIF was kept) | {name} | {side}"
 
     def land_copy():
         """The copy in --output-dir, its EXIF written, takes its name: None, or the ERROR
@@ -793,28 +845,45 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
         seen only while it is that file (audit round 50, round 42's m1)."""
         if not tiff_copied:
             return None
+        state = tw.source_state(tiff, *seen) if seen else "unknown"
+        if state == "changed":
+            drop_copy()
+            return f"ERROR ({CHANGED_MEANWHILE}) | {name}"
+        if state != "same":
+            return kept(copy_tmp, state)
         try:
             if dst_seen:
                 if not tw.is_as_seen(dest_tiff, dst_seen_as):
-                    tw.remove_quietly(copy_tmp)
+                    drop_copy()
                     return f"ERROR ({tw.DESTINATION_CHANGED}) | {name} | {dest_tiff}"
-                tw.move_file_replacing(copy_tmp, dest_tiff)
+                tw.move_file_replacing(tw.any_path(copy_tmp), tw.any_path(dest_tiff))
             else:
-                tw.move_file_to_empty(copy_tmp, dest_tiff)
+                tw.move_file_to_empty(tw.any_path(copy_tmp), tw.any_path(dest_tiff))
             return None
         except FileExistsError as e:
-            tw.remove_quietly(copy_tmp)
+            drop_copy()
             if dst_seen:
                 return f"ERROR (copy to OutputDir failed) | {name}: {e}"
             return f"ERROR ({tw.DESTINATION_APPEARED}) | {name} | {dest_tiff}"
         except OSError as e:
-            tw.remove_quietly(copy_tmp)
+            drop_copy()
             return f"ERROR (copy to OutputDir failed) | {name}: {e}"
 
     if not exif.nothing:
-        failed = _write_exif(p, exif, tiff_target, icc_tag, own, warns, missing)
+        side = copy_tmp or tw.new_temp_sibling_path(tiff, run.run_id)
+        if not tiff_copied:
+            own.append(side)
+        failed = _write_exif(p, exif, side, seen, icc_tag, own, warns, missing)
+        if not failed and not tiff_copied:
+            state, why = tw.land_over_photo(side, tiff, seen, tw.tasks_stopping)
+            if state == "changed":
+                failed = f"ERROR ({CHANGED_MEANWHILE}) | {name}"
+            elif state != "same":
+                return PairResult(kept(side, state))
+            elif why:
+                failed = f"ERROR ({NOT_REPLACED}) | {name} | {why}"
         if failed:
-            drop_copy()
+            tw.remove_quietly(tw.any_path(side))
             return PairResult(failed)
 
     def head(ok, warn):
@@ -837,7 +906,7 @@ def _copy_pair(run, p, write_dir, final_dir, load_factor, own):
         return PairResult(f"{head('OK', '')} | {name} <= {jpeg_name}{copy_note}{heur_suffix}{raw_suffix}"
                           f"{said()}")
 
-    # The TIFF as the ZIP step reads it, its EXIF written (exiftool -P kept its write time):
+    # The TIFF as the ZIP step reads it, its EXIF written (with the photo's own write time):
     # the staged ZIP lands over it only while it is still this file (audit round 35, F1-3-06).
     try:
         st = os.stat(tiff_target)
@@ -1061,7 +1130,7 @@ def _move_staged(run, group_files, staging_map, dest_names, write_dir, final_dir
                           f"{tif.name} | {stage_path}")
             continue
         if failure is None:
-            # The EXIF-only path keeps the source date (exiftool -P); the ZIP path does the
+            # The EXIF-only path keeps the source date (_write_exif); the ZIP path does the
             # same: the write time of the TIFF the ZIP was made from, never of whatever file
             # is at the TIFF's name now (audit round 35).
             if mtime_ns is not None:

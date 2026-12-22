@@ -766,6 +766,15 @@ def long_path(path):
     return "\\\\?\\" + p
 
 
+def any_path(path):
+    """`path` for a file call of this process whatever its length and place: long_path, and a share's too
+    (`\\\\?\\UNC\\server\\share`). For the temp sibling of a photo, 26 characters longer than its name."""
+    p = full_path(path)
+    if IS_WINDOWS and p.startswith("\\\\") and not p.startswith(("\\\\?\\", "\\\\.\\")):
+        return "\\\\?\\UNC" + p[1:]
+    return long_path(p)
+
+
 def segments_below(directory, root):
     """The folder segments of `directory` below `root`: [] for the root itself, None when
     it is not under it. Without case, '/' and '\\' alike, and on a separator boundary:
@@ -3035,7 +3044,8 @@ def exif_copy_diff(tiff, side, plan, source, before, blocks=()):
 
     A CopyDiff: anything in `changed` forbids the landing. TiffRawError when one of the two cannot be read or holds
     a pointer nothing follows (tiffraw.unfollowed): never "the same"."""
-    s, d = tiffraw.read_structure(tiff), tiffraw.read_structure(side)
+    written = any_path(side)
+    s, d = tiffraw.read_structure(tiff), tiffraw.read_structure(written)
     changed = []
     if (s.byteorder, s.bigtiff) != (d.byteorder, d.bigtiff):
         changed.append("the byte order")
@@ -3047,7 +3057,7 @@ def exif_copy_diff(tiff, side, plan, source, before, blocks=()):
     judged = {code for d_, code in [*plan.brings, *plan.deletions] if d_ != "GPS"} | set(blocks) | set(tiffraw.EXIF_POINTERS)
     for i, (p, q) in enumerate(zip(s.pages, d.pages)):
         a, b = tiffraw.stored_picture(p, s.byteorder), tiffraw.stored_picture(q, d.byteorder)
-        if len(a) != len(b) or not tiffraw.same_stored(tiff, side, zip(a, b)):
+        if len(a) != len(b) or not tiffraw.same_stored(tiff, written, zip(a, b)):
             changed.append(f"the picture of page {i}")
         for code in sorted(set(p.tags) | set(q.tags)):
             x, y = p.tags.get(code), q.tags.get(code)
@@ -3058,10 +3068,10 @@ def exif_copy_diff(tiff, side, plan, source, before, blocks=()):
             if x is None or y is None or (x.type, x.count) != (y.type, y.count) or (
                     i and code in tiffraw.EXIF_POINTERS) or (
                     x.value != y.value if x.value is not None and y.value is not None
-                    else not tiffraw.same_stored(tiff, side, [((x.offset, x.size), (y.offset, y.size))])):
+                    else not tiffraw.same_stored(tiff, written, [((x.offset, x.size), (y.offset, y.size))])):
                 name = _BLOCK_NAMES.get(code) or _tag_name((_EXIF_HOME.get(code, "IFD0"), code))
                 changed.append(f"page {i} {name}" if i else name)
-    result = exif_copy_result(plan, source, before, tiffraw.exif_directories(side))
+    result = exif_copy_result(plan, source, before, tiffraw.exif_directories(written))
     changed += [name for name in result.changed if name not in changed]
     if result.note_rewritten and _MAKER_NOTE not in plan.brings and not _same_maker_note(tiff, side):
         changed.append(_tag_name(_MAKER_NOTE))
@@ -3077,6 +3087,20 @@ def _same_maker_note(a, b):
         return False
     return bool(x) and x.keys() == y.keys() and all(
         _is_maker_note_offset(k) or _same_value(v, y[k]) for k, v in x.items())
+
+
+def unfollowed_pointer(path):
+    """Why the gate of copy-exif could not vouch for the TIFF `path`, or "": a page holds SubIFDs, or a tag that
+    points at something else nobody here compares (tiffraw.unfollowed). Asked before the write. "" too for a file
+    tiffraw cannot read: tags_unreadable says that."""
+    try:
+        found = tiffraw.unfollowed(tiffraw.read_structure(path))
+    except tiffraw.TiffRawError:
+        return ""
+    if not found:
+        return ""
+    page, code = found[0]
+    return f"page {page} holds {'SubIFDs' if code == 330 else f'tag {code}, which points at something'}"
 
 
 def tags_unreadable(path):
@@ -4646,6 +4670,60 @@ def replace_problem(path):
 
 #: The error line's reason of a dry run whose destination could not be replaced (replace_problem).
 CANNOT_REPLACE = "cannot replace the destination"
+
+
+#: How long a landing waits for another program that has the photo open to let it go, in seconds, one after the other.
+LANDING_WAITS = (0.05, 0.1, 0.2, 0.4, 0.8)
+
+
+def is_held(path):
+    """Whether another program has the file at `path` open, whatever it lets others do meanwhile: a viewer that
+    allows deleting still stops the rename that replaces it. False where the system cannot tell."""
+    if os.name != "nt":
+        return False
+    try:
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateFileW.restype = wintypes.HANDLE
+        k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                    wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        # to read, and shared with nobody
+        handle = k32.CreateFileW(any_path(path), 0x80000000, 0, None, 3, 0, None)
+        if handle is None or handle == wintypes.HANDLE(-1).value:
+            return ctypes.get_last_error() == 32        # ERROR_SHARING_VIOLATION
+        k32.CloseHandle(handle)
+    except (OSError, AttributeError, ValueError):
+        pass
+    return False
+
+
+def land_over_photo(side, photo, seen, stop=lambda: False):
+    """Give the finished file `side`, a temp sibling of `photo`, the photo's name, in one rename, while the photo
+    is still the file `seen` (file_identity's answer before its first read). (state, why): ("same", "") -- landed;
+    ("same", why) -- not: `why` in words, the photo is as it was; "changed", "gone" or "unknown" (source_state)
+    -- not, and `why` is "". Asked right before each try. Another program that has the photo open is waited for
+    (LANDING_WAITS), but not when `stop` says that the run ends."""
+    why = ""
+    for wait in (0, *LANDING_WAITS):
+        if wait:
+            if stop():
+                break
+            time.sleep(wait)
+        state = source_state(photo, *seen) if seen else "unknown"
+        if state != "same":
+            return state, ""
+        if is_read_only(photo):         # move_file_replacing would clear it: nobody asked for that here
+            return state, "it is read-only"
+        try:
+            move_file_replacing(any_path(side), any_path(photo))
+            return "same", ""
+        except PermissionError as e:    # held (5 or 32), or not allowed
+            why = "it is open in another program" if getattr(e, "winerror", None) == 32 or is_held(photo) else one_line(
+                without_paths(e, [side, photo, any_path(side), any_path(photo)]))
+        except OSError as e:
+            return "same", one_line(e)
+    return "same", why or "it is open in another program"
 
 
 def write_problem(path):
