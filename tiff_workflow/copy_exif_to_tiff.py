@@ -14,7 +14,6 @@ JPEG), 2 when the command line cannot run as written. docs/README_copy_exif.md h
 reference.
 """
 
-import json
 import os
 import re
 import shutil
@@ -241,13 +240,13 @@ def find_jpeg_pair(run, tif, jpg_index):
     return None
 
 
-def _jpeg_copy_args(source, tag_source, icc_tag, target, self_copy=True, plan=None):
+def _jpeg_copy_args(source, tag_source, icc_tag, target, plan=None, blocks=(), exif_source=None):
     """The exiftool tag arguments that copy the camera's EXIF onto the TIFF `target`.
     `source` is "JPEG" or "RAF"; `tag_source` the file the tags are read from (the JPEG/RAF
-    itself, or the container made for a '%' name); `icc_tag` "-ICC_Profile" or "";
-    `self_copy`: whether the TIFF's own IPTC is copied onto itself first (below; False for a TIFF
-    without an IPTC tag of its own, _tiff_has_iptc_tag, and for a JPEG that brings no IPTC,
-    _brings_iptc); `plan`: what tw.exif_copy_plan decided for this pair (None: the table alone).
+    itself, or the container made for a '%' name), `exif_source` the one the EXIF is read from where that is another
+    (_tag_sources); `icc_tag` "-ICC_Profile" or ""; `plan`: what tw.exif_copy_plan decided for this pair (None: the
+    table alone); `blocks`: the arguments for its XMP and IPTC (tw.block_copy_args), [] when they bring nothing: the
+    TIFF's blocks then stay byte for byte.
 
     The EXIF goes by the ONE table, tw.EXIF_COPY_TABLE (audit round 63): by value, without the
     source's thumbnail directory, and without what describes the JPEG's picture or file -- its
@@ -256,78 +255,76 @@ def _jpeg_copy_args(source, tag_source, icc_tag, target, self_copy=True, plan=No
 
     No -unsafe: it stamps the JPEG's GEOMETRY (ImageWidth/Height, ExifImageWidth/Height,
     Orientation) onto a TIFF whose dimensions legitimately differ (Capture One crops and
-    resizes). The names below, without a group, keep those out of the XMP copy as well; the
-    embedded thumbnail/preview images do not belong on the TIFF either.
-
-    -IPTC:All does not copy IPTC:CodedCharacterSet, so a JPEG whose IPTC is UTF-8 landed
-    on the TIFF as Latin: every Japanese keyword a '?' (audit round 28). The charset is
-    copied by name (only when the JPEG has one), and the TIFF's OWN IPTC is copied onto
-    itself first ('-tagsfromfile @'): exiftool then writes the whole block in the new
-    charset, so a Latin caption the TIFF already had is not left mislabelled as UTF-8. The
-    IPTC times stay out of that self-copy: rewritten, a time without a zone gets the computer's
-    (audit round 32); left alone, it stays as it was. A time the JPEG brings is still copied
-    (exiftool then adds the zone: a camera's JPEG has no IPTC).
-    Only a TIFF with an IPTC tag (33723) of its own gets that self-copy (audit round 48, round 47's
-    checker m3): one whose IPTC lives only in its Photoshop block (Sony Edit / Exposure X) got a
-    NEW tag from it, without the charset (a Japanese caption came out as '???') and without the
-    times -- and with --compress-zip ImageMagick then wrote that tag over the block's IPTC, the
-    original text gone. There is no IPTC of its own to relabel, so nothing to copy.
-    And only when the JPEG (or RAF) brings IPTC (audit round 62, B-2, B-3; _brings_iptc): the
-    self-copy exists to relabel the TIFF's IPTC in the charset the JPEG brings. With a camera's
-    JPEG, which has none, it rewrote the TIFF's IPTC for nothing: exiftool cut values over the IIM
-    limit (Japanese inside a character, with only a `[Minor] ... truncated` warning), wrote the
-    datasets into a MeSa 0x0404 record, traded datasets between two 0x0404 records and overwrote a
-    Photoshop block whose IPTC differs from the tag's. Without it the command writes no IPTC, and the
-    33723 tag and the 34377 block stay byte for byte. With a JPEG that brings IPTC those still happen
-    (documented, docs/README_copy_exif.md; -m would keep a long value whole, but it also lets
-    exiftool write files with minor errors it refuses today)."""
-    own = ["-tagsfromfile", "@", "-IPTC:All"] + [f"--IPTC:{t}" for t in tw.IPTC_TIME_TAGS]
-    tags = ((own if self_copy else [])
-            + ["-tagsfromfile", tag_source] + tw.exif_copy_args(source, plan)
-            + ["-XMP:All", "-IPTC:All",
-               "-IPTC:CodedCharacterSet<IPTC:CodedCharacterSet",
-               "--ImageWidth", "--ImageHeight", "--ImageLength",
-               "--ExifImageWidth", "--ExifImageHeight", "--PixelXDimension", "--PixelYDimension",
-               "--Orientation", "--ThumbnailImage", "--PreviewImage", "--JpgFromRaw"])
+    resizes). The embedded thumbnail/preview images do not belong on the TIFF either."""
+    tags = (["-tagsfromfile", exif_source or tag_source] + tw.exif_copy_args(source, plan)
+            + ["--ThumbnailImage", "--PreviewImage", "--JpgFromRaw"])
     # A RAF's EXIF describes its embedded 1440x960 preview: the focal-plane resolution
     # (630 vs 1861 px/cm on an S5 Pro) is wrong for the TIFF.
     if source == "RAF":
         tags += ["--FocalPlaneXResolution", "--FocalPlaneYResolution", "--FocalPlaneResolutionUnit"]
     if icc_tag:
-        tags.append(icc_tag)
+        tags += ["-tagsfromfile", tag_source, icc_tag]
+    tags += blocks
     if plan is not None:
         tags += tw.exif_copy_deletions(plan)
     tags.append(target)
     return tags
 
 
-def _tiff_has_iptc_tag(tiff):
-    """Whether page 0 of `tiff` holds an IPTC tag (33723) -- where exiftool writes the IPTC of a
-    TIFF; None when tiffraw cannot read the file (the caller then keeps the self-copy, as every
-    version before 3.4.0-dev14 did)."""
-    try:
-        return 33723 in tw.tiffraw.read_structure(tiff).pages[0].tags
-    except tw.tiffraw.TiffRawError:
-        return None
-
-
-def _brings_iptc(source):
-    """Whether the JPEG or RAF `source` (the real file: a file operand expands no '%', only
-    -tagsfromfile does) holds any IPTC -- CodedCharacterSet alone counts. True when exiftool cannot
-    read it: the self-copy then runs, as in every version before 3.4.0 (audit round 62)."""
-    try:
-        return bool(tw.exiftool(["-s", "-s", "-s", "-IPTC:All", source]).strip())
-    except tw.ToolError:
-        return True
-
-
 class Exif(NamedTuple):
     """Both sides of a pair as tiffraw.exif_directories read them, and what the copy does with them
-    (tw.exif_copy_plan). `nothing`: why there is nothing to copy, or ""."""
+    (tw.exif_copy_plan), with their XMP and IPTC (tw.block_copy_plan). `nothing`: why there is nothing to copy, or
+    "". `tiff_blocks`: the TIFF's tw.BlockReading where it was read, else None."""
     source: tw.tiffraw.ExifDirectories
     before: tw.tiffraw.ExifDirectories
     plan: tw.ExifCopy
     nothing: str = ""
+    blocks: tw.BlockCopy = tw.BlockCopy()
+    tiff_blocks: Optional[tw.BlockReading] = None
+
+
+#: The tags of page 0 with metadata that is no EXIF: XMP, IPTC, Photoshop.
+_BLOCK_TAGS = (700, 33723, 34377)
+
+
+def _read_blocks(p, source, before):
+    """(tw.BlockCopy, the TIFF's tw.BlockReading or None, what its XMP and IPTC say of tw.COPY_STATEMENTS): what the
+    XMP and the IPTC of the pair do in this copy. A camera's JPEG has none and a Hyper Utility TIFF neither: then
+    nothing is started for them. Blocks that cannot be read are not copied, and the line says so."""
+    try:
+        xmp, photoshop, _icc = tw.tiffraw.jpeg_blocks(p.jpeg)
+    except tw.tiffraw.TiffRawError:         # exif_directories read it a moment ago
+        xmp = photoshop = True
+    trouble = []
+
+    def reading(path, packet=b""):
+        try:
+            return tw.block_reading(path, packet)
+        except (tw.ToolError, ValueError):
+            trouble.append(f"the XMP and IPTC of {os.path.basename(path)} cannot be read, none is copied")
+            return None
+    its = tw.NO_BLOCKS
+    if xmp or photoshop or any(("IFD0", c) in source.entries for c in _BLOCK_TAGS):
+        its = reading(p.jpeg) or tw.NO_BLOCKS
+    exif_says = tw.exif_statements(before)
+    brings = tw.block_copy_plan(its, tw.NO_BLOCKS, exif_says)
+    own = tw.NO_BLOCKS if not any(("IFD0", c) in before.entries for c in _BLOCK_TAGS) else None
+    # The TIFF's are read when something comes, or when the source's EXIF has a text the TIFF's own has not
+    ask = brings.wanted or brings.kept or any(
+        texts and not exif_says[name] for name, texts in tw.exif_statements(source).items())
+    if own is None and ask:
+        try:
+            packet = tw.tiffraw.read_structure(p.tiff).pages[0].tags.get(700)
+        except tw.tiffraw.TiffRawError:
+            packet = None
+        own = reading(p.tiff, (packet.value or b"RDF") if packet else b"")
+        if own is None:             # nobody can say what it holds: nothing comes beside it
+            says = {name: [None] for name in exif_says}
+            return tw.BlockCopy(warns=tuple(trouble)), None, says
+    if own is None:
+        return brings._replace(warns=(*trouble, *brings.warns)), None, {}
+    plan = tw.block_copy_plan(its, own, exif_says)
+    return plan._replace(warns=(*trouble, *plan.warns)), own, tw.block_statements(own)
 
 
 #: The dates a TIFF can hold once more in its XMP or IPTC, and the EXIF date each one repeats.
@@ -336,27 +333,23 @@ _DATE_TWINS = {"XMP-photoshop:DateCreated": "DateTimeOriginal", "XMP-exif:DateTi
                "XMP-exif:DateTimeDigitized": "CreateDate", "IPTC:DigitalCreationDate": "CreateDate"}
 
 
-def _stale_dates(tiff, source, before, dates):
+def _stale_dates(tiff, before, dates, own=None):
     """["XMP-photoshop:DateCreated is still 2025:03:09 11:12:07"] for the XMP and IPTC dates of the TIFF that
     contradict the EXIF date this copy brings (`dates`, ExifCopy.dates): programs that prefer the XMP go on
-    showing the old one, and copy-exif does not change it. A date the JPEG's own XMP or IPTC brings counts as
-    the TIFF's. Asked only when a date changes, so not on a second run."""
-    if not dates or not any(("IFD0", c) in before.entries for c in (700, 33723, 34377)):
+    showing the old one, and copy-exif does not change it. `own`: the TIFF's tw.BlockReading where it was read.
+    Asked only when a date changes, so not on a second run."""
+    if not dates or not any(("IFD0", c) in before.entries for c in _BLOCK_TAGS):
         return []
-    args = ["-j", "-G1", *(f"-{t}" for t in _DATE_TWINS)]
     try:
-        found = {}
-        for path in (tiff, source):
-            data = json.loads(tw.exiftool(args + [path]))
-            found.update({k: str(v) for k, v in data[0].items() if k in _DATE_TWINS})
-    except (tw.ToolError, ValueError, LookupError, AttributeError):
+        found = (own or tw.block_reading(tiff)).values
+    except (tw.ToolError, ValueError):
         return ["the TIFF's XMP and IPTC dates could not be read"]
 
     def digits(text):
         return re.sub(r"\D", "", text[:19])
-    return [f"{tag} is still {value}" for tag, value in found.items()
-            if _DATE_TWINS[tag] in dates and digits(value)
-            and not digits(dates[_DATE_TWINS[tag]]).startswith(digits(value))]
+    return [f"{tag} is still {found[tag]}" for tag, name in _DATE_TWINS.items()
+            if name in dates and digits(str(found.get(tag, "")))
+            and not digits(dates[name]).startswith(digits(str(found[tag])))]
 
 
 def _read_exif(p, icc_policy):
@@ -383,29 +376,38 @@ def _read_exif(p, icc_policy):
                 why = "{} tag {} is there twice".format(*min(before.twice))
     if why:
         return None, f"ERROR (the tags of the TIFF cannot be read - nothing written) | {p.tif_name} | {why}"
-    plan = tw.exif_copy_plan(source, before, p.source)
+    blocks, tiff_blocks, elsewhere = _read_blocks(p, source, before)
+    plan = tw.exif_copy_plan(source, before, p.source, elsewhere, blocks.kept)
+    warns, notes = [*plan.warns, *blocks.warns], [*plan.notes]
+    if blocks.left_out and (plan.changes or blocks.wanted):
+        notes.append(f"XMP left out: {', '.join(blocks.left_out)}")
     nothing = ""
-    if not plan.brings and not _brings_blocks(p.jpeg, icc_policy != "never" and p.source != "RAF"):
+    if not plan.brings and not blocks.wanted and not (
+            icc_policy != "never" and p.source != "RAF" and tw.tiffraw.jpeg_blocks(p.jpeg)[2]):
         nothing = "nothing to copy: {} has no EXIF{}".format(
             os.path.basename(p.jpeg), " of a camera" if source.entries else "")
     if not nothing:
         why = tw.unfollowed_pointer(p.tiff)
         if why:
             return None, f"ERROR ({why}: not checked, so nothing is written) | {p.tif_name}"
-    stale = [] if nothing else _stale_dates(p.tiff, p.jpeg, before, plan.dates)
-    if stale:
-        plan = plan._replace(warns=(*plan.warns, *stale))
-    return Exif(source, before, plan, nothing), None
+        warns += _stale_dates(p.tiff, before, plan.dates, tiff_blocks)
+    plan = plan._replace(warns=tuple(warns), notes=tuple(notes), cannot=plan.cannot + blocks.cannot)
+    return Exif(source, before, plan, nothing, blocks, tiff_blocks), None
 
 
-def _brings_blocks(source, icc):
-    """Whether a JPEG or RAF that brings no EXIF holds XMP or IPTC (or, with `icc`, a profile) to copy. True
-    when exiftool cannot say: the copy is then tried."""
-    try:
-        return bool(tw.exiftool(["-s", "-s", "-s", "-XMP:All", "-IPTC:All"]
-                                + (["-ICC_Profile:All"] if icc else []) + [source]).strip())
-    except tw.ToolError:
-        return True
+def _tag_sources(p, exif, side, own):
+    """(the file the EXIF is copied from, the one the rest is copied from): the JPEG or RAF itself, or what stands
+    in for it, a temp file added to `own`. exiftool expands printf codes in the -tagsfromfile ARGUMENT: a JPEG named
+    `50%off.jpg` is read as `50ff.jpg`, exiftool warns and STILL EXITS 0, so its tags are parked in a container with
+    a safe name; and of a JPEG with a second EXIF that differs only the first is given. Raises ToolError."""
+    meta = tw.backup_tiff_metadata(p.jpeg, side)
+    if meta:
+        own.append(meta)
+    if not exif.source.first:
+        return meta or p.jpeg, meta or p.jpeg
+    first = tw.exif_container(exif.source.first, side, p.jpeg)
+    own.append(first)
+    return first, meta or p.jpeg
 
 
 def _exiftool_sentence(output, paths):
@@ -589,26 +591,17 @@ def _write_exif(p, exif, side, seen, icc_tag, own, warns, missing):
     names of what did not arrive as it is in the source go into `missing`, the rest there is to say into `warns`.
     `seen`: the photo before its first read (tw.file_identity); `own`: see process_pair."""
     name = p.tif_name
-    # exiftool expands printf codes in the -tagsfromfile ARGUMENT: a JPEG named `50%off.jpg`
-    # is read as `50ff.jpg`, exiftool warns and STILL EXITS 0. Park the tags in a container
-    # with a safe name first; a name without '%' is passed through untouched.
+    parked: list = []
     try:
-        if exif.source.first:
-            jpeg_meta = tw.exif_container(exif.source.first, side, p.jpeg)
-        else:
-            jpeg_meta = tw.backup_tiff_metadata(p.jpeg, side)
+        exif_source, tag_source = _tag_sources(p, exif, side, parked)
     except tw.ToolError as e:
+        for path in parked:
+            tw.remove_quietly(path)
         why = _exiftool_sentence(e.output, [p.jpeg])
         return f"ERROR (metadata container failed - EXIF copy refused) | {name}{f' | {why}' if why else ''}"
-    if jpeg_meta:
-        own.append(jpeg_meta)
-    jpeg_tag_source = jpeg_meta or p.jpeg
-
-    # The TIFF's own IPTC is copied onto itself only when the JPEG brings IPTC (audit round 62): with
-    # a camera's JPEG the self-copy cut long values, wrote into rare Photoshop records and merged two
-    # IPTC blocks. The `and` stops first for a TIFF without an IPTC tag: no extra exiftool call.
-    self_copy = _tiff_has_iptc_tag(p.tiff) is not False and _brings_iptc(p.jpeg)
-    tags = _jpeg_copy_args(p.source, jpeg_tag_source, icc_tag, p.tiff, self_copy=self_copy, plan=exif.plan)
+    own += parked
+    blocks = tw.block_copy_args(exif.blocks, tag_source, ("IFD0", 33723) in exif.before.entries)
+    tags = _jpeg_copy_args(p.source, tag_source, icc_tag, p.tiff, exif.plan, blocks, exif_source)
 
     # ONE -q, not two: the second suppresses WARNINGS, and a warning is the only signal
     # exiftool gives when the tagsfromfile source could not be opened -- it still exits 0.
@@ -618,12 +611,13 @@ def _write_exif(p, exif, side, seen, icc_tag, own, warns, missing):
         copied = True
     except tw.ToolError as e:
         out, copied = e.output or "", False
-    tw.remove_quietly(jpeg_meta)
+    for path in parked:
+        tw.remove_quietly(path)
     # Only "Error opening file" is fatal: the SOURCE was never read. A JPEG that carries
     # nothing writable reports differently and stays non-fatal.
     # The phrase is looked for in what exiftool SAID, without the command's paths: a folder
     # named "Error opening file [x]" made every TIFF an ERROR (audit round 36, F2-2-07).
-    paths = [p.jpeg, jpeg_tag_source, side, p.tiff]
+    paths = [p.jpeg, *parked, side, p.tiff]
     if not copied or re.search("Error opening file", tw.without_paths(out, paths), re.I):
         why = tw.open_problem(p.tiff) or _exiftool_sentence(out, paths)
         return f"ERROR (exiftool EXIF) | {name}{f' | {why}' if why else ''}"
@@ -631,9 +625,12 @@ def _write_exif(p, exif, side, seen, icc_tag, own, warns, missing):
         return f"ERROR (exiftool EXIF) | {name} | exiftool reported success and wrote no file"
 
     profile = tw.tiffraw.jpeg_blocks(p.jpeg)[2] if icc_tag else b""
-    blocks = [700, 33723, 34377] + ([34675] if profile else [])
+    xmp, iptc = (any(k.startswith(b) for k in exif.blocks.wanted) for b in ("XMP", "IPTC"))
+    judged = ([700] if xmp else []) + ([33723, 34377] if iptc else []) + ([34675] if profile else [])
     try:
-        diff = tw.exif_copy_diff(p.tiff, side, exif.plan, exif.source, exif.before, blocks)
+        diff = tw.exif_copy_diff(p.tiff, side, exif.plan, exif.source, exif.before, judged)
+        if exif.blocks.wanted:
+            diff = _with_blocks(p, exif, side, iptc, diff)
         icc = tw.tiffraw.read_structure(tw.any_path(side)).pages[0].tags.get(34675) if profile else None
     except tw.tiffraw.TiffRawError as e:
         return (_not_the_same(p, seen)
@@ -655,6 +652,22 @@ def _write_exif(p, exif, side, seen, icc_tag, own, warns, missing):
     except OSError as e:
         return f"ERROR (the photo's date could not be set - the photo is as it was) | {name} | {tw.one_line(e)}"
     return None
+
+
+def _with_blocks(p, exif, side, iptc, diff):
+    """`diff` with what the XMP and the IPTC add to it, read by exiftool: the source's names that came, and every other
+    one of the TIFF's as it was (tw.block_copy_diff). TiffRawError when they cannot be read."""
+    try:
+        after = tw.block_reading(side)
+        before = exif.tiff_blocks or tw.NO_BLOCKS
+    except (tw.ToolError, ValueError) as e:
+        raise tw.tiffraw.TiffRawError(f"its XMP and IPTC cannot be read back ({tw.one_line(e)[:80]})") from e
+    missing, changed, added = tw.block_copy_diff(exif.blocks, before, after)
+    if iptc:
+        a, b = (tw.tiffraw.read_structure(f).pages[0].tags.get(34377) for f in (p.tiff, tw.any_path(side)))
+        if not tw.same_photoshop_block(a and a.value, b and b.value):
+            changed.append("Photoshop block")
+    return diff._replace(missing=diff.missing + missing, changed=diff.changed + changed, added=diff.added + added)
 
 
 NOT_REPLACED = "the photo could not be replaced - it is as it was"

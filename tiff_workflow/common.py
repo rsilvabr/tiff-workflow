@@ -2848,18 +2848,24 @@ def _copy_gps(sides):
     return brings, deletions, unknown, cannot
 
 
-def exif_copy_plan(source, tiff, kind):
+def exif_copy_plan(source, tiff, kind, elsewhere=None, kept_blocks=()):
     """What copying the EXIF of `source` onto `tiff` (both tiffraw.exif_directories) brings, leaves out,
     deletes and says; `kind` is "JPEG" or "RAF". EXIF_COPY_TABLE decides, and on top of it, for every tag
     (audit round 63): an empty text and a 0/0 are never brought; a number that says "unknown" replaces no value
     of the TIFF, and the line names it; a tag the source holds twice with different contents is not brought. What
     belongs together comes together: a date with its fraction and zone, a position with its sides, a GPS number with
-    its reference, the two tags of the stars. Reads nothing and writes nothing: a dry run says what the real run
+    its reference, the two tags of the stars. `elsewhere`: what the XMP and the IPTC of the TIFF say (block_statements)
+    where its EXIF is empty: the source's Copyright does not come beside another one in them. `kept_blocks`: names
+    the same line gives as kept (BlockCopy.kept). Reads nothing and writes nothing: a dry run says what the real run
     does."""
     sides = _Sides(source, tiff)
     src, own, twice_keys, filled = sides.src, sides.own, sides.twice, sides.filled
     kept, notes, warns, left_out = [], [], [], []
+    elsewhere = elsewhere or {}
     stars, unknown_keys, stars_kept = _copy_stars(sides)
+    if stars and elsewhere.get("Rating") and not any(
+            n in elsewhere["Rating"] for k in stars[:1] for n in _exif_numbers(src[k], source.byteorder) or ()):
+        stars, stars_kept = [], True
     gps, deletions, gps_unknown, cannot_keys = _copy_gps(sides)
     unknown_keys += gps_unknown
     brings = {key: src[key] for key in stars + gps}
@@ -2883,6 +2889,8 @@ def exif_copy_plan(source, tiff, kind):
         elif rule == OWN_TEXT and filled(key):
             if not sides.equal(key):
                 kept.append(_tag_name(key))
+        elif rule == OWN_TEXT and elsewhere.get(_tag_name(key)) and _exif_text(entry) not in elsewhere[_tag_name(key)]:
+            kept.append(_tag_name(key))
         elif rule == OWN_FIRST and filled(key):
             pass
         elif filled(key) and _exif_unknown(key, entry, source.byteorder):
@@ -2925,7 +2933,7 @@ def exif_copy_plan(source, tiff, kind):
             if old and (was, now) not in [r[1:] for r in replaced]:
                 what = "date replaced" if date == ("ExifIFD", 36867) else f"{_EXIF_NAMES[date]} replaced"
                 replaced.append((what, was, now))
-    kept += ["Rating"] if stars_kept else []
+    kept = list(dict.fromkeys([*kept, *(["Rating"] if stars_kept else []), *kept_blocks]))
     if kept:
         warns.append(f"kept the TIFF's own {', '.join(kept)}")
     warns += [f"{what}: {was} -> {now}" for what, was, now in replaced]
@@ -3087,6 +3095,264 @@ def _same_maker_note(a, b):
         return False
     return bool(x) and x.keys() == y.keys() and all(
         _is_maker_note_offset(k) or _same_value(v, y[k]) for k, v in x.items())
+
+
+# --- The XMP and the IPTC of the source (audit round 63) ------------------------------------------------
+#
+# From a JPEG edited in a catalogue program come its captions, keywords, rating, place and rights, by name, each
+# into its own group, and only where the TIFF has nothing: its crop and develop settings, dates and history belong
+# to the JPEG (the owner's decision 2). What is not on this list is left out and its group named. A packet that
+# brings nothing -- a Nikon's own says rating 0 -- leaves the TIFF's blocks as they are, byte for byte.
+
+_ALL: tuple = ("all but", frozenset())
+#: {XMP group: which of its properties come}. dc:Relation and dc:Identifier are marks of files (jxl-photo writes
+#: there what a JPEG was made from, and that it is a reduced copy), dc:Format and dc:Type its kind.
+XMP_COPY = {"dc": ("all but", frozenset({"Format", "Type", "Relation", "Identifier", "Date"})),
+            "xmp": ("only", frozenset({"Rating", "Label"})),
+            "photoshop": ("only", frozenset({
+                "Headline", "CaptionWriter", "AuthorsPosition", "Credit", "Source", "City", "State", "Country",
+                "TransmissionReference", "Instructions", "Category", "SupplementalCategories", "Urgency"})),
+            **{g: _ALL for g in ("iptcCore", "iptcExt", "xmpRights", "lr", "cc", "plus", "digiKam", "microsoft", "mwg-kw",
+                                 "acdsee", "mediapro")}}
+#: Lists of keywords: the TIFF's stay, and those of the source it lacks come after them.
+COPY_KEYWORDS = frozenset({"XMP-dc:Subject", "XMP-lr:HierarchicalSubject", "XMP-lr:WeightedFlatSubject",
+                           "XMP-digiKam:TagsList", "XMP-microsoft:LastKeywordXMP", "XMP-microsoft:LastKeywordIPTC",
+                           "XMP-mediapro:CatalogSets", "XMP-photoshop:SupplementalCategories", "IPTC:Keywords",
+                           "IPTC:SupplementalCategories"})
+#: What a photo says once, in three places: decided once for all of them (a TIFF must not say "(c) A" in its EXIF
+#: and "(c) B" in its XMP).
+COPY_STATEMENTS = {"Copyright": (("IFD0", 33432), "XMP-dc:Rights", "IPTC:CopyrightNotice"),
+                   "Artist": (("IFD0", 315), "XMP-dc:Creator", "IPTC:By-line"),
+                   "ImageDescription": (("IFD0", 270), "XMP-dc:Description", "IPTC:Caption-Abstract")}
+_STATEMENT_OF = {key: name for name, keys in COPY_STATEMENTS.items() for key in keys}
+#: An IPTC date and its time are one moment.
+_IPTC_MOMENTS = {f"IPTC:{part}": day for day, clock in (
+    ("DateCreated", "TimeCreated"), ("DigitalCreationDate", "DigitalCreationTime"), ("DateSent", "TimeSent"),
+    ("ReleaseDate", "ReleaseTime"), ("ExpirationDate", "ExpirationTime")) for part in (day, clock)}
+#: What exiftool writes for itself when it writes one of the two blocks: no change of the TIFF's.
+_BLOCK_OWN = frozenset({"XMP-x:XMPToolkit", "XMP-rdf:About", "IPTC:CodedCharacterSet", "Photoshop:IPTCDigest",
+                        *IPTC_RECORD_VERSION_TAGS})
+
+
+class BlockReading(NamedTuple):
+    """The XMP, the IPTC of every block and the Photoshop resources of a file as exiftool reads them."""
+    values: dict                # {"XMP-dc:Subject": value, "IPTC:City": ..., "IPTC2:City": ...}
+    xmp_trouble: str = ""       # why its XMP is not sound: exiftool read a part of it, or would not write it
+    iptc_trouble: str = ""
+
+
+NO_BLOCKS = BlockReading({})
+
+
+def block_reading(path, packet=b""):
+    """The BlockReading of `path`; `packet`: the bytes of its XMP where they are known (an XMP without one property
+    is "empty" to exiftool, and so is one that is no XMP at all). Raises ToolError or ValueError: "cannot be read"
+    is never "there is none". A damaged block reads as a shorter one with only a warning (ET-07), and exiftool
+    then writes a new one over it: that is trouble, not a reading."""
+    data = json.loads(exiftool(["-j", "-n", "-a", "-u", "-struct", "-G0:1:4", "-XMP:all", "-IPTC:all", "-Photoshop:all",
+                                "-ExifTool:Warning", "-ExifTool:Error", str(path)]))
+    if not isinstance(data, list) or len(data) != 1 or not isinstance(data[0], dict):
+        raise ValueError(f"no answer for {path}")
+    values: dict = {}
+    trouble = {"XMP": "", "IPTC": ""}
+    for name, value in data[0].items():
+        parts = [p for p in name.split(":") if not re.fullmatch(r"Copy\d+", p)]
+        if parts[0] == "ExifTool" and str(value).startswith("IPTCDigest is not current"):
+            continue            # another program changed the IPTC and not its digest: the IPTC itself is sound
+        if parts[0] == "ExifTool":
+            for block in trouble:
+                if block in str(value).upper() and not (
+                        "Empty XMP" in str(value) and (not packet.strip(b"\0 ") or b"RDF" in packet.replace(b"\0", b""))):
+                    trouble[block] = trouble[block] or one_line(value)
+        elif len(parts) > 1:
+            key = ":".join(parts[-2:])
+            if key in values:
+                values[key] = _as_list(values[key]) + _as_list(value)
+                if key.startswith("XMP-"):      # exiftool then writes nothing into it, exit 0
+                    trouble["XMP"] = trouble["XMP"] or f"{key} stands in it twice"
+            else:
+                values[key] = value
+    return BlockReading(values, trouble["XMP"], trouble["IPTC"])
+
+
+class BlockCopy(NamedTuple):
+    """What the copy does with the XMP and the IPTC (block_copy_plan)."""
+    copy: tuple = ()        # "XMP-dc:Title", "IPTC:City": copied by name, the TIFF has none
+    merge: tuple = ()       # lists of keywords: the TIFF's, then those it lacks
+    wanted: dict = {}       # {name: what must be there afterwards}
+    kept: tuple = ()        # names: the TIFF's own stays against another one of the source
+    left_out: tuple = ()    # XMP groups that are not on the list
+    cannot: tuple = ()      # names of the source that cannot come as they are
+    warns: tuple = ()
+
+
+def _block_empty(key, value):
+    """Whether a value of a reading says nothing: no text, an empty list or structure, a rating of 0."""
+    if isinstance(value, dict):
+        return all(_block_empty("", v) for v in value.values())
+    if isinstance(value, list):
+        return all(_block_empty("", v) for v in value)
+    if value is None or not str(value).strip("\0 \t\r\n"):
+        return True
+    return key.split(":")[-1] in ("Rating", "RatingPercent") and str(value).strip() in ("0", "0.0")
+
+
+def _block_text(value):
+    """A caption, a name or a list of names as the one text EXIF holds."""
+    return "; ".join(str(v).strip() for v in _as_list(value))
+
+
+def _block_base(key):
+    """The property of a key without its language ("XMP-dc:Description-pt-BR" is a Description)."""
+    group, _, tag = key.partition(":")
+    return f"{group}:{tag.split('-')[0]}" if group.startswith("XMP") else key
+
+
+def exif_statements(tiff):
+    """{name of COPY_STATEMENTS, and "Rating": what the EXIF `tiff` (exif_directories) says, [] for nothing}."""
+    own = _at_home(tiff)
+    out: dict = {name: [_exif_text(own[keys[0]])] if keys[0] in own and not _exif_blank(keys[0], own[keys[0]]) else []
+                 for name, keys in COPY_STATEMENTS.items()}
+    stars = own.get(EXIF_STARS[0])
+    out["Rating"] = [n for n in (_exif_numbers(stars, tiff.byteorder) if stars else None) or [] if n]
+    return out
+
+
+def block_statements(reading):
+    """The same of the XMP and the IPTC of a BlockReading."""
+    out: dict = {name: [] for name in (*COPY_STATEMENTS, "Rating")}
+    for key, value in reading.values.items():
+        tag = iptc_tag(key)
+        name = _STATEMENT_OF.get(f"IPTC:{tag}" if tag else _block_base(key))
+        if not _block_empty(key, value) and (name or key == "XMP-xmp:Rating"):
+            out[name or "Rating"] += [_block_text(value)] if name else [float(v) for v in _as_list(value)]
+    return out
+
+
+def block_copy_plan(source, tiff, exif_says):
+    """What of the BlockReading `source` comes to the TIFF, whose own is `tiff` and whose EXIF says `exif_says`
+    (exif_statements): a BlockCopy. What the TIFF has filled in stays, whatever the source says; the line names it
+    where the two differ. Keywords are joined. Reads nothing."""
+    copy, merge, wanted, kept, left_out, cannot, warns = [], [], {}, [], [], [], []
+    values: dict = {}
+    for key, value in source.values.items():
+        group, _, tag = key.partition(":")
+        if group.startswith("XMP-"):
+            how, names = XMP_COPY.get(group[4:], ("only", frozenset()))
+            if (tag.split("-")[0] in names) != (how == "only"):
+                if group[4:] not in (*XMP_COPY, "x", "rdf", "xmpNote"):
+                    left_out.append(group[4:])
+                continue
+        elif iptc_tag(key) and f"IPTC:{tag}" not in _BLOCK_OWN:
+            key = f"IPTC:{tag}"
+            # a dataset exiftool does not know, and a time without a zone: it would write the computer's into it
+            if re.fullmatch(r"IPTC_\w+_\d+", tag) or (tag in IPTC_TIME_TAGS and not re.search(r"[+-]\d\d:?\d\d$", str(value))):
+                cannot.append(key)
+                continue
+        else:
+            continue
+        if not _block_empty(key, value):
+            values.setdefault(key, value)
+    for block, its, own in (("XMP", source.xmp_trouble, tiff.xmp_trouble), ("IPTC", source.iptc_trouble, tiff.iptc_trouble)):
+        there = [k for k in values if k.startswith(block)]
+        if its or (own and there):
+            warns.append(f"{block} not copied, the {'source' if its else 'TIFF'}'s is not sound: {its or own}")
+            for key in there:
+                del values[key]
+    mine: dict = {}
+    for key, value in tiff.values.items():
+        if not _block_empty(key, value):
+            tag = iptc_tag(key)
+            mine.setdefault(f"IPTC:{tag}" if tag else key, value)
+    bases = {_block_base(k) for k in mine}
+    said = {name: texts + exif_says.get(name, []) for name, texts in block_statements(tiff).items()}
+    moments = {_IPTC_MOMENTS[k] for k in mine if k in _IPTC_MOMENTS}
+    moments = {day for day in moments if any(not _same_value(v, mine.get(k)) for k, v in values.items()
+                                             if _IPTC_MOMENTS.get(k) == day)}
+    its_rating = [float(values["XMP-xmp:Rating"])] if "XMP-xmp:Rating" in values else []
+    for key, value in values.items():
+        name = _STATEMENT_OF.get(_block_base(key)) or (
+            "Rating" if key in ("XMP-xmp:Rating", "XMP-microsoft:RatingPercent") else None)
+        if key in mine and key not in COPY_KEYWORDS:
+            if not _same_value(value, mine[key]) and _block_text(value) != _block_text(mine[key]):
+                kept.append(name or key)
+        elif key in COPY_KEYWORDS and key in mine:
+            own_list = _as_list(mine[key])
+            more = [v for v in _as_list(value) if not any(_same_value(v, w) for w in own_list)]
+            if more:
+                merge.append(key)
+                wanted[key] = own_list + more
+        elif _IPTC_MOMENTS.get(key) in moments:
+            kept.append(f"IPTC:{_IPTC_MOMENTS[key]}")
+        elif name and said[name] and not (
+                its_rating and its_rating[0] in said[name] if name == "Rating" else _block_text(value) in said[name]):
+            kept.append(name)
+        elif not name and _block_base(key) in bases:        # it has that text in another language
+            kept.append(key)
+        else:
+            copy.append(key)
+            wanted[key] = value
+    cannot = [k for k in dict.fromkeys(cannot) if not _same_value(source.values.get(k), mine.get(k))]
+    return BlockCopy(tuple(copy), tuple(merge), wanted, tuple(dict.fromkeys(kept)), tuple(sorted(set(left_out))),
+                     tuple(cannot), tuple(warns))
+
+
+def block_copy_args(plan, tag_source, has_iptc):
+    """The exiftool arguments of a BlockCopy, [] when it brings nothing: first the TIFF's own that must be there for
+    the rest -- its keywords, which `-+` adds to only when they are queued too, and with `has_iptc` (page 0 has an IPTC
+    tag) its whole IPTC, so that a Latin caption is written anew in the characters the source brings (audit round
+    28), without its times, which exiftool would give the computer's zone (audit round 32). By value (`#`)."""
+    names = [*plan.copy, *plan.merge]
+    if not names:
+        return []
+    iptc = any(k.startswith("IPTC:") for k in names)
+    own = [f"-{k}#" for k in plan.merge if k.startswith("XMP")]
+    if iptc and has_iptc:
+        own += ["-IPTC:All#"] + [f"--IPTC:{t}" for t in IPTC_TIME_TAGS]
+    out = ["-tagsfromfile", "@", *own] if own else []
+    out += ["-tagsfromfile", tag_source] + [f"-{k}#" for k in plan.copy] + [f"-+{k}#" for k in plan.merge]
+    out += ["-IPTC:CodedCharacterSet<IPTC:CodedCharacterSet"] if iptc else []
+    return out + (["-api", "NoDups=1"] if plan.merge else [])
+
+
+def block_copy_diff(plan, before, after):
+    """(what of the source did not arrive, what of the TIFF's own changed or went, what nobody asked for) in the XMP,
+    the IPTC and the Photoshop resources: the BlockReadings of the TIFF and of the written file."""
+    missing, changed, added = [], [], []
+    for key, value in plan.wanted.items():
+        keys = [k for k in after.values if k == key or (iptc_tag(key) and iptc_tag(k) == iptc_tag(key))]
+        there = [v for k in keys for v in _as_list(after.values[k])]
+        if key in plan.merge or isinstance(value, list):
+            if not all(any(_same_value(v, w) for w in there) for v in _as_list(value)):
+                missing.append(key)
+        elif not any(_same_value(value, after.values[k]) for k in keys):
+            missing.append(key)
+    for key, value in before.values.items():
+        if key in _BLOCK_OWN or _block_empty(key, value) and (key not in after.values or key in plan.wanted):
+            continue
+        if key in plan.merge:
+            now = _as_list(after.values.get(key))
+            if not all(any(_same_value(v, w) for w in now) for v in _as_list(value)):
+                changed.append(key)
+        elif key not in after.values or not _same_value(value, after.values[key]):
+            changed.append(key)
+    added = [k for k in after.values if k not in before.values and k not in plan.wanted and k not in _BLOCK_OWN]
+    for block, was, now in (("XMP", before.xmp_trouble, after.xmp_trouble), ("IPTC", before.iptc_trouble, after.iptc_trouble)):
+        if now and not was:
+            changed.append(f"{block} ({now})")
+    return missing, changed, added
+
+
+def same_photoshop_block(a, b):
+    """Whether two Photoshop blocks (the bytes of tag 34377, or None) hold the same resources, the IPTC inside them
+    (block_copy_diff compares its datasets) and its digest apart: exiftool writes both anew with the IPTC."""
+    if a is None or b is None or a == b:
+        return a == b
+    try:
+        x, y = ([r for r in tiffraw.photoshop_resources(v) if r[0] not in (0x0404, 0x0425)] for v in (a, b))
+    except tiffraw.TiffRawError:
+        return False
+    return x == y
 
 
 def unfollowed_pointer(path):
