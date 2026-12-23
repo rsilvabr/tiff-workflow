@@ -639,8 +639,8 @@ def jpeg_blocks(path):
                         xmp = True
                     elif code == 0xE2 and data.startswith(b"ICC_PROFILE\0") and n > 14:
                         parts.setdefault(data[12], data[14:])
-                    elif code == 0xED:
-                        photoshop += data[14:] if data.startswith(b"Photoshop 3.0\0") else data
+                    elif code == 0xED and data.startswith(b"Photoshop 3.0\0"):     # not Adobe_CM, which stands there too
+                        photoshop += data[14:]
             except TiffRawError:
                 pass
     except OSError as e:

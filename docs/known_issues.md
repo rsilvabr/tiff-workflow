@@ -88,7 +88,7 @@ exiftool -r -m -ext tif -ext tiff -if 'not $ExifIFD:DateTimeOriginal' -p '$Direc
 
 **Rounded numbers.** A Fuji camera stores these three values in hundredths; a rounded one is no longer a hundredth. Made for the S3 Pro and S5
 Pro: files of other cameras can be listed although nothing is wrong with them. Running 3.4.1 again mends them. (Exports of Capture One are left out:
-copy-exif did not write them.)
+copy-exif did not write them. A TIFF without `MaxApertureValue` is not listed either, whatever is rounded in it; the files of these two cameras have it.)
 
 ```
 exiftool -r -m -ext tif -ext tiff -if 'not $IFD0:Software =~ /Capture One/ and (($ExifIFD:MaxApertureValue#>0 and abs(abs(200*log($ExifIFD:MaxApertureValue#)/log(2))-int(abs(200*log($ExifIFD:MaxApertureValue#)/log(2))+0.5))>0.02) or ($ExifIFD:ApertureValue#>0 and abs(abs(200*log($ExifIFD:ApertureValue#)/log(2))-int(abs(200*log($ExifIFD:ApertureValue#)/log(2))+0.5))>0.02) or ($ExifIFD:ShutterSpeedValue#>0 and abs(abs(100*log($ExifIFD:ShutterSpeedValue#)/log(2))-int(abs(100*log($ExifIFD:ShutterSpeedValue#)/log(2))+0.5))>0.02))' -p '$Directory/$FileName' .

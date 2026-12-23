@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+import exifgen as g
 from test_audit_round63_blocks import (BYLINE, CAPTION, CITY, HEADLINE, KEYWORD, LIGHTROOM, NS, OK, OWN, alt, bag, block, iptc,
                                        irb, pair, says, xmp)
 from test_audit_round63_landing import MOMENTS, OLD_DATE, at, dated, gone, main, names, shared, windows
@@ -109,6 +110,68 @@ def test_only_a_failure_of_the_blocks_is_tried_again(tmp_path, monkeypatch, caps
     rc, line = main(monkeypatch, capsys, p)
     assert (rc, len(asked)) == (1, 1) and line.startswith("ERROR (exiftool changed what is the TIFF's own: the picture of page 0")
     assert p.tiff.read_bytes() == p.bytes_before and names(p) == ["_DSF1.jpg", "_DSF1.tif"]
+
+
+@pytest.mark.parametrize("said", ["", "Error: Error writing output file - out.tif"], ids=["ended", "disk full"])
+@pytest.mark.parametrize("source", ["EXIF", None])
+def test_a_failure_that_names_no_block_is_none_of_theirs(tmp_path, monkeypatch, capsys, said, source):
+    """An exiftool that was ended (Ctrl+C ends it too) or a full disk: an ERROR at the first try, never the EXIF without its
+    captions, and never "nothing to copy"."""
+    p = pair(tmp_path, LIGHTROOM, **({} if source else {"source": None}))
+    real, tried = tw.exiftool, []
+
+    def ended(args, *a, **k):
+        if "-o" in args:
+            tried.append(True)
+            raise tw.ToolError("exiftool exit 1", said, 1)
+        return real(args, *a, **k)
+    monkeypatch.setattr(tw, "exiftool", ended)
+    rc, line = main(monkeypatch, capsys, p)
+    why = "Error writing output file" if said else "exiftool ended without a word"
+    assert (rc, len(tried)) == (1, 1) and line.startswith("ERROR (exiftool EXIF)") and why in line, line
+    assert p.tiff.read_bytes() == p.bytes_before and names(p) == ["_DSF1.jpg", "_DSF1.tif"]
+
+
+@pytest.mark.parametrize("whose", ["_DSF1.jpg", "_DSF1.tif"])
+def test_blocks_whose_reading_was_cut_off_are_not_left_out(tmp_path, monkeypatch, capsys, whose):
+    """No answer at all is not "cannot be read": the captions would stay out for good."""
+    p = pair(tmp_path, LIGHTROOM, own_xmp=OWN)
+    real = tw.block_reading
+
+    def cut(path, packet=b""):
+        if os.path.basename(path) == whose:
+            raise tw.ToolError("exiftool exit -1073741510", "", -1073741510)
+        return real(path, packet)
+    monkeypatch.setattr(tw, "block_reading", cut)
+    rc, line = main(monkeypatch, capsys, p)
+    assert rc == 1 and line.startswith("ERROR (the XMP and IPTC could not be read - nothing written)"), line
+    assert p.tiff.read_bytes() == p.bytes_before and names(p) == ["_DSF1.jpg", "_DSF1.tif"]
+
+
+def test_nothing_is_tried_again_after_ctrl_c(tmp_path, monkeypatch, capsys):
+    """The gate finds fault with the XMP, and the run is being left: no second file without it."""
+    p = pair(tmp_path, LIGHTROOM, own_xmp=OWN)
+    real, asked = tw.exif_copy_diff, []
+
+    def differs(*a, **k):
+        asked.append(True)
+        monkeypatch.setattr(tw, "tasks_stopping", lambda: True)
+        return real(*a, **k)._replace(changed=["XMP"])
+    monkeypatch.setattr(tw, "exif_copy_diff", differs)
+    rc, line = main(monkeypatch, capsys, p)
+    assert rc == 1 and line.startswith("ERROR (exiftool changed") and len(asked) == 1, line
+    assert p.tiff.read_bytes() == p.bytes_before
+
+
+def test_another_app13_beside_photoshops(tmp_path):
+    """Adobe_CM stands in the same kind of segment: taken for the Photoshop block, it hid that the IPTC names no alphabet."""
+    p = pair(tmp_path, None, iptc((CITY, "\u6771\u4eac".encode("cp932").decode("latin-1"))))
+    plain = p.run()
+    assert "IPTC not copied" in plain, plain
+    jpg = p.source.read_bytes()
+    p.source.write_bytes(jpg[:2] + g.segment(0xED, b"Adobe_CM\x00\x01") + jpg[2:])
+    p.tiff.write_bytes(p.bytes_before)
+    assert p.run() == plain
 
 
 def test_a_change_of_a_block_in_every_try_is_an_error(tmp_path, monkeypatch, capsys):

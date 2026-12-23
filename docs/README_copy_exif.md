@@ -273,7 +273,7 @@ then those of the JPEG it lacks. **The names of a place come together or not at 
 gets none of the JPEG's (`[kept the TIFF's own place names]`). When nothing comes, the TIFF's XMP, IPTC and Photoshop block stay byte for byte. When something comes,
 every other field of the TIFF is read back and must be what it was.
 
-**An XMP or IPTC that makes trouble never costs the EXIF.** It is left out, the line names it (a `WARN`), and the EXIF is written:
+**An XMP or IPTC that makes trouble hardly ever costs the EXIF.** (It does, with an `ERROR` and the photo as it was, in a BigTIFF, when the damaged block belongs to a later page, and with `--compress-zip --output-dir`.) It is left out, the line names it (a `WARN`), and the EXIF is written:
 
 - the JPEG's or the TIFF's is damaged, or holds a property twice;
 - the JPEG brings an IPTC and the TIFF's own has a value longer than the IPTC limits (a keyword of more than 64 bytes, a city of more than 32): ExifTool writes the

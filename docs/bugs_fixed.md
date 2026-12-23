@@ -34,6 +34,12 @@ run of a JPEG that has only XMP warned that it has no EXIF, and a rating of 0 gi
 - **Fix:** `tw.XMP_COPY` names what comes, nothing else; `COPY_STATEMENTS`, `COPY_STARS`, `COPY_PLACE`; `Exif.there`; `Written.gone`; `tw.is_held` asks Windows which programs have the file open.
 - **Files:** `tiff_workflow/common.py`, `tiff_workflow/copy_exif_to_tiff.py`
 
+## v3.4.1 - Audit round 63, after the check of the release
+
+- **Ctrl+C beside an edited JPEG left photos with the EXIF and without the captions, and no line said so.** Ctrl+C ends ExifTool too; `_next_try` took a failure that names no block for a fault of the XMP and wrote again without it. It now tries again only when the failure names a block and the run is not being left (`tw.tasks_stopping`); `_read_blocks` takes an ExifTool without an answer for an `ERROR`, not for blocks that cannot be read. Never in a release. `test_a_failure_that_names_no_block_is_none_of_theirs`, `test_blocks_whose_reading_was_cut_off_are_not_left_out`, `test_nothing_is_tried_again_after_ctrl_c`
+- By the same way a full disk ended as `WARN (nothing to copy)` with a JPEG that has captions and no EXIF. Same tests
+- `tiffraw.jpeg_blocks` joined an `Adobe_CM` segment to the Photoshop block, and an IPTC in Shift-JIS was then copied as Latin. `test_another_app13_beside_photoshops`
+
 ## v3.4.1 - Audit round 63, second half: how copy-exif lands, and the XMP and IPTC of the source
 
 Tests: `tests/test_audit_round63_gate.py` (one planted change for each thing the gate claims to see), `tests/test_audit_round63_landing.py` (the states L0 to L18:

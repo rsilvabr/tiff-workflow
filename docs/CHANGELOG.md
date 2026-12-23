@@ -26,7 +26,7 @@ the [GitHub Releases page](https://github.com/rsilvabr/tiff-workflow/releases).
 - **The camera's values arrive exactly** (f/2.83 was 2.8), and the TIFF's own stay: its resolution (an S3 Pro TIFF went from 300 to 72 dpi with its RAF), its colour tags, `Software` and `ModifyDate`, and its Copyright, Artist, ImageDescription, comment, Explorer's texts and rating when they have a value (every Fuji S3/S5 pair emptied Copyright and comment)
 - An empty text or a number that means "unknown" replaces nothing, nor does a lens named `----` or a serial number of zeros. A date comes with its fraction and time zone, a GPS position with its N or S, E or W, or not at all
 - **From an edited JPEG only captions, keywords, rating, place and rights come** (XMP and IPTC), each only where the TIFF has none; keywords are joined, and the names of a place come together or not at all. Develop and crop settings, faces, histories and dates stay out. Copyright, Artist, description and rating are decided once for EXIF, XMP and IPTC
-- An XMP or IPTC that is damaged, or that ExifTool would spoil by writing it, never costs the EXIF: that block is left out or as it was, and the line names it
+- An XMP or IPTC that is damaged, or that ExifTool would spoil by writing it, does not cost the EXIF: that block is left out or as it was, and the line names it (the few exceptions are in [README_copy_exif.md](README_copy_exif.md))
 - The line says what it did not say: `[date replaced: ...]`, `[kept the TIFF's own Copyright]`, `[may be another photo: ...]`, a tag that did not arrive. The dry run says it too, but for what only ExifTool's writing shows
 
 ### How it is written

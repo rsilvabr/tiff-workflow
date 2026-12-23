@@ -298,7 +298,8 @@ def _read_blocks(p, source, before, without):
     """(tw.BlockCopy, the TIFF's tw.BlockReading or None, what its XMP and IPTC say of tw.COPY_STATEMENTS, whether the
     source's would bring a TIFF without any something): what the XMP and the IPTC of the pair do in this copy. A camera's
     JPEG has none and a Hyper Utility TIFF neither: then nothing is started for them. Blocks that cannot be read are not
-    copied, and the line says so. `without`: see tw.block_copy_plan."""
+    copied, and the line says so; an exiftool that was ended while it read them (Ctrl+C, no answer) is no such block:
+    ToolError. `without`: see tw.block_copy_plan."""
     try:
         xmp, photoshop, _icc = tw.tiffraw.jpeg_blocks(p.jpeg)
     except tw.tiffraw.TiffRawError:         # exif_directories read it a moment ago
@@ -308,7 +309,9 @@ def _read_blocks(p, source, before, without):
     def reading(path, packet=b""):
         try:
             return tw.block_reading(path, packet)
-        except (tw.ToolError, ValueError):
+        except (tw.ToolError, ValueError) as e:
+            if isinstance(e, tw.ToolError) and (tw.tasks_stopping() or not (e.output or "").strip()):
+                raise
             trouble.append(f"the XMP and IPTC of {os.path.basename(path)} cannot be read, none is copied")
             return None
     its = tw.NO_BLOCKS
@@ -390,7 +393,10 @@ def _read_exif(p, icc_policy, without=None):
                 why = "{} tag {} is there twice".format(*min(before.twice))
     if why:
         return None, f"ERROR (the tags of the TIFF cannot be read - nothing written) | {p.tif_name} | {why}"
-    blocks, tiff_blocks, elsewhere, gives = _read_blocks(p, source, before, without)
+    try:
+        blocks, tiff_blocks, elsewhere, gives = _read_blocks(p, source, before, without)
+    except tw.ToolError as e:
+        return None, f"ERROR (the XMP and IPTC could not be read - nothing written) | {p.tif_name} | {tw.one_line(e)}"
     plan = tw.exif_copy_plan(source, before, p.source, elsewhere, blocks.kept)
     warns, notes = [*plan.warns, *blocks.warns], [*plan.notes]
     if blocks.left_out and (plan.changes or blocks.wanted):
@@ -616,8 +622,8 @@ def _dry_refusal(run, p, final_dir, writes):
 class Written(NamedTuple):
     """What _write_exif did; all empty: `side` is right. `error`: the ERROR line. `gone`: the photo is not there any more
     ("gone") or cannot be read ("unknown"), and `side` was finished: it may be the only copy. `fault`: ({which of "XMP" and
-    "IPTC" brought it on}, why) where the failure may lie in these blocks (_next_try), an empty set for "cannot say which";
-    None where it lies elsewhere."""
+    "IPTC" brought it on}, why) where the failure lies in these blocks (_next_try); None, or an empty set, where it lies
+    elsewhere or nobody can say."""
     error: str = ""
     gone: str = ""
     fault: Optional[tuple] = None
@@ -638,8 +644,9 @@ def _next_try(p, exif, fault, without, aside):
     with one more entry in `without` (a block of the source that does not come) or in `aside` (one of the TIFF's own that
     exiftool cannot read: it is taken out for the write and put back as it was, byte for byte), False when nothing is
     left to try. Whatever is wrong with these two never costs the EXIF, and every file is held against the photo by the
-    same gate, the last one too."""
-    if fault is None:
+    same gate, the last one too. A failure that names neither block is none of theirs (a full disk, an exiftool that was
+    ended), and after Ctrl+C nothing is tried again: the captions would stay out, and no line would be read."""
+    if fault is None or not fault[0] or tw.tasks_stopping():
         return False
     named, why = fault
     wanted = {k[:4].rstrip("-:") for k in exif.blocks.wanted}
@@ -699,9 +706,9 @@ def _write_exif(p, exif, side, seen, icc_tag, own, warns, notes, missing, aside)
     paths = [p.jpeg, *parked, side, p.tiff]
     if not copied or re.search("Error opening file", tw.without_paths(out, paths), re.I):
         cannot_open = tw.open_problem(p.tiff)
-        why = cannot_open or _exiftool_sentence(out, paths)
-        return Written(f"ERROR (exiftool EXIF) | {name}{f' | {why}' if why else ''}",
-                       fault=None if cannot_open else (_blocks_named([why]), why or "exiftool wrote nothing"))
+        why = cannot_open or _exiftool_sentence(out, paths) or "exiftool ended without a word"
+        return Written(f"ERROR (exiftool EXIF) | {name} | {why}",
+                       fault=None if cannot_open else (_blocks_named([why]), why))
     if tw.presence(tw.any_path(side)) != "file":
         return Written(f"ERROR (exiftool EXIF) | {name} | exiftool reported success and wrote no file")
     try:
