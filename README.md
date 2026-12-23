@@ -9,7 +9,7 @@ Unified TIFF processing toolkit with four complementary workflows:
 
 **Key feature:** Lossless recompression. ZIP/Deflate is a lossless format — pixel data stays identical, only the compression is re-optimized.
 
-**Current version: v3.4.0** (2026-12-18) · [What's new](#whats-new-in-v340) · [Coming from v3.0.0](docs/command_line.md) · [All releases](docs/CHANGELOG.md)
+**Current version: v3.4.1** (2026-12-23) · [What's new](#whats-new-in-v341) · [Coming from v3.0.0](docs/command_line.md) · [All releases](docs/CHANGELOG.md)
 
 **Windows program, no Python needed:** [tiff-workflow-exe](https://github.com/rsilvabr/tiff-workflow-exe/releases/latest) — unzip and double-click; ExifTool and ImageMagick included.
 
@@ -172,16 +172,16 @@ One line each; the detail is behind each link.
 
 ---
 
-## What's new in v3.4.0
+## What's new in v3.4.1
 
-2026-12-18. The audit release: everything that writes, replaces or deletes a file was reviewed again (audit rounds 35 to 62). Nothing to relearn; most fixes close rare cases.
+2026-12-23. **Copy EXIF, reviewed from end to end.** The other commands write the same files as v3.4.0.
 
-- **Check your older files first:** if you used v3.3.0 or earlier, [known_issues.md](docs/known_issues.md) lists what those versions wrote wrong (most often a tag lost next to the original), how to find the files with one exiftool command, and what to do. Keep your `OLD_TIFFs\` backups until you have looked.
-- **Every rewrite is checked tag by tag, on every page**; a kind of TIFF that ImageMagick or exiftool would write wrong is left as it is, with the reason, and copy-exif leaves a TIFF's own IPTC as it is when the JPEG brings none.
-- **Nothing compressed, restored or deleted without a check:** a compressed output lands by one rename, only over what the run saw there, and Delete OLD_TIFFs lets a backup go only when its copy is proven complete. Do not edit photos in a folder while a run works on it: an edit that keeps the size and the date is not seen.
-- **Diagnose reads every page itself**, many times faster; the padded conversion proves every page before it writes, and writes next to the photo instead of `%TEMP%`.
+- **Check your older files first:** if you used Copy EXIF of v3.4.0 or earlier, the first entry of [known_issues.md](docs/known_issues.md) says what it wrote wrong (rounded values, the JPEG's colour tags and resolution, an emptied Copyright and comment), the ExifTool commands that find such files, and what running it again mends. The picture was never touched.
+- **The camera's values arrive exactly, and the TIFF keeps its own**: Copyright, comment, resolution, colour, rating, captions. From an edited JPEG only captions, keywords, rating, place and rights come, no develop settings.
+- **ExifTool never writes to your photo:** it writes a new file beside it, which is compared with the photo, picture and tags, and then takes its place in one step. An edit saved meanwhile stays.
+- **The line says what happened:** a replaced date, a Copyright that was kept, a JPEG that may be another photo. The dry run says it too.
 
-[Every change](docs/CHANGELOG.md#v340) · [earlier releases](docs/CHANGELOG.md) · [GitHub Releases](https://github.com/rsilvabr/tiff-workflow/releases)
+[Every change](docs/CHANGELOG.md#v341) · [earlier releases](docs/CHANGELOG.md) · [GitHub Releases](https://github.com/rsilvabr/tiff-workflow/releases)
 
 ---
 

@@ -10,35 +10,37 @@ the [GitHub Releases page](https://github.com/rsilvabr/tiff-workflow/releases).
 
 ---
 
-## v3.4.1-dev2
+## v3.4.1
 
-Development version, not published (tag only). Audit round 63, second half: how copy-exif lands, and the XMP and IPTC of the JPEG.
+2026-12-23. `copy-exif`, reviewed from end to end (audit round 63): what it takes from the JPEG, how it writes, and what it says. The other commands write the same files as v3.4.0.
 
-- **`copy-exif` never lets ExifTool write to the photo.** It writes a new file beside it; that file is compared with the photo and the JPEG (the stored picture of every page and every
-  tag that is not copied, byte for byte), and takes the photo's place in one step. A TIFF edited meanwhile stays as it is, and one that was deleted leaves the finished copy. About 0.2 s more per photo of 50 MB
-- A TIFF that is open in another program (an image viewer too) is an `ERROR` after 1.5 seconds and stays as it was; on a network share that could empty the photo's name. `--output-dir` works for
-  read-only TIFFs. A TIFF with SubIFDs is an `ERROR`, nothing written
-- **From an edited JPEG only captions, keywords, rating, place and rights come** (XMP and IPTC), each only where the TIFF has none; keywords are joined. Develop and crop settings stay out. Copyright, Artist and
-  description are decided once for EXIF, XMP and IPTC. A value of the TIFF's IPTC that ExifTool would cut is an `ERROR` now
-- A GPS position comes with its N or S, E or W, or not at all, and 0, 0 is none. Explorer's texts and a rating above 0 stay the TIFF's, named. A lens named `----` and a serial number of zeros are empty
-- A JPEG with a whole EXIF and rubbish around it is read again. A folder whose name ends in a space is worked in again, and an odd folder without a TIFF is no error
+### What you need to do
 
----
+- **If you used `copy-exif` of v3.4.0 or earlier, read the first entry of [known_issues.md](known_issues.md)**: those versions rounded some EXIF values, put the JPEG's colour tags and resolution on the TIFF, and emptied its Copyright and comment. The page has the commands that find such files. Running `copy-exif` again mends most of it
+- **Do a dry run first if you corrected dates in your TIFFs**: the date of the JPEG replaces the TIFF's, as always, and now the line says so (`[date replaced: A -> B]`)
+- Close the photos in other programs before a run: a TIFF that is open somewhere, in a viewer too, is an `ERROR` after 1.5 seconds and stays as it was
+- With `--fail-on-warn` more runs end with exit code 1: a line that has something to say is a `WARN` now. An ordinary Fuji pair ends in a plain `OK`
 
-## v3.4.1-dev1
+### What is copied
 
-Development version, not published (tag only). Audit round 63, first half: what copy-exif carries, and small safe repairs. **Files copy-exif wrote
-before need a look: [known_issues.md](known_issues.md), first entry.**
+- **The camera's values arrive exactly** (f/2.83 was 2.8), and the TIFF's own stay: its resolution (an S3 Pro TIFF went from 300 to 72 dpi with its RAF), its colour tags, `Software` and `ModifyDate`, and its Copyright, Artist, ImageDescription, comment, Explorer's texts and rating when they have a value (every Fuji S3/S5 pair emptied Copyright and comment)
+- An empty text or a number that means "unknown" replaces nothing, nor does a lens named `----` or a serial number of zeros. A date comes with its fraction and time zone, a GPS position with its N or S, E or W, or not at all
+- **From an edited JPEG only captions, keywords, rating, place and rights come** (XMP and IPTC), each only where the TIFF has none; keywords are joined, and the names of a place come together or not at all. Develop and crop settings, faces, histories and dates stay out. Copyright, Artist, description and rating are decided once for EXIF, XMP and IPTC
+- An XMP or IPTC that is damaged, or that ExifTool would spoil by writing it, never costs the EXIF: that block is left out or as it was, and the line names it
+- The line says what it did not say: `[date replaced: ...]`, `[kept the TIFF's own Copyright]`, `[may be another photo: ...]`, a tag that did not arrive. The dry run says it too, but for what only ExifTool's writing shows
 
-- **`copy-exif` copies the camera's values exactly** (f/2.83 was 2.8), and leaves the TIFF's own alone: its resolution (an S3 Pro TIFF went from 300 to 72 dpi with
-  its RAF), its colour tags, `Software` and `ModifyDate`, and its Copyright, Artist, ImageDescription and UserComment when they have text (every Fuji S3/S5 pair emptied Copyright and
-  comment). An empty text or a number that means "unknown" replaces nothing. A date comes with its fraction and zone, or not at all
-- Its line says what it did not say: `[date replaced: A -> B]`, `[kept the TIFF's own Copyright]`, `[may be another photo: ...]`, a tag that did not arrive, a rebuilt maker note. Each is a `WARN` (the maker note only a remark since dev2); the
-  first three are in the dry run too. An ordinary Fuji pair ends in a plain `OK`
-- A JPEG without EXIF is `WARN (nothing to copy: ...)`, one that cannot be read an `ERROR`, and so is a TIFF whose tags cannot be read (it got its EXIF unchecked). A failure gives ExifTool's own reason
+### How it is written
+
+- **ExifTool never writes to the photo.** It writes a new file beside it; that file is compared with the photo and the JPEG (the stored picture of every page and every tag that is not copied, byte for byte), and takes the photo's place in one step. A TIFF edited meanwhile stays as it is, and one that was deleted leaves the finished copy. About 0.2 s more per photo of 50 MB
+- On a network share a photo that was open in another program could vanish and leave only `<photo>_exiftool_tmp`: not any more
+- `--output-dir` works for read-only TIFFs. A TIFF with SubIFDs is an `ERROR`, nothing written
+- A JPEG without EXIF is `WARN (nothing to copy: ...)`, one that cannot be read an `ERROR`, and so is a TIFF whose tags cannot be read (it got its EXIF unchecked). A failure gives ExifTool's own reason. A JPEG with a whole EXIF and rubbish around it is read
+
+### All commands
+
 - A damaged ZIP (Deflate) strip on a later page is an `ERROR` in `compress` and `copy-exif --compress-zip`; only the first page's compression decided whether it was looked for
 - An edit saved during a run that keeps the size and the date (`exiftool -P`) is seen and stays
-- A folder whose name ends in a dot is an `ERROR` and is not read (Windows opened another one by that name), also as `--input-dir`. An input folder that cannot be listed is an `ERROR`, exit code 1
+- A folder whose name ends in a dot is an `ERROR` and is not read when it holds a TIFF (Windows opened another one by that name), also as `--input-dir`. An input folder that cannot be listed is an `ERROR`, exit code 1
 - A History entry that ExifTool left out is said (`[history not written]`), and the padded conversion then leaves the photo as it is
 - `tools/move_old_backups.py` never replaces a file it may not look at, and a `--source` that is not there is an error
 - A temp folder path (`TMP`) over 260 characters is said at once; until now every command hung without a word
