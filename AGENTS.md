@@ -98,7 +98,9 @@ starts it.
   filled one, whatever the tag, nor does a number that says "unknown"; a date goes with its fraction and zone or not at all (`EXIF_DATES`); by
   value, `-EXIF:All#`; what belongs together comes together (`GPS_POSITIONS`, `GPS_REFERENCES`, `EXIF_STARS`). **Its XMP and IPTC are ONE closed list too**
   (`tw.XMP_COPY`, `block_copy_plan`, `block_copy_args`, `block_copy_diff`; the owner's decision 2: captions, keywords, rating, place, rights): by name, the TIFF's own always stays,
-  keywords are joined (`-+TAG` adds only to a list queued in the same command: `-tagsfromfile @ -TAG` first, or the TIFF's go), `COPY_STATEMENTS` are decided once for EXIF, XMP and IPTC; a block that is not sound is never written into.
+  keywords are joined (`-+TAG` adds only to a list queued in the same command: `-tagsfromfile @ -TAG` first, or the TIFF's go), `COPY_STATEMENTS` and the rating are decided once for EXIF, XMP and IPTC, the names of a place
+  (`COPY_PLACE`) come together or not at all; a block that is not sound (`tw.iptc_unsound` too: ExifTool does not see a cut dataset nor letters it takes for Latin) is never written into. **Whatever is wrong with an XMP or IPTC never costs the
+  EXIF** (`_next_try`: the source's block stays out, or the TIFF's own is taken out for the write and put back byte for byte); the gate is the same for every try, and a change of anything else is an ERROR at once.
   **exiftool never writes to the photo** (round 63b; ET-01): `-o` to a temp sibling, `tw.exif_copy_diff` (tiffraw, never exiftool or ImageMagick) says that nothing of the TIFF's own changed -- else ERROR, nothing lands --, the
   photo's date, `tw.land_over_photo` (one rename, only while the photo is the file read: `tw.file_identity`). `-overwrite_original` stands in `_restore_metadata_args` alone, on files of ours. The gate cannot see a
   wrong maker note. A new claim of a gate needs a planted change in `test_audit_round63_gate.py` or `_blocks.py`. What does not arrive, a replaced date and a text kept against the JPEG's are WARNs, in every run where they are true. A TIFF or a source

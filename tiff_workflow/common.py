@@ -3106,19 +3106,45 @@ def _same_maker_note(a, b):
 #
 # From a JPEG edited in a catalogue program come its captions, keywords, rating, place and rights, by name, each
 # into its own group, and only where the TIFF has nothing: its crop and develop settings, dates and history belong
-# to the JPEG (the owner's decision 2). What is not on this list is left out and its group named. A packet that
+# to the JPEG (the owner's decision 2). What is not on this list is left out and named. A packet that
 # brings nothing -- a Nikon's own says rating 0 -- leaves the TIFF's blocks as they are, byte for byte.
 
-_ALL: tuple = ("all but", frozenset())
-#: {XMP group: which of its properties come}. dc:Relation and dc:Identifier are marks of files (jxl-photo writes
-#: there what a JPEG was made from, and that it is a reduced copy), dc:Format and dc:Type its kind.
-XMP_COPY = {"dc": ("all but", frozenset({"Format", "Type", "Relation", "Identifier", "Date"})),
-            "xmp": ("only", frozenset({"Rating", "Label"})),
-            "photoshop": ("only", frozenset({
-                "Headline", "CaptionWriter", "AuthorsPosition", "Credit", "Source", "City", "State", "Country",
-                "TransmissionReference", "Instructions", "Category", "SupplementalCategories", "Urgency"})),
-            **{g: _ALL for g in ("iptcCore", "iptcExt", "xmpRights", "lr", "cc", "plus", "digiKam", "microsoft", "mwg-kw",
-                                 "acdsee", "mediapro")}}
+#: {XMP group: the properties of it that come}: a list of what comes, so that what a program adds tomorrow stays out.
+#: Left out on purpose: dc:Relation and dc:Identifier, marks of files (jxl-photo writes there what a JPEG was made
+#: from, and that it is a reduced copy), dc:Format and dc:Type, its kind; the faces (iptcExt:ImageRegion: places in the
+#: JPEG's picture), histories, lens corrections, sizes, dates and the camera.
+XMP_COPY = {group: frozenset(names.split()) for group, names in {
+    "dc": "Title Description Creator Subject Rights Publisher Contributor Coverage Language Source",
+    "xmp": "Rating Label",
+    "photoshop": "Headline CaptionWriter AuthorsPosition Credit Source City State Country TransmissionReference "
+                 "Instructions Category SupplementalCategories Urgency",
+    "iptcCore": "AltTextAccessibility CountryCode CreatorContactInfo ExtDescrAccessibility IntellectualGenre Location "
+                "Scene SubjectCode",
+    "iptcExt": "AboutCvTerm AdditionalModelInformation ArtworkOrObject ControlledVocabularyTerm CopyrightYear "
+               "DigitalSourceType EmbdEncRightsExpr Event EventID Genre LinkedEncRightsExpr LocationCreated LocationShown "
+               "ModelAge OrganisationInImageCode OrganisationInImageName PersonInImage PersonInImageWDetails "
+               "ProductInImage RegistryID",
+    "xmpRights": "Certificate Marked Owner UsageTerms WebStatement",
+    "lr": "HierarchicalSubject WeightedFlatSubject",
+    "cc": "AttributionName AttributionURL DeprecatedOn Jurisdiction LegalCode License MorePermissions Permits "
+          "Prohibits Requires UseGuidelines",
+    "plus": "AdultContentWarning CopyrightOwner CopyrightOwnerImageID CopyrightRegistrationNumber CopyrightStatus "
+            "CreditLineRequired Custom1 Custom2 Custom3 Custom4 Custom5 Custom6 Custom7 Custom8 Custom9 Custom10 "
+            "DataMining EndUser FirstPublicationDate ImageAlterationConstraints ImageCreator ImageCreatorImageID "
+            "ImageDuplicationConstraints ImageFileConstraints ImageSupplier ImageSupplierImageID ImageType LicenseEndDate "
+            "LicenseID LicenseStartDate LicenseTransactionDate Licensee LicenseeImageID LicenseeImageNotes "
+            "LicenseeProjectReference LicenseeTransactionID Licensor LicensorImageID LicensorNotes LicensorTransactionID "
+            "MediaConstraints MediaSummaryCode MinorModelAgeDisclosure ModelReleaseID ModelReleaseStatus OtherConditions "
+            "OtherConstraints OtherImageInfo OtherLicenseDocuments OtherLicenseInfo OtherLicenseRequirements PLUSVersion "
+            "ProductOrServiceConstraints PropertyReleaseID PropertyReleaseStatus RegionConstraints Reuse "
+            "TermsAndConditionsText TermsAndConditionsURL",
+    "digiKam": "CaptionsAuthorNames ColorLabel PickLabel TagsList",
+    "microsoft": "LastKeywordIPTC LastKeywordXMP RatingPercent",
+    "mwg-kw": "KeywordInfo",
+    "acdsee": "Author Caption Categories Collections Keywords Notes Rating Tagged",
+    "mediapro": "CatalogSets Event Location People Status UserFields"}.items()}
+#: Groups whose other properties are left out without a word: every camera and program fills them in.
+_XMP_COPY_QUIET = frozenset({"dc", "xmp", "photoshop"})
 #: Lists of keywords: the TIFF's stay, and those of the source it lacks come after them.
 COPY_KEYWORDS = frozenset({"XMP-dc:Subject", "XMP-lr:HierarchicalSubject", "XMP-lr:WeightedFlatSubject",
                            "XMP-digiKam:TagsList", "XMP-microsoft:LastKeywordXMP", "XMP-microsoft:LastKeywordIPTC",
@@ -3127,9 +3153,18 @@ COPY_KEYWORDS = frozenset({"XMP-dc:Subject", "XMP-lr:HierarchicalSubject", "XMP-
 #: What a photo says once, in three places: decided once for all of them (a TIFF must not say "(c) A" in its EXIF
 #: and "(c) B" in its XMP).
 COPY_STATEMENTS = {"Copyright": (("IFD0", 33432), "XMP-dc:Rights", "IPTC:CopyrightNotice"),
-                   "Artist": (("IFD0", 315), "XMP-dc:Creator", "IPTC:By-line"),
-                   "ImageDescription": (("IFD0", 270), "XMP-dc:Description", "IPTC:Caption-Abstract")}
+                   "Artist": (("IFD0", 315), "XMP-dc:Creator", "IPTC:By-line", "XMP-acdsee:Author"),
+                   "ImageDescription": (("IFD0", 270), "XMP-dc:Description", "IPTC:Caption-Abstract", "XMP-acdsee:Caption")}
 _STATEMENT_OF = {key: name for name, keys in COPY_STATEMENTS.items() for key in keys}
+#: The rating is a fourth (EXIF_STARS in the EXIF): the stars, and Windows' percent of them.
+COPY_STARS = ("XMP-xmp:Rating", "XMP-acdsee:Rating")
+_COPY_RATINGS = (*COPY_STARS, "XMP-microsoft:RatingPercent")
+#: The names of a place are one thing, as a GPS position is: a TIFF with one of its own gets none of another place.
+COPY_PLACE = frozenset({"XMP-photoshop:City", "XMP-photoshop:State", "XMP-photoshop:Country", "XMP-iptcCore:Location",
+                        "XMP-iptcCore:CountryCode", "XMP-iptcExt:LocationCreated", "XMP-iptcExt:LocationShown",
+                        "XMP-mediapro:Location", "IPTC:City", "IPTC:Sub-location", "IPTC:Province-State",
+                        "IPTC:Country-PrimaryLocationCode", "IPTC:Country-PrimaryLocationName", "IPTC:ContentLocationCode",
+                        "IPTC:ContentLocationName"})
 #: An IPTC date and its time are one moment.
 _IPTC_MOMENTS = {f"IPTC:{part}": day for day, clock in (
     ("DateCreated", "TimeCreated"), ("DigitalCreationDate", "DigitalCreationTime"), ("DateSent", "TimeSent"),
@@ -3182,6 +3217,56 @@ def block_reading(path, packet=b""):
     return BlockReading(values, trouble["XMP"], trouble["IPTC"], tuple(dict.fromkeys(twice)))
 
 
+#: Bytes that Latin text has at most as a sign of its own (Windows-1252), and those it hardly ever has.
+_IPTC_NOT_LATIN = re.compile(rb"[\x80-\xff]{3}|[\x81\x83\x86-\x89\x8b\x8d\x8f\x90\x98\x9b\x9d]")
+
+
+def _iptc_letters_unclear(text):
+    """Whether the bytes of an IPTC text whose block does not say that it is UTF-8 may be anything but the Latin that
+    exiftool takes them for: UTF-8 as it is, Shift-JIS, Cyrillic. Rather once too often: then the source's IPTC stays
+    out, else the TIFF's Japanese is written anew as `\u0152\u00a9\u201do`, which reads the same to exiftool."""
+    if text.isascii():
+        return False
+    try:
+        text.decode("utf-8")
+        return True
+    except UnicodeDecodeError:
+        pass
+    if _IPTC_NOT_LATIN.search(text.replace(b"\xab\xa0", b" ").replace(b"\xa0\xbb", b" ")):
+        return True
+    try:                                    # one or two Japanese characters and nothing else
+        return text[0] < 0xA0 and all(ord(c) > 0xFF for c in text.decode("cp932"))
+    except UnicodeDecodeError:
+        return False
+
+
+def iptc_unsound(iptc, photoshop, of_tiff=False):
+    """Why an IPTC must not be read as it stands or written anew, or "": a dataset is cut (exiftool drops it, exit 0),
+    its letters are of an alphabet it does not name, or, `of_tiff`, it stands only in the Photoshop block (exiftool
+    then writes a second one beside it, MT-12). `iptc`: the bytes of tag 33723 or None; `photoshop`: those of the
+    Photoshop block. "" too for what exiftool judges itself, a block that is no IPTC at all."""
+    try:
+        inside = [v for rid, v in tiffraw.photoshop_resources(photoshop or b"") if rid == 0x0404 and v.strip(b"\0")]
+    except tiffraw.TiffRawError:
+        inside = []
+    if of_tiff and inside and not iptc:
+        return "it stands only in the Photoshop block"
+    for block in [iptc or b"", *inside]:
+        if block[:1] != b"\x1c":
+            continue
+        try:
+            sets = tiffraw.iptc_datasets(block)
+        except tiffraw.TiffRawError as e:
+            if "marker" in str(e):          # exiftool says so too
+                continue
+            return one_line(e)
+        # record 2 but its version, a picture of the caption and the preview: texts
+        if not any(r == 1 and n == 90 and v.startswith(b"\x1b%G") for r, n, v in sets) and any(
+                r == 2 and n not in (0, 125, 200, 201, 202) and _iptc_letters_unclear(v) for r, n, v in sets):
+            return "it does not say which alphabet its letters are of"
+    return ""
+
+
 class BlockCopy(NamedTuple):
     """What the copy does with the XMP and the IPTC (block_copy_plan)."""
     copy: tuple = ()        # "XMP-dc:Title", "IPTC:City": copied by name, the TIFF has none
@@ -3198,10 +3283,15 @@ def _block_empty(key, value):
     if isinstance(value, dict):
         return all(_block_empty("", v) for v in value.values())
     if isinstance(value, list):
-        return all(_block_empty("", v) for v in value)
+        return all(_block_empty(key, v) for v in value)
     if value is None or not str(value).strip("\0 \t\r\n"):
         return True
     return key.split(":")[-1] in ("Rating", "RatingPercent") and str(value).strip() in ("0", "0.0")
+
+
+def _rating(value):
+    """A rating as a number, or None: `4,0`, `high` and a list are none."""
+    return float(value) if re.fullmatch(r"[+-]?\d{1,4}(\.\d+)?", str(value).strip()) else None
 
 
 def _block_text(value):
@@ -3226,29 +3316,33 @@ def exif_statements(tiff):
 
 
 def block_statements(reading):
-    """The same of the XMP and the IPTC of a BlockReading."""
+    """The same of the XMP and the IPTC of a BlockReading. A rating that is no number stays the text it is: it equals none
+    of the source's."""
     out: dict = {name: [] for name in (*COPY_STATEMENTS, "Rating")}
     for key, value in reading.values.items():
         tag = iptc_tag(key)
         name = _STATEMENT_OF.get(f"IPTC:{tag}" if tag else _block_base(key))
-        if not _block_empty(key, value) and (name or key == "XMP-xmp:Rating"):
-            out[name or "Rating"] += [_block_text(value)] if name else [float(v) for v in _as_list(value)]
+        if not _block_empty(key, value) and (name or key in COPY_STARS):
+            out[name or "Rating"] += [_block_text(value)] if name else [
+                str(v) if _rating(v) is None else _rating(v) for v in _as_list(value)]
     return out
 
 
-def block_copy_plan(source, tiff, exif_says):
+def block_copy_plan(source, tiff, exif_says, without=None):
     """What of the BlockReading `source` comes to the TIFF, whose own is `tiff` and whose EXIF says `exif_says`
     (exif_statements): a BlockCopy. What the TIFF has filled in stays, whatever the source says; the line names it
-    where the two differ. Keywords are joined. Reads nothing."""
+    where the two differ. Keywords are joined; the names of a place come together or not at all (COPY_PLACE). `without`:
+    {"XMP" or "IPTC": why nothing of that block may come}. Reads nothing."""
     copy, merge, wanted, kept, left_out, cannot, warns = [], [], {}, [], [], [], []
     values: dict = {}
     for key, value in source.values.items():
         group, _, tag = key.partition(":")
         if group.startswith("XMP-"):
-            how, names = XMP_COPY.get(group[4:], ("only", frozenset()))
-            if (tag.split("-")[0] in names) != (how == "only"):
+            if tag.split("-")[0] not in XMP_COPY.get(group[4:], ()):
                 if group[4:] not in (*XMP_COPY, "x", "rdf", "xmpNote"):
                     left_out.append(group[4:])
+                elif group[4:] in XMP_COPY and group[4:] not in _XMP_COPY_QUIET and not _block_empty(key, value):
+                    left_out.append(f"{group[4:]}:{tag}")
                 continue
         elif iptc_tag(key) and f"IPTC:{tag}" not in _BLOCK_OWN:
             key = f"IPTC:{tag}"
@@ -3258,17 +3352,23 @@ def block_copy_plan(source, tiff, exif_says):
                 continue
         else:
             continue
-        if key in source.twice:         # which of the two?
+        if _block_empty(key, value):
+            continue
+        if key in source.twice or (key in _COPY_RATINGS and _rating(value) is None):    # which of the two? how many?
             cannot.append(key)
-        elif not _block_empty(key, value):
+        else:
             values.setdefault(key, value)
     own_trouble = tiff.xmp_trouble or (f"{tiff.twice[0]} stands in it twice" if tiff.twice else "")
     for block, its, own in (("XMP", source.xmp_trouble, own_trouble), ("IPTC", source.iptc_trouble, tiff.iptc_trouble)):
         there = [k for k in values if k.startswith(block)]
         if its or (own and there):
             warns.append(f"{block} not copied, the {'source' if its else 'TIFF'}'s is not sound: {its or own}")
-            for key in there:
-                del values[key]
+        elif there and block in (without or {}):
+            warns.append(f"{block} not copied: {without[block]}")
+        else:
+            continue
+        for key in there:
+            del values[key]
     mine: dict = {}
     for key, value in tiff.values.items():
         if not _block_empty(key, value):
@@ -3279,11 +3379,14 @@ def block_copy_plan(source, tiff, exif_says):
     moments = {_IPTC_MOMENTS[k] for k in mine if k in _IPTC_MOMENTS}
     moments = {day for day in moments if any(not _same_value(v, mine.get(k)) for k, v in values.items()
                                              if _IPTC_MOMENTS.get(k) == day)}
-    its_rating = [float(values["XMP-xmp:Rating"])] if "XMP-xmp:Rating" in values else []
+    stars = {key: _rating(values[key]) for key in COPY_STARS if key in values}
+    own_place = any(_block_base(k) in COPY_PLACE for k in mine)
     for key, value in values.items():
-        name = _STATEMENT_OF.get(_block_base(key)) or (
-            "Rating" if key in ("XMP-xmp:Rating", "XMP-microsoft:RatingPercent") else None)
-        if key in mine and key not in COPY_KEYWORDS:
+        name = _STATEMENT_OF.get(_block_base(key)) or ("Rating" if key in _COPY_RATINGS else None)
+        if own_place and _block_base(key) in COPY_PLACE:
+            if key not in mine or (not _same_value(value, mine[key]) and _block_text(value) != _block_text(mine[key])):
+                kept.append("place names")
+        elif key in mine and key not in COPY_KEYWORDS:
             if not _same_value(value, mine[key]) and _block_text(value) != _block_text(mine[key]):
                 kept.append(name or key)
         elif key in COPY_KEYWORDS and key in mine:
@@ -3295,7 +3398,8 @@ def block_copy_plan(source, tiff, exif_says):
         elif _IPTC_MOMENTS.get(key) in moments:
             kept.append(f"IPTC:{_IPTC_MOMENTS[key]}")
         elif name and said[name] and not (
-                its_rating and its_rating[0] in said[name] if name == "Rating" else _block_text(value) in said[name]):
+                stars.get(key, next(iter(stars.values()), None)) in said[name] if name == "Rating"
+                else _block_text(value) in said[name]):
             kept.append(name)
         elif not name and _block_base(key) in bases:        # it has that text in another language
             kept.append(key)
@@ -4959,7 +5063,8 @@ LANDING_WAITS = (0.05, 0.1, 0.2, 0.4, 0.8)
 
 def is_held(path):
     """Whether another program has the file at `path` open, whatever it lets others do meanwhile: a viewer that
-    allows deleting still stops the rename that replaces it. False where the system cannot tell."""
+    allows deleting still stops the rename that replaces it, and so does a program that asked for the attributes alone,
+    which no way of opening the file shows: the system is asked who has it. False where it cannot tell."""
     if os.name != "nt":
         return False
     try:
@@ -4973,7 +5078,15 @@ def is_held(path):
         handle = k32.CreateFileW(any_path(path), 0x80000000, 0, None, 3, 0, None)
         if handle is None or handle == wintypes.HANDLE(-1).value:
             return ctypes.get_last_error() == 32        # ERROR_SHARING_VIOLATION
-        k32.CloseHandle(handle)
+        try:
+            ask = ctypes.WinDLL("ntdll").NtQueryInformationFile
+            ask.argtypes = [wintypes.HANDLE, ctypes.c_void_p, ctypes.c_void_p, wintypes.ULONG, ctypes.c_int]
+            status, found = (ctypes.c_size_t * 2)(), (ctypes.c_size_t * 256)()
+            # FileProcessIdsUsingFileInformation: how many, then their ids
+            if ask(handle, status, found, ctypes.sizeof(found), 47) == 0:
+                return any(pid != os.getpid() for pid in found[1:1 + (found[0] & 0xFFFFFFFF)])
+        finally:
+            k32.CloseHandle(handle)
     except (OSError, AttributeError, ValueError):
         pass
     return False
@@ -5000,8 +5113,8 @@ def land_over_photo(side, photo, seen, stop=lambda: False):
             move_file_replacing(any_path(side), any_path(photo))
             return "same", ""
         except PermissionError as e:    # held (5 or 32), or not allowed
-            why = "it is open in another program" if getattr(e, "winerror", None) == 32 or is_held(photo) else one_line(
-                without_paths(e, [side, photo, any_path(side), any_path(photo)]))
+            why = "it is open in another program" if getattr(e, "winerror", None) == 32 or is_held(photo) else (
+                f"Windows does not let it be replaced ({one_line(e.strerror or type(e).__name__)})")
         except OSError as e:
             return "same", one_line(e)
     return "same", why or "it is open in another program"

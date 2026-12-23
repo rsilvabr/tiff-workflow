@@ -550,15 +550,16 @@ def test_copy_exif_compress_zip_keeps_the_tiffs_own_iptc(tmp_path, monkeypatch, 
 def test_a_jpeg_that_brings_iptc_still_relabels_the_tiffs_own(tmp_path, monkeypatch, capsys):
     """Round 28's reason for the self-copy, unchanged: a TIFF with a Latin caption (no charset) and a JPEG
     with a UTF-8 keyword -- the caption is relabelled, the keyword arrives (test_round28_backends.py and
-    test_audit_round48.py pin it too). A value over the IIM limit was still cut; since round 63b nothing is written."""
+    test_audit_round48.py pin it too). A value over the IIM limit was still cut; since v3.4.1 the TIFF's IPTC
+    then stays as it is and the EXIF alone comes."""
     root = tmp_path / HOSTILE
     root.mkdir()
     latin = tiffdirs.ds(2, 120, "S\xe3o Paulo".encode("latin-1"))
     f = tiffdirs.build(root / "a [1] 50%off.tif", [dict(iptc=latin + tiffdirs.ds(2, 90, "C" * 40))])
     camera_jpeg(f.with_suffix(".jpg"), tmp_path / "plain", "-IPTC:CodedCharacterSet=UTF8", "-IPTC:Keywords=伊豆沼")
-    was = f.read_bytes()
+    was = datasets(f)
     rc, out = copy_exif(root, monkeypatch, capsys)
-    assert rc == 1 and "ERROR (exiftool changed what is the TIFF's own: IPTC:City" in out and f.read_bytes() == was, out
+    assert rc == 0 and "[IPTC not copied: exiftool would change the TIFF's own IPTC:City]" in out and datasets(f) == was, out
     tiffdirs.build(f, [dict(iptc=latin + tiffdirs.ds(2, 90, "C" * 32))])
     rc, out = copy_exif(root, monkeypatch, capsys)
     assert rc == 0 and f"OK | {f.name}" in out, out
@@ -615,9 +616,9 @@ def test_the_self_copy_runs_only_when_the_jpeg_brings_iptc(tmp_path, monkeypatch
     seen = spy_self_copy(monkeypatch)
     calls = count_exiftool(monkeypatch)
     rc, out = copy_exif(root, monkeypatch, capsys)
-    assert seen == [jpeg == "keyword"], (jpeg, out)
-    if jpeg == "keyword":           # its long values would be cut: refused (round 63b)
-        assert rc == 1 and "ERROR (exiftool changed what is the TIFF's own: IPTC:" in out, out
+    assert seen == [True, False][jpeg != "keyword":], (jpeg, out)
+    if jpeg == "keyword":           # its long values would be cut: written again without the JPEG's IPTC (v3.4.1)
+        assert rc == 0 and "[IPTC not copied: exiftool would change the TIFF's own IPTC:" in out, out
     else:
         assert rc == 0 and f"OK | {f.name}" in out, out
     assert blocks(f) == was
@@ -625,7 +626,7 @@ def test_the_self_copy_runs_only_when_the_jpeg_brings_iptc(tmp_path, monkeypatch
     # looked up, for the EXIF date changes); the written file when something came
     read = [Path(c[-1]).name for c in iptc_reads(calls)]
     assert read[:2] == {"camera": [f.name]}.get(jpeg, [jpg.name, f.name]) and len(read) == {
-        "camera": 1, "charset only": 2, "keyword": 3}[jpeg], read
+        "camera": 1, "charset only": 2, "keyword": 5}[jpeg], read
 
 
 @need_tools

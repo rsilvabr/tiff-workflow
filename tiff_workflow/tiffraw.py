@@ -501,6 +501,17 @@ def _jpeg_exif(f, start, end):
     return bytes(blocks[0]), any(b != blocks[0] for b in blocks[1:])
 
 
+def jpeg_exif_block(path):
+    """The bytes of the EXIF block of a JPEG or of the JPEG inside a Fuji RAF, the one exif_directories reads, or b"".
+    TiffRawError as there."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            return _jpeg_exif(f, *_jpeg_place(f, f.tell()))[0] or b""
+    except OSError as e:
+        raise TiffRawError(f"cannot read {path}: {e}") from e
+
+
 def _jpeg_segments(f, at, end):
     """(marker code, where its data starts, how many bytes) of each segment of a JPEG up to its picture. Bytes
     between two segments that belong to none are passed over, as exiftool does. TiffRawError where the file ends
@@ -606,10 +617,11 @@ def _exif_entries(f, bo, big, offset, size, name, budget):
 
 
 def jpeg_blocks(path):
-    """What else than EXIF a JPEG, or the JPEG inside a Fuji RAF, holds before its picture: (has it XMP, has it a
-    Photoshop block -- where a JPEG keeps its IPTC --, the bytes of its colour profile or b""). TiffRawError as
+    """What else than EXIF a JPEG, or the JPEG inside a Fuji RAF, holds before its picture: (has it XMP, the bytes of
+    its Photoshop block -- where a JPEG keeps its IPTC --, those of its colour profile; b"" for none). TiffRawError as
     exif_directories; a file cut after them is read as far as it goes."""
-    xmp = photoshop = False
+    xmp = False
+    photoshop = b""
     parts = {}
     try:
         with open(path, "rb") as f:
@@ -628,7 +640,7 @@ def jpeg_blocks(path):
                     elif code == 0xE2 and data.startswith(b"ICC_PROFILE\0") and n > 14:
                         parts.setdefault(data[12], data[14:])
                     elif code == 0xED:
-                        photoshop = True
+                        photoshop += data[14:] if data.startswith(b"Photoshop 3.0\0") else data
             except TiffRawError:
                 pass
     except OSError as e:

@@ -175,7 +175,7 @@ def second(**dirs):
     ("stray bytes before it", b"\0\xff\0\x12", b"", 0), ("a cut after it", b"", b"", 60),
     ("a cut inside the next segment", b"", b"\xff\xe2\x70\0", 0)])
 def test_rubbish_around_a_whole_exif(tmp_path, raf, what, before, after, cut):
-    """The check of 63a, minor 4: v3.4.0 copied these, 3.4.1-dev1 refused them."""
+    """The check of 63a, minor 4: v3.4.0 copied these, the first half of the round refused them."""
     whole = tr.exif_directories(g.jpeg(tmp_path / "a.jpg", **CAMERA))
     data = g.jpeg_bytes(g.block(**CAMERA), before, after)
     data = data[:len(data) - cut]

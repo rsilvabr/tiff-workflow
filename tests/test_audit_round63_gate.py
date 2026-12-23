@@ -262,12 +262,12 @@ def test_the_tiffs_own_note_written_anew(tmp_path, monkeypatch, reading, said):
 def test_two_blocks_of_a_jpeg_beside_its_exif(tmp_path):
     """tiffraw.jpeg_blocks: what the plan asks before it starts exiftool for the XMP and the IPTC."""
     xmp = g.segment(0xE1, b"http://ns.adobe.com/xap/1.0/\0<x/>")
-    irb = g.segment(0xED, b"Photoshop 3.0\0")
+    irb = g.segment(0xED, b"Photoshop 3.0\0" + b"8B") + g.segment(0xED, b"Photoshop 3.0\0" + b"IM")
     icc = g.segment(0xE2, b"ICC_PROFILE\0\2\2two") + g.segment(0xE2, b"ICC_PROFILE\0\1\2one ")
-    for after, want in ((b"", (False, False, b"")), (xmp, (True, False, b"")), (irb + icc, (False, True, b"one two")),
-                        (icc + b"\0\0" + xmp, (True, False, b"one two"))):
+    for after, want in ((b"", (False, b"", b"")), (xmp, (True, b"", b"")), (irb + icc, (False, b"8BIM", b"one two")),
+                        (icc + b"\0\0" + xmp, (True, b"", b"one two"))):
         assert tr.jpeg_blocks(g.jpeg(tmp_path / "a.jpg", after=after, **SOURCE)) == want
-    assert tr.jpeg_blocks(g.raf(tmp_path / "a.raf", **SOURCE)) == (False, False, b"")
+    assert tr.jpeg_blocks(g.raf(tmp_path / "a.raf", **SOURCE)) == (False, b"", b"")
     for bad in (b"", b"\x89PNG"):
         (tmp_path / "b.jpg").write_bytes(bad)
         with pytest.raises(tr.TiffRawError):

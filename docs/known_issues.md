@@ -76,13 +76,22 @@ ICC profile never changed. In the TIFF:
 3. What was replaced does not come back that way. The commands below find it and say what can be done.
 
 The commands only list files, but for those that say so. Go into the folder first (`cd`). In PowerShell a folder with `[ ]` in its name needs
-`Set-Location -LiteralPath '...'`: `cd` says that it does not exist, and the command then runs in the folder you were in. In PowerShell:
+`Set-Location -LiteralPath '...'`: `cd` says that it does not exist, and the command then runs in the folder you were in. **Look at the folder in the prompt before you
+run a command that writes**: Windows PowerShell 5.1 started in a folder with `[ ]` stands in `C:\Windows\System32\WindowsPowerShell\v1.0`. In PowerShell:
 
-**Rounded numbers.** A Fuji camera stores these three values in hundredths; a rounded one is no longer a hundredth. Made for the S3 Pro and S5
-Pro: files of other cameras can be listed although nothing is wrong with them. Running 3.4.1 again mends them.
+**A TIFF without its EXIF.** The commonest case, and no fault of any version: copy-exif never ran on it. This lists the TIFFs without a date of the shot
+(scans have none either). With the JPEG or RAF beside them, run copy-exif.
 
 ```
-exiftool -r -m -ext tif -ext tiff -if '($ExifIFD:MaxApertureValue#>0 and abs(abs(200*log($ExifIFD:MaxApertureValue#)/log(2))-int(abs(200*log($ExifIFD:MaxApertureValue#)/log(2))+0.5))>0.02) or ($ExifIFD:ApertureValue#>0 and abs(abs(200*log($ExifIFD:ApertureValue#)/log(2))-int(abs(200*log($ExifIFD:ApertureValue#)/log(2))+0.5))>0.02) or ($ExifIFD:ShutterSpeedValue#>0 and abs(abs(100*log($ExifIFD:ShutterSpeedValue#)/log(2))-int(abs(100*log($ExifIFD:ShutterSpeedValue#)/log(2))+0.5))>0.02)' -p '$Directory/$FileName' .
+exiftool -r -m -ext tif -ext tiff -if 'not $ExifIFD:DateTimeOriginal' -p '$Directory/$FileName' .
+```
+
+**Rounded numbers.** A Fuji camera stores these three values in hundredths; a rounded one is no longer a hundredth. Made for the S3 Pro and S5
+Pro: files of other cameras can be listed although nothing is wrong with them. Running 3.4.1 again mends them. (Exports of Capture One are left out:
+copy-exif did not write them.)
+
+```
+exiftool -r -m -ext tif -ext tiff -if 'not $IFD0:Software =~ /Capture One/ and (($ExifIFD:MaxApertureValue#>0 and abs(abs(200*log($ExifIFD:MaxApertureValue#)/log(2))-int(abs(200*log($ExifIFD:MaxApertureValue#)/log(2))+0.5))>0.02) or ($ExifIFD:ApertureValue#>0 and abs(abs(200*log($ExifIFD:ApertureValue#)/log(2))-int(abs(200*log($ExifIFD:ApertureValue#)/log(2))+0.5))>0.02) or ($ExifIFD:ShutterSpeedValue#>0 and abs(abs(100*log($ExifIFD:ShutterSpeedValue#)/log(2))-int(abs(100*log($ExifIFD:ShutterSpeedValue#)/log(2))+0.5))>0.02))' -p '$Directory/$FileName' .
 ```
 
 **The JPEG's colour tags beside a profile.** Running again does not take them out: the TIFF's own are gone, and they are not needed beside
@@ -95,6 +104,18 @@ exiftool -r -m -ext tif -ext tiff -if '$IFD0:WhitePoint =~ /^0\.313 0\.329\b/ an
 
 ```
 exiftool -r -m -P -ext tif -ext tiff -if '$IFD0:WhitePoint =~ /^0\.313 0\.329\b/ and $ICC_Profile:ProfileDescription' '-IFD0:WhitePoint=' '-IFD0:PrimaryChromaticities=' '-ExifIFD:ColorSpace=' '-ExifIFD:Gamma=' '-ExifIFD:ComponentsConfiguration=' .
+```
+
+These two do not find a TIFF whose white point is still Hyper Utility's own and whose `ColorSpace` alone came from the JPEG: it says sRGB beside a profile that is
+not sRGB (Adobe RGB, for example). Programs that use the profile show the right colours. The next two list such files and take out that one tag, nothing else. They go by what the
+file says, not by who wrote it, so the first shows the profile too:
+
+```
+exiftool -r -m -ext tif -ext tiff -if '$ExifIFD:ColorSpace# == 1 and $ICC_Profile:ProfileDescription and not $ICC_Profile:ProfileDescription =~ /sRGB/i' -p '$Directory/$FileName  $ICC_Profile:ProfileDescription' .
+```
+
+```
+exiftool -r -m -P -ext tif -ext tiff -if '$ExifIFD:ColorSpace# == 1 and $ICC_Profile:ProfileDescription and not $ICC_Profile:ProfileDescription =~ /sRGB/i' '-ExifIFD:ColorSpace=' .
 ```
 
 **S3 Pro at 72 dpi**, and the command that puts 300 back (it leaves an `_original` too):
@@ -111,7 +132,7 @@ exiftool -r -m -P -ext tif -ext tiff -if '$IFD0:Model =~ /S3Pro/ and $IFD0:XReso
 be told from one that never had any. Type it again, or take it from a backup; 3.4.1 leaves it alone.
 
 ```
-exiftool -r -m -ext tif -ext tiff -if '($XMP-dc:Rights or $IPTC:CopyrightNotice) and not length $IFD0:Copyright' -p '$Directory/$FileName' .
+exiftool -r -m -ext tif -ext tiff -if '($XMP-dc:Rights =~ /\S/ or $IPTC:CopyrightNotice =~ /\S/) and not length $IFD0:Copyright' -p '$Directory/$FileName' .
 ```
 
 **The `_original` files**, once you have looked at the photos (it asks before it deletes):
@@ -123,18 +144,21 @@ exiftool -r -ext tif -ext tiff -delete_original .
 The same lines for `cmd`, typed or in a `.cmd` file:
 
 ```
-exiftool -r -m -ext tif -ext tiff -if "($ExifIFD:MaxApertureValue#>0 and abs(abs(200*log($ExifIFD:MaxApertureValue#)/log(2))-int(abs(200*log($ExifIFD:MaxApertureValue#)/log(2))+0.5))>0.02) or ($ExifIFD:ApertureValue#>0 and abs(abs(200*log($ExifIFD:ApertureValue#)/log(2))-int(abs(200*log($ExifIFD:ApertureValue#)/log(2))+0.5))>0.02) or ($ExifIFD:ShutterSpeedValue#>0 and abs(abs(100*log($ExifIFD:ShutterSpeedValue#)/log(2))-int(abs(100*log($ExifIFD:ShutterSpeedValue#)/log(2))+0.5))>0.02)" -p "$Directory/$FileName" .
+exiftool -r -m -ext tif -ext tiff -if "not $ExifIFD:DateTimeOriginal" -p "$Directory/$FileName" .
+exiftool -r -m -ext tif -ext tiff -if "not $IFD0:Software =~ /Capture One/ and (($ExifIFD:MaxApertureValue#>0 and abs(abs(200*log($ExifIFD:MaxApertureValue#)/log(2))-int(abs(200*log($ExifIFD:MaxApertureValue#)/log(2))+0.5))>0.02) or ($ExifIFD:ApertureValue#>0 and abs(abs(200*log($ExifIFD:ApertureValue#)/log(2))-int(abs(200*log($ExifIFD:ApertureValue#)/log(2))+0.5))>0.02) or ($ExifIFD:ShutterSpeedValue#>0 and abs(abs(100*log($ExifIFD:ShutterSpeedValue#)/log(2))-int(abs(100*log($ExifIFD:ShutterSpeedValue#)/log(2))+0.5))>0.02))" -p "$Directory/$FileName" .
 exiftool -r -m -ext tif -ext tiff -if "$IFD0:WhitePoint =~ /^0\.313 0\.329\b/ and $ICC_Profile:ProfileDescription" -p "$Directory/$FileName  $ICC_Profile:ProfileDescription" .
 exiftool -r -m -P -ext tif -ext tiff -if "$IFD0:WhitePoint =~ /^0\.313 0\.329\b/ and $ICC_Profile:ProfileDescription" -IFD0:WhitePoint= -IFD0:PrimaryChromaticities= -ExifIFD:ColorSpace= -ExifIFD:Gamma= -ExifIFD:ComponentsConfiguration= .
+exiftool -r -m -ext tif -ext tiff -if "$ExifIFD:ColorSpace# == 1 and $ICC_Profile:ProfileDescription and not $ICC_Profile:ProfileDescription =~ /sRGB/i" -p "$Directory/$FileName  $ICC_Profile:ProfileDescription" .
+exiftool -r -m -P -ext tif -ext tiff -if "$ExifIFD:ColorSpace# == 1 and $ICC_Profile:ProfileDescription and not $ICC_Profile:ProfileDescription =~ /sRGB/i" -ExifIFD:ColorSpace= .
 exiftool -r -m -ext tif -ext tiff -if "$IFD0:Model =~ /S3Pro/ and $IFD0:XResolution == 72" -p "$Directory/$FileName" .
 exiftool -r -m -P -ext tif -ext tiff -if "$IFD0:Model =~ /S3Pro/ and $IFD0:XResolution == 72" -IFD0:XResolution=300 -IFD0:YResolution=300 .
-exiftool -r -m -ext tif -ext tiff -if "($XMP-dc:Rights or $IPTC:CopyrightNotice) and not length $IFD0:Copyright" -p "$Directory/$FileName" .
+exiftool -r -m -ext tif -ext tiff -if "($XMP-dc:Rights =~ /\S/ or $IPTC:CopyrightNotice =~ /\S/) and not length $IFD0:Copyright" -p "$Directory/$FileName" .
 ```
 
-(Tested as printed in a Japanese folder, typed in `cmd`, in a `.cmd` file, in PowerShell 7 and in Windows PowerShell 5.1, on 25 real TIFFs: 8 that
-3.4.0 wrote, 7 of them after 3.4.1 ran again, 7 that only 3.4.1 wrote, and 3 copy-exif never saw. Rounded numbers: the 8 and no other.
-Colour tags: the 8 and the 7 run again. 72 dpi: the 4 of the S3 Pro among those. Copyright: the one that had it in its XMP; and, on made files in the same
-four places, the 3 of 6 that still had it in their XMP, their IPTC or both.)
+(Tested as printed in a Japanese folder, typed in `cmd`, in a `.cmd` file, in PowerShell 7 and in Windows PowerShell 5.1, on 33 TIFFs: 8 that
+3.4.0 wrote, 7 of them after 3.4.1 ran again, 7 that only 3.4.1 wrote, 3 copy-exif never saw, and 8 made for these commands. Without EXIF: the 2 that have none. Rounded numbers: the 8
+and no other. Colour tags: the 8 and the 7 run again. `ColorSpace` alone: the 2 made ones that say sRGB beside an Adobe RGB profile. 72 dpi: the 4 of the S3 Pro. Copyright: the 2
+that had it in their XMP, not the one that holds only spaces there; and, on other made files in the same four places, the 3 of 6 that still had it in their XMP, their IPTC or both.)
 
 A TIFF `compress` wrote can hold primaries and a white point it never had, for another reason: see
 [sRGB primaries](#srgb-primaries-white-point-and-colorspace-uncalibrated-in-a-file-with-another-profile----before-340-dev2) below.
@@ -152,7 +176,7 @@ back. Since 3.4.1 ExifTool never writes to the photo: the photo stays until the 
 
 **What:** from a JPEG with XMP (one that went through Lightroom or the like; a camera's has none, or only "rating 0") every property was copied: crop and develop settings, which Lightroom
 may then apply to the TIFF, some under another name; the JPEG's keywords, rating and captions replaced the TIFF's own, also a Nikon's "rating 0" the TIFF's stars. The line said `OK`. From a JPEG
-with IPTC the TIFF's own values longer than the IPTC limits were cut.
+with IPTC the TIFF's own values longer than the IPTC limits were cut, and Japanese in an IPTC that does not say that it is UTF-8 was written anew as `Œ©o‚µ`.
 
 **Which files**, in PowerShell, from inside the folder (TIFFs that hold crop or develop settings; one exported by Lightroom or Camera Raw holds its own, so look before you change anything):
 
@@ -162,6 +186,16 @@ exiftool -r -m -ext tif -ext tiff -if '$XMP-crs:HasSettings or $XMP-crs:HasCrop'
 
 **What to do:** what was replaced does not come back; take it from a backup or type it again. `exiftool -XMP-crs:all= photo.tif` takes the settings out. Since 3.4.1 only captions, keywords, rating,
 place and rights come, and only where the TIFF has none.
+
+### What copy-exif still does not do -- 3.4.1
+
+Rare, and the EXIF and the picture are right in each of them:
+
+- A TIFF with more than 1,000 keywords that gets one more from the JPEG loses those after the 1,000th (ExifTool's limit). The line is a `WARN` that names the keywords as not copied whole.
+- When IPTC comes from the JPEG, the checksum of the IPTC in the TIFF's Photoshop block (`IPTCDigest`) is not renewed: Photoshop then takes the IPTC for newer than the XMP.
+- A TIFF whose file name has 230 to 242 characters is an `ERROR` (path too long) and stays as it was: the new file beside it has a longer name. 3.4.0 still wrote it. Shorten the name.
+- A JPEG in a folder or with a name that holds a `%` is refused when ExifTool warns while it reads it (`ERROR (metadata container failed - EXIF copy refused)`, as before 3.4.1);
+  5 of 97 test JPEGs. Rename the folder for the run.
 
 ### Four rare ways to lose a photo or an edit -- before 3.4.1
 

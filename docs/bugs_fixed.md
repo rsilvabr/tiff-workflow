@@ -12,7 +12,29 @@ This document tracks critical and significant bug fixes applied to the TIFF Work
 > that way now. Rounds 8-14 shipped after v2.2 and make up **v2.3**. Rounds 15-16 make up **v2.4**,
 > rounds 17-22 **v2.5**.
 
-## v3.4.1-dev2 - Audit round 63, second half: how copy-exif lands, and the XMP and IPTC of the source
+## v3.4.1 - Audit round 63, the minors of its last check
+
+Tests: `tests/test_audit_round63_final.py`. None cost a real photo anything: 0 of the test photos had the first two.
+
+### MEDIUM - an XMP or IPTC could cost the EXIF
+**Issue:** a TIFF whose IPTC holds a value over the limits, or stands only in the Photoshop block, with a JPEG that brings IPTC: ERROR, nothing written. The same with a rating that is no number (`4,0`:
+`could not convert string to float`), a TIFF whose XMP or Photoshop block is damaged (exiftool refuses every write), and a JPEG with a damaged XMP in a folder with a `%` (the container failed).
+- **Fix:** `_write_exif` says in which block a failure lies (`Written.fault`), `_next_try` leaves that block of the source out (`block_copy_plan(without=)`) or takes the TIFF's own out for the write, and
+  `tiffraw.append_tags` puts it back; each file is held against the photo by the whole gate. A change of anything else is the ERROR it was, at the first try. `_rating`; `tiffraw.jpeg_exif_block` for the container.
+- **Files:** `tiff_workflow/copy_exif_to_tiff.py`, `tiff_workflow/common.py`, `tiff_workflow/tiffraw.py`
+
+### MEDIUM - an IPTC in letters nobody can tell was written anew in Latin; a cut dataset was dropped
+**Issue:** exiftool reads an IPTC without the UTF-8 mark as Latin: Japanese in Shift-JIS came back as `Œ©o‚µ`, which it reads the same, so the gate saw nothing. A dataset that runs past the end it leaves out, without a word.
+- **Fix:** `tw.iptc_unsound` reads the bytes: such a block is "not sound", on either side, and nothing is written into it or taken from it.
+- **Files:** `tiff_workflow/common.py`
+
+### LOW - the closed list, the place, the second run, the photo that goes, the holder
+**Issue:** the list let in faces (`iptcExt:ImageRegion`), histories, lens corrections, sizes and the camera; ACDSee's rating, author and caption stood beside other ones; a TIFF with City Kyoto got State SP and Country Brasil; the second, equal
+run of a JPEG that has only XMP warned that it has no EXIF, and a rating of 0 given twice was a WARN; a photo deleted while its new file was being compared took that file with it; a program that holds only the attributes was not recognised.
+- **Fix:** `tw.XMP_COPY` names what comes, nothing else; `COPY_STATEMENTS`, `COPY_STARS`, `COPY_PLACE`; `Exif.there`; `Written.gone`; `tw.is_held` asks Windows which programs have the file open.
+- **Files:** `tiff_workflow/common.py`, `tiff_workflow/copy_exif_to_tiff.py`
+
+## v3.4.1 - Audit round 63, second half: how copy-exif lands, and the XMP and IPTC of the source
 
 Tests: `tests/test_audit_round63_gate.py` (one planted change for each thing the gate claims to see), `tests/test_audit_round63_landing.py` (the states L0 to L18:
 real holders, kills, Ctrl+C, a share), `tests/test_audit_round63_blocks.py` (XMP and IPTC).
@@ -41,7 +63,7 @@ a coordinate could land beside the TIFF's old N or S.
   (`GPS_POSITIONS`, `GPS_REFERENCES`), `_copy_stars`; `tiffraw._Budget`; `_EXIF_NOT_WRITTEN` is said before the write.
 - **Files:** `tiff_workflow/tiffraw.py`, `tiff_workflow/common.py`, the backends, `tiff_workflow/wizard.py`
 
-## v3.4.1-dev1 - Audit round 63, first half: what copy-exif carries, and small safe repairs
+## v3.4.1 - Audit round 63, first half: what copy-exif carries, and small safe repairs
 
 Tests: `tests/test_audit_round63.py` (the reader), `tests/test_audit_round63_table.py` (a test per row of the table),
 `tests/test_audit_round63_repairs.py` (R1 to R4, History, TMP); fixtures: `tests/exifgen.py`.
@@ -74,7 +96,7 @@ date came without its fraction and zone, or they without it. All `OK`.
 - **Files:** `tools/move_old_backups.py`
 
 ### MEDIUM - the photo of `roll` was compressed under the name of `roll.` (R4)
-**Issue:** the listing used the long-path prefix and found the folder; every later call used the plain path, and Windows drops the dot of a name (a space only at the end of the whole path: see 3.4.1-dev2).
+**Issue:** the listing used the long-path prefix and found the folder; every later call used the plain path, and Windows drops the dot of a name (a space only at the end of the whole path: see the second half).
 `--input-dir "...\roll."` worked on `roll` without a word.
 - **Fix:** such a folder is not entered and is an ERROR (`tw.OddFolder`, `tw.report_unread_folders`), as is `--input-dir` naming one. An input folder that cannot be listed: an ERROR, exit 1 (a WARN, exit 0).
 - **Files:** `tiff_workflow/common.py`, the three backends, `tiff_workflow/wizard.py`

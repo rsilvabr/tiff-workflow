@@ -372,7 +372,7 @@ def colours_below(top):
 @pytest.mark.parametrize("mode", [2, 3, 8, 9])
 def test_r4_a_folder_ending_in_a_space_is_worked_in(tmp_path, spaced, mode):
     """The check of 63a, minor 1: inside a path Windows keeps the space (`sp \\x.tif` is that photo, WIN-13), and
-    v3.4.0 worked there rightly; 3.4.1-dev1 refused it, exit 1."""
+    v3.4.0 worked there rightly; the first half of the round refused it, exit 1."""
     top, photos = spaced
     rc, out = run(COMPRESS, ["--mode", mode, "--input-dir", top], tmp_path)
     assert rc == 0 and "ERROR" not in out and "4/4" in out, out

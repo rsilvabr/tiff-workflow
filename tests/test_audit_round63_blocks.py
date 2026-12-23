@@ -139,7 +139,8 @@ def test_the_tiffs_other_xmp_stays_beside_it(tmp_path):
 # --- both have it ----------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("mine,its,wanted,kept", [
-    ('photoshop:City="Izu"', 'photoshop:City="Tokyo"', {"XMP-photoshop:City": "Izu"}, "XMP-photoshop:City"),
+    ('photoshop:City="Izu"', 'photoshop:City="Tokyo"', {"XMP-photoshop:City": "Izu"}, "place names"),
+    ('photoshop:Credit="Izu"', 'photoshop:Credit="Tokyo"', {"XMP-photoshop:Credit": "Izu"}, "XMP-photoshop:Credit"),
     ('photoshop:City="Izu"', 'photoshop:City="Izu"', {"XMP-photoshop:City": "Izu"}, None),
     ('photoshop:City=" "', 'photoshop:City="Tokyo"', {"XMP-photoshop:City": "Tokyo"}, None),
     ('xmp:Rating="5"', 'xmp:Rating="3"', {"XMP-xmp:Rating": 5}, "Rating"),
@@ -229,11 +230,15 @@ def test_iptc_comes_by_name_and_the_tiffs_own_stays(tmp_path):
 
 
 def test_a_long_value_of_the_tiffs_own_iptc_is_never_cut(tmp_path):
-    """Documented until 3.4.0: exiftool cuts it when it writes the block anew, exit 0. Now nothing is written."""
-    p = pair(tmp_path, None, iptc((CITY, "Tokyo")), own_iptc=iptc((KEYWORD, "k" * 80), (HEADLINE, "x")))
-    line = p.run(exit_code=1)
-    assert line == ("ERROR (exiftool changed what is the TIFF's own: IPTC:Keywords - the photo is as it was) | _DSF1.tif")
-    assert p.tiff.read_bytes() == p.bytes_before
+    """Documented until 3.4.0: exiftool cuts it when it writes the block anew, exit 0. Now the JPEG's IPTC stays out, its
+    XMP and its EXIF come."""
+    own = iptc((KEYWORD, "k" * 80), (HEADLINE, "x"))
+    p = pair(tmp_path, xmp('xmp:Label="Red"'), iptc((CITY, "Tokyo")), own_iptc=own)
+    for _turn in range(2):
+        assert p.run() == ("WARN (EXIF copied) | _DSF1.tif <= _DSF1.jpg [IPTC not copied: exiftool would change the TIFF's own "
+                           "IPTC:Keywords]")
+        assert block(p, 33723) == own and p.value("ExifIFD", 34855) == 100
+        assert says(p)["XMP-xmp:Label"] == "Red" and "IPTC:City" not in says(p)
     q = pair(tmp_path, own_iptc=iptc((KEYWORD, "k" * 80)), folder="a camera's JPEG")
     assert q.run() == OK and block(q, 33723) == iptc((KEYWORD, "k" * 80))
 
@@ -241,9 +246,9 @@ def test_a_long_value_of_the_tiffs_own_iptc_is_never_cut(tmp_path):
 @pytest.mark.parametrize("mine,its", [(None, "BR"), ("BR", None), ("BR", "BR"), ("BRA", "BRA")])
 def test_a_country_code_of_two_letters(tmp_path, mine, its):
     """A real JPEG has `BR`; exiftool writes `BR ` (three letters), in the TIFF's own block too: the same code."""
-    p = pair(tmp_path, None, iptc((CITY, "Izu"), *([(100, its)] if its else [])), own_iptc=iptc((100, mine)) if mine else None)
+    p = pair(tmp_path, None, iptc((HEADLINE, "Izu"), *([(100, its)] if its else [])), own_iptc=iptc((100, mine)) if mine else None)
     assert p.run() == p.run() == OK
-    assert says(p)["IPTC:Country-PrimaryLocationCode"].strip() == (mine or its) and says(p)["IPTC:City"] == "Izu"
+    assert says(p)["IPTC:Country-PrimaryLocationCode"].strip() == (mine or its) and says(p)["IPTC:Headline"] == "Izu"
 
 
 def test_an_iptc_time_without_a_zone_is_not_given_one(tmp_path):
@@ -291,14 +296,6 @@ def test_nothing_is_written_into_an_xmp_that_is_not_sound(tmp_path, damage):
     assert block(p, 700) == own and p.value("ExifIFD", 34855) == 100
 
 
-def test_exiftool_refuses_a_tiff_whose_xmp_is_cut(tmp_path):
-    """Whatever is to be written, as before: the line gives its reason and the photo stays."""
-    p = pair(tmp_path, LIGHTROOM, own_xmp=OWN[:-70])
-    assert p.run(exit_code=1) == ("ERROR (exiftool EXIF) | _DSF1.tif | exiftool: XMP format error (no closing tag for "
-                                  "x:xmpmeta)")
-    assert p.tiff.read_bytes() == p.bytes_before
-
-
 def test_an_xmp_without_a_property_is_sound(tmp_path):
     p = pair(tmp_path, xmp('xmp:Rating="3"'), own_xmp=xmp())
     assert p.run() == OK and says(p) == {"XMP-xmp:Rating": 3}
@@ -344,6 +341,7 @@ def test_blocks_that_cannot_be_read_are_not_none(tmp_path, monkeypatch, capsys, 
 
 
 def test_a_written_file_whose_blocks_cannot_be_read_back_does_not_land(tmp_path, monkeypatch, capsys):
+    """Another one does, without them."""
     p = pair(tmp_path, LIGHTROOM)
     real = tw.block_reading
 
@@ -353,9 +351,10 @@ def test_a_written_file_whose_blocks_cannot_be_read_back_does_not_land(tmp_path,
         return real(path, packet)
     monkeypatch.setattr(tw, "block_reading", fails)
     monkeypatch.chdir(tmp_path)
-    assert cx.main(["--input-dir", str(p.dir), "--no-safe-mode"]) == 1
-    assert "ERROR (the written file cannot be checked - the photo is as it was) | _DSF1.tif | its XMP and IPTC" in capsys.readouterr().out
-    assert p.tiff.read_bytes() == p.bytes_before and sorted(x.name for x in p.dir.iterdir()) == ["_DSF1.jpg", "_DSF1.tif"]
+    assert cx.main(["--input-dir", str(p.dir), "--no-safe-mode"]) == 0
+    assert "] WARN (EXIF copied) | _DSF1.tif <= _DSF1.jpg [XMP not copied: its XMP and IPTC cannot be read back" in capsys.readouterr().out
+    assert block(p, 700) is None and tr.exif_directories(p.tiff).entries["ExifIFD", 34855].value == b"\x64\x00"
+    assert sorted(x.name for x in p.dir.iterdir()) == ["_DSF1.jpg", "_DSF1.tif"]
 
 
 def test_a_second_exif_block_and_an_xmp(tmp_path):
@@ -404,7 +403,7 @@ def test_one_change_of_the_blocks_is_seen(change, want):
 
 
 def test_exiftool_knows_every_group_and_name_of_the_list():
-    for group, (how, names) in tw.XMP_COPY.items():
+    for group, names in tw.XMP_COPY.items():
         listed = set(tw.exiftool(["-list", f"-XMP-{group}:All"]).split())
         assert len(listed) > 5, group
         assert names <= listed, (group, names - listed)

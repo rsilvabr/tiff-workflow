@@ -28,6 +28,11 @@ Fuji S3 Pro / S5 Pro workflow with Hyper Utility:
 3. Run Copy EXIF script -- JPEG EXIF is extracted and written to matching TIFF
 4. TIFFs now have proper metadata for Lightroom, Capture One, exiftool, etc.
 
+**Run copy-exif before you first look at the TIFFs in Capture One.** Capture One takes the date of the shot when it first sees a file. A TIFF that it saw without EXIF keeps the
+wrong date (the day Hyper Utility wrote it) in Capture One's own settings, also after copy-exif has put the right one into the file, and Capture One writes it into every export: 33 of 33
+such exports had it. If you were there first, reload the metadata of those TIFFs in Capture One before you export, and look at the date of one export. That the reloading mends it is expected, not
+tried by us.
+
 ---
 
 ## Input Requirements
@@ -125,6 +130,7 @@ alone. `--dry-run` skips the cap entirely (nothing runs).
    reader of this program's own: the stored picture of every page, byte for byte; every tag of every page that is not copied here,
    byte for byte; and every value that was copied. The picture is not decoded: a damaged strip stays what it was. Something of the TIFF's own
    differs: `ERROR (exiftool changed what is the TIFF's own: ... - the photo is as it was)`. Something of the JPEG did not arrive: it is named in a `WARN`.
+   Where only an XMP or IPTC is in the way, the EXIF comes all the same, without it ([below](#iptc-and-xmp)).
    A TIFF with SubIFDs is not checked, so it is left alone: `ERROR (page 0 holds SubIFDs: not checked, so nothing is written)`
 6. **If `--output-dir` is another folder than the photo's**, the new file takes its name there and the photo is only read (a read-only one too).
    Since 3.4.0-dev9 the copy (and its ZIP with `--compress-zip`) takes its name only where the
@@ -159,8 +165,9 @@ alone. `--dry-run` skips the cap entirely (nothing runs).
    Windows gives a file):
    - saved again meanwhile: `ERROR (the TIFF changed while its EXIF was being written - left as it is)`, the edit stays. A program that writes into
      the file itself and puts the date back is not seen: do not edit the TIFFs while a run works on them;
-   - deleted or moved away meanwhile: `ERROR (the TIFF is gone - the copy with its EXIF was kept) | <name> | <path>`: that copy may be the only one;
-   - **open in another program** (an image viewer too, also one that would allow deleting it): the run waits 1.5 seconds, then
+   - deleted or moved away meanwhile: `ERROR (the TIFF is gone - the copy with its EXIF was kept) | <name> | <path>`: that copy may be the only one
+     (`... was kept, not checked` when the photo went before the comparison of step 5 was through);
+   - **open in another program** (an image viewer too, also one that would allow deleting it, or that only looks at its attributes): the run waits 1.5 seconds, then
      `ERROR (exiftool EXIF) | <name> | it is open in another program`; the photo is as it was. Close the program and run again. `--dry-run` says it too.
      (Before 3.4.1 it went through on a local disk; on a network share it could leave only `<photo>_exiftool_tmp`: [known_issues.md](known_issues.md));
    - read-only: `ERROR (exiftool EXIF) | <name> | it is read-only`, nothing is written
@@ -224,7 +231,7 @@ Since 3.4.1. Until then everything came, as printed, and the line said `OK`: see
 - `[date replaced: 2025:03:09 11:12:07 -> 2025:03:09 10:12:07]`: the TIFF had another date. **If you had corrected it in the TIFF, the correction
   is gone after the real run**: do a dry run first and look for this. When the TIFF's XMP or IPTC still holds the old date, it is named
   (`[XMP-photoshop:DateCreated is still ...]`) and not changed.
-- `[kept the TIFF's own Copyright]` (also `Rating`, `XMP-photoshop:City`, `IPTC:Headline`, ...): both have one, and they differ. It is said in every run,
+- `[kept the TIFF's own Copyright]` (also `Rating`, `place names`, `IPTC:Headline`, ...): both have one, and they differ. It is said in every run,
   for the JPEG's may be the newer one. To take the JPEG's, empty the TIFF's first (`exiftool -IFD0:Copyright= photo.tif`; for the Copyright also
   `-XMP-dc:Rights= -IPTC:CopyrightNotice=`).
 - `[may be another photo: ...]`: the two name another camera, another serial number or another moment, or the TIFF was saved before the photo
@@ -233,38 +240,47 @@ Since 3.4.1. Until then everything came, as printed, and the line said `OK`: see
 - `[not read in the JPEG, not copied: ...]`: a second EXIF block that differs from the first (the first is copied), or a GPS directory that is not
   where the file says.
 - `[not copied as it is in the JPEG: ...]`: these tags did not come, or with another value (some phones' private tags, a GPS position without its
-  side, an IPTC time without a zone: ExifTool would write this computer's zone into it). Named in every run.
-- `[XMP not copied, the TIFF's is not sound: ...]` (or `IPTC`, or `the source's`): the block is damaged or holds a property twice. Nothing is written into it.
+  side, a rating that is no number, an IPTC time without a zone: ExifTool would write this computer's zone into it). Named in every run.
+- `[XMP not copied, the TIFF's is not sound: ...]` (or `IPTC`, or `the source's`), `[IPTC not copied: exiftool would change the TIFF's own ...]`,
+  `[the TIFF's own XMP is not sound, left as it is: ...]` (or `Photoshop block`): the EXIF came, that block did not or stayed as it was
+  ([below](#iptc-and-xmp)). A dry run says only the first: the others show when ExifTool writes.
 - `[added by exiftool: ...]`, and `[maker note rewritten by exiftool]` when it is the TIFF's own note (it reads the same as before, or the line is an `ERROR`).
 
-`WARN (nothing to copy: <JPEG> has no EXIF)`: nothing is written; with `--compress-zip` the TIFF is still compressed.
+`WARN (nothing to copy: <JPEG> has no EXIF)`: nothing is written; with `--compress-zip` the TIFF is still compressed. (A second run over a JPEG that
+has only XMP or IPTC is no warning: `OK | ... [the TIFF has all of <JPEG> already]`, and nothing is written.)
 `ERROR (the EXIF of <JPEG> cannot be read: ...)`: the file is damaged, or no JPEG at all. `ERROR (the tags of the TIFF cannot be read - nothing
 written)`: a tag given twice, or of the Exif 3 text type; nobody could check what was written into it. With `ERROR (exiftool EXIF)` the line gives
 ExifTool's own reason.
 
 Three remarks do not make an `OK` line a `WARN`, and an equal second run leaves them out: `[maker note rewritten by exiftool]` (every camera but the Fujis: the
 values are there, a small preview inside the note may go), `[no value in the JPEG, kept the TIFF's own: FocalLength, ...]`
-(the JPEG says "unknown" there), and `[XMP left out: crs, tiff]` (groups that are never copied).
+(the JPEG says "unknown" there), and `[XMP left out: crs, tiff, iptcExt:ImageRegion]` (groups, or single fields of one, that are never copied).
 
 ### IPTC and XMP
 
 Since 3.4.1. From a JPEG that went through Lightroom, Bridge or the like come, by name:
 
 - from the XMP: title, caption, creator, keywords, rights and the rest of Dublin Core that is no mark of the file itself; rating and label; the place, headline, credit
-  and instructions fields of Photoshop; the IPTC Core and Extension fields; Lightroom's keyword tree; the usage-rights groups (`xmpRights`, `cc`, `plus`) and
-  the fields of digiKam, Windows, ACDSee and Media Pro;
+  and instructions fields of Photoshop; the IPTC Core fields, and of the Extension the places, people, events, works of art, models and rights; Lightroom's keyword tree;
+  the usage-rights groups (`xmpRights`, `cc`, `plus`); the keywords, ratings, captions and labels of digiKam, Windows, ACDSee and Media Pro;
 - from the IPTC: every field that is filled.
 
-**Not copied, because they belong to the JPEG:** develop and crop settings (Lightroom might apply them to the TIFF), dates, history, camera data in the XMP, and any group
-that is not on the list. Before 3.4.1 all of it came, some of it under another name.
+**Not copied, because they belong to the JPEG:** develop and crop settings (Lightroom might apply them to the TIFF), lens corrections, faces (they are places in the JPEG's
+picture), dates, history, sizes, camera data in the XMP, and anything else that is not on the list. Before 3.4.1 all of it came, some of it under another name.
 
 **The TIFF's own always stays.** What it has filled in is not replaced, and the line names it where the two differ. Keyword lists are joined: the TIFF's keywords,
-then those of the JPEG it lacks. When nothing comes, the TIFF's XMP, IPTC and Photoshop block stay byte for byte. When something comes,
-every other field of the TIFF is read back and must be what it was; else nothing is written.
+then those of the JPEG it lacks. **The names of a place come together or not at all**: a TIFF that has a city, state, country or location of its own, in its XMP or its IPTC,
+gets none of the JPEG's (`[kept the TIFF's own place names]`). When nothing comes, the TIFF's XMP, IPTC and Photoshop block stay byte for byte. When something comes,
+every other field of the TIFF is read back and must be what it was.
 
-One case ends in that `ERROR`: ExifTool writes the whole IPTC anew when a field of it comes, and cuts values that are longer than the IPTC limits
-(a keyword of more than 64 bytes, a city of more than 32). Before 3.4.1 the cut value stayed in the TIFF. Shorten the value, or move the JPEG's IPTC out of the way
-(`exiftool -IPTC:all= photo.jpg`).
+**An XMP or IPTC that makes trouble never costs the EXIF.** It is left out, the line names it (a `WARN`), and the EXIF is written:
+
+- the JPEG's or the TIFF's is damaged, or holds a property twice;
+- the JPEG brings an IPTC and the TIFF's own has a value longer than the IPTC limits (a keyword of more than 64 bytes, a city of more than 32): ExifTool writes the
+  whole IPTC anew and would cut it. Before 3.4.1 the cut value stayed in the TIFF. To get the JPEG's, shorten the value;
+- the TIFF has its IPTC only in its Photoshop block: ExifTool would write a second one beside it;
+- an IPTC does not say that it is UTF-8, and its letters are not plainly Latin (Japanese in Shift-JIS, for example): ExifTool would take them for Latin and write them wrong;
+- ExifTool refuses to write to a TIFF whose own XMP or Photoshop block is damaged: that block is taken out for the write and put back as it was, byte for byte.
 
 With `--compress-zip`, a TIFF whose XMP lives only in its Photoshop block (no XMP tag, 700) gains
 an XMP tag with the same XMP and the History entry -- a copy, nothing lost (compress does the same).

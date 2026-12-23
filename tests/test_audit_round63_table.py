@@ -785,7 +785,7 @@ def test_a_change_of_the_tiffs_own_tags_is_an_error(tmp_path, monkeypatch, capsy
     out = capsys.readouterr().out
     assert ("ERROR (exiftool changed what is the TIFF's own: LensModel - the photo is as it was) | _DSF1.tif"
             in out), out
-    assert p.tiff.read_bytes() == p.bytes_before, "until 3.4.1-dev1 it was in the photo by then"
+    assert p.tiff.read_bytes() == p.bytes_before, "before 3.4.1 it was in the photo by then"
     assert sorted(x.name for x in p.dir.iterdir()) == ["_DSF1.jpg", "_DSF1.tif"]
     if to_folder:
         assert list(out_dir.iterdir()) == []

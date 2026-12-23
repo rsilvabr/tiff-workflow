@@ -140,7 +140,7 @@ class FakeTools:
         m.setattr(tw.tiffraw, "exif_directories", self._directories)
         # no XMP, IPTC or profile in the JPEG, and what copy-exif's gate finds in the file exiftool wrote
         # beside the photo (audit round 63b): nothing
-        m.setattr(tw.tiffraw, "jpeg_blocks", lambda p: (False, False, b""))
+        m.setattr(tw.tiffraw, "jpeg_blocks", lambda p: (False, b"", b""))
         self.exif_diff = tw.CopyDiff([], [], [], False)
         self.exif_writes = True         # False: exit 0 and no file
         m.setattr(tw, "exif_copy_diff", self._exif_diff)
