@@ -223,4 +223,4 @@ MIT License — feel free to use, modify, and distribute.
 
 - [ExifTool](https://exiftool.org) by Phil Harvey for metadata handling
 - [ImageMagick](https://imagemagick.org) for TIFF processing and compression
-- [Claude](https://www.anthropic.com/claude) (Anthropic) and [DeepSeek](https://www.deepseek.com), among other AI tools, for code assistance, reviews and technical discussion
+- [Claude](https://www.anthropic.com/claude) (Anthropic), among other AI tools, for code assistance, reviews and technical discussion

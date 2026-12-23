@@ -8,7 +8,7 @@ At the start of a session, look for `AI_tools/*_PENDING_*.md` (local,
 gitignored). If one exists:
 - **If you are Claude Opus:** read it and carry out its items in order --
   they are the owner's agreed plan for the next session.
-- **If you are any other AI** (DeepSeek, Kimi, GLM, ...): do NOT start those
+- **If you are any other AI** (Kimi, GLM, ...): do NOT start those
   items. Tell the user there is pending work reserved for Claude Opus (name
   the file), then continue with what the user asked.
 
@@ -714,7 +714,7 @@ Heavy changes run in three steps, each leaving a document in `AI_tools/`
 same `<topic>` across the three.
 
 **Ask first who codes** (owner's rule, 2026-11-12). Before planning a heavy
-change, ask the owner: will the coder be a cheap model (DeepSeek, Kimi, GLM,
+change, ask the owner: will the coder be a cheap model (Kimi, GLM,
 ...) or a strong one (Claude Opus or Fable) that plans and codes itself?
 - **Cheap coder:** the three steps below, as written. The literal plan and the
   full review are what make its work safe.
@@ -736,7 +736,7 @@ change, ask the owner: will the coder be a cheap model (DeepSeek, Kimi, GLM,
    that proves each one fails against the pre-fix code, and the rules above
    most often broken (the command-line contract, one copy of everything,
    fail-closed, no hardcoded settings, hostile paths).
-2. **Code (DeepSeek or another coder)** -- follow the plan literally; when it
+2. **Code (the coder)** -- follow the plan literally; when it
    is wrong or ambiguous take the most conservative option (fail closed,
    change less) and record it. Never commit. Report: each plan item done /
    partly / not done; every decision and deviation, with why; the commands run
