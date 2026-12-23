@@ -320,13 +320,14 @@ def test_a_property_the_source_holds_twice(tmp_path):
 
 @pytest.mark.parametrize("which", ["source", "tiff"])
 def test_blocks_that_cannot_be_read_are_not_none(tmp_path, monkeypatch, capsys, which):
-    """exiftool fails for one of the two: nothing of the XMP comes, and no Copyright beside what nobody could read."""
+    """exiftool refuses one of the two and says so: nothing of the XMP comes, and no Copyright beside what nobody could
+    read. (One that ends without a word is an ERROR: test_blocks_whose_reading_was_cut_off_are_not_left_out.)"""
     p = pair(tmp_path, xmp('xmp:Label="Red"'), own_xmp=OWN, source=also(FUJI, ifd0=[(33432, "A", "from the camera")]))
     real = tw.block_reading
 
     def fails(path, packet=b""):
         if str(path) == str(p.source if which == "source" else p.tiff):
-            raise tw.ToolError("exiftool did not start")
+            raise tw.ToolError("exiftool exit 1", "Error: Bad format", 1)
         return real(path, packet)
     monkeypatch.setattr(tw, "block_reading", fails)
     monkeypatch.chdir(tmp_path)

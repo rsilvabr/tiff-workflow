@@ -2243,7 +2243,7 @@ class TestCopyExif:
         tools.exif_result = (1, "")
         r = cx.process_pair(exif_run(), pair(photo, photo.with_suffix(".jpg")),
                             str(photo.parent), str(photo.parent), 1.0)
-        assert r.line == f"ERROR (exiftool EXIF) | {photo.name}", r.line
+        assert r.line == f"ERROR (exiftool EXIF) | {photo.name} | exiftool ended without a word", r.line
 
     def test_safe_mode_passes_the_restricted_list(self, tools, photo):
         tools.pages = 3
